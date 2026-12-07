@@ -6,7 +6,13 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV189App: App {
+struct GoodNotesBetaV190App: App {
+    init() {
+        // V190 (#13): Warm only the lightweight metadata index & tab list on startup
+        // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
+        _ = DocumentLibraryStore.shared
+    }
+
     var body: some Scene {
         WindowGroup {
             NotebookSurface()
@@ -61,12 +67,21 @@ private final class NotebookHostViewController: UIViewController {
 
         notebookView.hostViewController = self
         notebookView.onTapHome = { [weak self] in
+            self?.notebookView.prepareForReturningHome()
+            self?.transitionEditorToHome()
+        }
+        // V190 (#13): Closing the last open tab in Bar 1 is allowed and returns straight to Home.
+        notebookView.onAllTabsClosed = { [weak self] in
             self?.transitionEditorToHome()
         }
         editorClipContainer.addSubview(notebookView)
 
-        homeScreenView.onOpenEditor = { [weak self] sourceButton in
-            self?.transitionHomeToEditor(from: sourceButton)
+        homeScreenView.onOpenDocument = { [weak self] docID, sourceView in
+            self?.openDocumentFromHome(id: docID, sourceView: sourceView)
+        }
+        homeScreenView.onExportDocument = { [weak self] doc in
+            guard let self else { return }
+            self.notebookView.presentExportForHomeDocument(doc, in: self.rootView)
         }
         homeScreenView.onTapSettings = { [weak self] in
             self?.presentHomeSettingsOverlay()
@@ -105,11 +120,69 @@ private final class NotebookHostViewController: UIViewController {
         }
     }
 
-    // MARK: - V185 / V186 (#11): Slower Home <-> Editor Zoom Transitions
+    // MARK: - V190 (#12/#13): Opening a Document from Home with Dimmed Apple Spinner & Zoom
 
-    /// Opens the Editor by revealing the entire miniature Editor directly inside the
-    /// `Öffnen` button bounds and smoothly zooming it out to full screen as Home fades away.
-    private func transitionHomeToEditor(from sourceButton: UIView) {
+    private var homeOpenLoadingOverlay: UIView?
+
+    private func showHomeLoadingSpinner() {
+        guard homeOpenLoadingOverlay == nil else { return }
+        let dim = UIView(frame: rootView.bounds)
+        dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.32)
+        dim.isUserInteractionEnabled = true
+        dim.alpha = 0
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.color = .white
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.startAnimating()
+        dim.addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: dim.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: dim.centerYAnchor)
+        ])
+        rootView.addSubview(dim)
+        rootView.bringSubviewToFront(dim)
+        homeOpenLoadingOverlay = dim
+        UIView.animate(withDuration: 0.14) { dim.alpha = 1 }
+    }
+
+    private func hideHomeLoadingSpinner() {
+        guard let dim = homeOpenLoadingOverlay else { return }
+        homeOpenLoadingOverlay = nil
+        UIView.animate(withDuration: 0.14, animations: { dim.alpha = 0 }) { _ in
+            dim.removeFromSuperview()
+        }
+    }
+
+    /// Loads `id` asynchronously via `NotebookView.openDocument` (showing the dimmed centered
+    /// Apple spinner when loading from disk) and then zooms the Editor open out of `sourceView`.
+    private func openDocumentFromHome(id: UUID, sourceView: UIView?) {
+        guard !isTransitioning, !isShowingEditor else { return }
+        homeScreenView.dismissPopovers(animated: false)
+        // Delay spinner slightly (70 ms) so already-resident tab switches feel instantaneous while
+        // disk reads show a crisp dimmed centered Apple activity indicator.
+        var finished = false
+        let spinnerWork = DispatchWorkItem { [weak self] in
+            guard let self, !finished else { return }
+            self.showHomeLoadingSpinner()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.07, execute: spinnerWork)
+        rootView.isUserInteractionEnabled = false
+
+        notebookView.openDocument(id: id, preloadedPages: nil) { [weak self] in
+            finished = true
+            spinnerWork.cancel()
+            guard let self else { return }
+            self.hideHomeLoadingSpinner()
+            self.rootView.isUserInteractionEnabled = true
+            self.transitionHomeToEditor(from: sourceView)
+        }
+    }
+
+    // MARK: - V185 / V186 / V190: Home <-> Editor Zoom Transitions
+
+    /// Opens the Editor by zooming out of the tapped notebook preview card (or screen center if nil).
+    private func transitionHomeToEditor(from sourceView: UIView?) {
         guard !isTransitioning, !isShowingEditor else { return }
         let full = view.bounds
         guard full.width > 1, full.height > 1 else { return }
@@ -122,8 +195,16 @@ private final class NotebookHostViewController: UIViewController {
         homeMoreTemplatesOverlay?.removeFromSuperview()
         homeMoreTemplatesOverlay = nil
 
-        let btnRect = sourceButton.convert(sourceButton.bounds, to: view)
-        let btnCorner = max(16, min(btnRect.width, btnRect.height) * 0.5)
+        let btnRect: CGRect
+        if let sourceView, sourceView.window != nil {
+            let converted = sourceView.convert(sourceView.bounds, to: view)
+            btnRect = (converted.width >= 20 && converted.height >= 20)
+                ? converted
+                : CGRect(x: full.midX - 58, y: full.midY - 76, width: 116, height: 152)
+        } else {
+            btnRect = CGRect(x: full.midX - 58, y: full.midY - 76, width: 116, height: 152)
+        }
+        let btnCorner: CGFloat = 14
 
         // Ensure the Editor lays out at full screen resolution before scaling down into the button.
         editorClipContainer.layer.removeAllAnimations()

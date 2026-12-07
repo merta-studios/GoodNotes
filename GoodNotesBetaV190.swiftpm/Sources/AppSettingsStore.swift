@@ -390,23 +390,11 @@ final class AppSettingsStore {
         }
     }
 
-    /// V181 (#9): „Seitenhintergrund behalten“ beim Export (PDF & Bild). Standard: an.
-    var exportKeepTemplate: Bool {
-        didSet {
-            guard oldValue != exportKeepTemplate else { return }
-            defaults.set(exportKeepTemplate, forKey: Keys.exportKeepTemplate)
-            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
-        }
-    }
+    /// V190 (#7): Export options are intentionally NEVER persisted (always reset to defaults).
+    var exportKeepTemplate: Bool = true
 
-    /// V181 (#9): Bild-Export „Als Zip-Datei“. Standard: aus.
-    var exportImageAsZip: Bool {
-        didSet {
-            guard oldValue != exportImageAsZip else { return }
-            defaults.set(exportImageAsZip, forKey: Keys.exportImageAsZip)
-            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
-        }
-    }
+    /// V190 (#7): Export options are intentionally NEVER persisted (always reset to defaults).
+    var exportImageAsZip: Bool = false
 
     private(set) var visibleNormalTools: [Bar2NormalTool]
     private(set) var visibleAccessoryTools: [Bar2AccessoryTool]
@@ -487,10 +475,10 @@ final class AppSettingsStore {
         } else {
             self.selectedExportFormat = .pdf
         }
-        self.exportKeepTemplate = defaults.object(forKey: Keys.exportKeepTemplate) == nil
-            ? true : defaults.bool(forKey: Keys.exportKeepTemplate)
-        self.exportImageAsZip = defaults.object(forKey: Keys.exportImageAsZip) == nil
-            ? false : defaults.bool(forKey: Keys.exportImageAsZip)
+        self.exportKeepTemplate = true
+        self.exportImageAsZip = false
+        defaults.removeObject(forKey: Keys.exportKeepTemplate)
+        defaults.removeObject(forKey: Keys.exportImageAsZip)
         if let rawTools = defaults.stringArray(forKey: Keys.visibleNormalTools) {
             var seen = Set<Bar2NormalTool>()
             let parsed = rawTools.compactMap { Bar2NormalTool(rawValue: $0) }.filter { seen.insert($0).inserted }

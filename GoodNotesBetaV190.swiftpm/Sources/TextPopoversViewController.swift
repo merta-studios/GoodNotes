@@ -4067,8 +4067,24 @@ private final class ExportFormatOptionCard: UIControl {
     private let titleLabel = UILabel()
     private let iconView = UIImageView()
 
+    private let selectedIconImage: UIImage?
+    private let unselectedIconImage: UIImage?
+
     init(option: ExportFormatOption) {
         self.option = option
+        let cfg = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
+        if option == .pdf {
+            let tpl = Self.makePDFRibbonIcon(size: CGSize(width: 28, height: 28))
+            self.selectedIconImage = tpl
+            self.unselectedIconImage = tpl
+        } else if option == .image {
+            self.selectedIconImage = Self.makeExportPhotoIcon(size: CGSize(width: 28, height: 28), grayscale: false)
+            self.unselectedIconImage = Self.makeExportPhotoIcon(size: CGSize(width: 28, height: 28), grayscale: true)
+        } else {
+            let sym = UIImage(systemName: option.symbolName, withConfiguration: cfg)
+            self.selectedIconImage = sym
+            self.unselectedIconImage = sym
+        }
         super.init(frame: .zero)
         layer.cornerRadius = 22
         layer.cornerCurve = .continuous
@@ -4083,14 +4099,7 @@ private final class ExportFormatOptionCard: UIControl {
         titleLabel.isUserInteractionEnabled = false
         addSubview(titleLabel)
 
-        let cfg = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
-        if option == .pdf {
-            iconView.image = Self.makePDFRibbonIcon(size: CGSize(width: 28, height: 28))
-        } else if option == .image {
-            iconView.image = Self.makeExportPhotoIcon(size: CGSize(width: 28, height: 28))
-        } else {
-            iconView.image = UIImage(systemName: option.symbolName, withConfiguration: cfg)
-        }
+        iconView.image = unselectedIconImage
         iconView.contentMode = .scaleAspectFit
         iconView.isUserInteractionEnabled = false
         addSubview(iconView)
@@ -4122,7 +4131,8 @@ private final class ExportFormatOptionCard: UIControl {
                                 width: iconSize, height: iconSize)
     }
 
-    /// V189 (#15): Adobe Acrobat-inspired red looping trefoil ribbon icon for PDF export.
+    /// V190 (#7): Sleek Adobe Acrobat-inspired looping trefoil ribbon icon (template-rendered
+    /// so unselected export cards tint cleanly to neutral gray and selected cards tint vibrant red).
     private static func makePDFRibbonIcon(size: CGSize) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = UIScreen.main.scale
@@ -4134,52 +4144,52 @@ private final class ExportFormatOptionCard: UIControl {
             let p = { (x: CGFloat, y: CGFloat) in CGPoint(x: x * w, y: y * h) }
 
             let path = UIBezierPath()
-            // Start at top apex of the vertical loop, sweep smoothly through the
-            // left-bottom loop, the horizontal right loop, and back to the top apex.
-            path.move(to: p(0.47, 0.11))
-            // Left flank down through upper-left diagonal toward bottom-left loop
-            path.addCurve(to: p(0.37, 0.56),
-                          controlPoint1: p(0.39, 0.12),
-                          controlPoint2: p(0.43, 0.38))
-            // Outer swing into bottom-left teardrop loop
-            path.addCurve(to: p(0.12, 0.85),
-                          controlPoint1: p(0.31, 0.72),
-                          controlPoint2: p(0.19, 0.90))
-            // Tight rounded turnaround at bottom-left tip
-            path.addCurve(to: p(0.24, 0.69),
-                          controlPoint1: p(0.06, 0.80),
-                          controlPoint2: p(0.12, 0.72))
-            // Graceful upward-arched crossbar sweeping across to the right loop
-            path.addCurve(to: p(0.84, 0.59),
-                          controlPoint1: p(0.42, 0.63),
-                          controlPoint2: p(0.67, 0.56))
-            // Rounded turnaround on the right ribbon loop
-            path.addCurve(to: p(0.76, 0.72),
-                          controlPoint1: p(0.95, 0.61),
-                          controlPoint2: p(0.92, 0.74))
-            // Return diagonal sweeping up-left across the spine toward the top loop
-            path.addCurve(to: p(0.51, 0.39),
-                          controlPoint1: p(0.62, 0.70),
-                          controlPoint2: p(0.54, 0.55))
-            // Right flank back up into the narrow top loop apex
-            path.addCurve(to: p(0.47, 0.11),
-                          controlPoint1: p(0.48, 0.25),
-                          controlPoint2: p(0.56, 0.11))
+            let apex = p(0.485, 0.105)
+            path.move(to: apex)
+            // Left flank of smooth, narrow symmetrical top teardrop loop
+            path.addCurve(to: p(0.460, 0.425),
+                          controlPoint1: p(0.405, 0.115),
+                          controlPoint2: p(0.415, 0.285))
+            // Sweep down-left toward bottom-left tip
+            path.addCurve(to: p(0.155, 0.855),
+                          controlPoint1: p(0.405, 0.600),
+                          controlPoint2: p(0.275, 0.785))
+            // Tight graceful turnaround at bottom-left loop
+            path.addCurve(to: p(0.170, 0.715),
+                          controlPoint1: p(0.085, 0.885),
+                          controlPoint2: p(0.075, 0.775))
+            // Gently arched crossbar sweeping across bottom toward right loop
+            path.addCurve(to: p(0.825, 0.595),
+                          controlPoint1: p(0.365, 0.615),
+                          controlPoint2: p(0.640, 0.565))
+            // Rounded turnaround on the right horizontal loop
+            path.addCurve(to: p(0.805, 0.720),
+                          controlPoint1: p(0.925, 0.615),
+                          controlPoint2: p(0.915, 0.725))
+            // Return diagonal curving upward-left through spine crossing
+            path.addCurve(to: p(0.510, 0.395),
+                          controlPoint1: p(0.645, 0.705),
+                          controlPoint2: p(0.545, 0.545))
+            // Right flank of narrow top teardrop loop rising cleanly into apex
+            path.addCurve(to: apex,
+                          controlPoint1: p(0.545, 0.265),
+                          controlPoint2: p(0.555, 0.115))
             path.close()
 
             let cg = ctx.cgContext
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
-            cg.setStrokeColor(UIColor(red: 0.89, green: 0.12, blue: 0.14, alpha: 1.0).cgColor)
-            cg.setLineWidth(s * 0.095)
+            cg.setStrokeColor(UIColor.label.cgColor)
+            cg.setLineWidth(s * 0.064)
             cg.addPath(path.cgPath)
             cg.strokePath()
         }
-        return img.withRenderingMode(.alwaysOriginal)
+        return img.withRenderingMode(.alwaysTemplate)
     }
 
-    /// V189 (#15): Refined layered gallery photo icon in warm amber-gold for Image export.
-    private static func makeExportPhotoIcon(size: CGSize) -> UIImage {
+    /// V189 (#15) / V190 (#7): Refined layered gallery photo icon — warm amber-gold when selected,
+    /// neutral gray when unselected.
+    private static func makeExportPhotoIcon(size: CGSize, grayscale: Bool = false) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = UIScreen.main.scale
         format.opaque = false
@@ -4189,9 +4199,15 @@ private final class ExportFormatOptionCard: UIControl {
             let s = min(w, h)
             let cg = ctx.cgContext
 
-            let goldDark = UIColor(red: 0.74, green: 0.49, blue: 0.02, alpha: 1.0)
-            let goldMid = UIColor(red: 0.93, green: 0.67, blue: 0.08, alpha: 1.0)
-            let goldLight = UIColor(red: 1.00, green: 0.89, blue: 0.56, alpha: 1.0)
+            let goldDark = grayscale
+                ? UIColor(white: 0.48, alpha: 1.0)
+                : UIColor(red: 0.74, green: 0.49, blue: 0.02, alpha: 1.0)
+            let goldMid = grayscale
+                ? UIColor(white: 0.64, alpha: 1.0)
+                : UIColor(red: 0.93, green: 0.67, blue: 0.08, alpha: 1.0)
+            let goldLight = grayscale
+                ? UIColor(white: 0.84, alpha: 1.0)
+                : UIColor(red: 1.00, green: 0.89, blue: 0.56, alpha: 1.0)
             let backCardFill = UIColor(red: 0.94, green: 0.73, blue: 0.20, alpha: 0.34)
 
             // Back slightly rotated card (subtle layered depth)
@@ -4297,13 +4313,20 @@ private final class ExportFormatOptionCard: UIControl {
         let selectedInk: UIColor = (option == .image)
             ? UIColor(red: 0.52, green: 0.36, blue: 0.0, alpha: 1)
             : accent
+        let pdfSelectedTint = UIColor { tc in
+            tc.userInterfaceStyle == .dark
+                ? UIColor(red: 0.96, green: 0.27, blue: 0.27, alpha: 1.0)
+                : UIColor(red: 0.89, green: 0.12, blue: 0.14, alpha: 1.0)
+        }
+        let unselectedGray = UIColor.systemGray
         let apply = {
             if self.isSelectedOption {
                 let fillAlpha: CGFloat = self.isHighlighted ? 0.30 : 0.20
                 self.backgroundColor = accent.withAlphaComponent(fillAlpha)
                 self.layer.borderColor = accent.cgColor
                 self.titleLabel.textColor = selectedInk
-                self.iconView.tintColor = selectedInk
+                self.iconView.image = self.selectedIconImage
+                self.iconView.tintColor = (self.option == .pdf) ? pdfSelectedTint : selectedInk
             } else {
                 let bg: UIColor = self.isHighlighted
                     ? accent.withAlphaComponent(0.12)
@@ -4312,7 +4335,9 @@ private final class ExportFormatOptionCard: UIControl {
                 self.layer.borderColor = AppTheme.ink.resolvedColor(with: self.traitCollection)
                     .withAlphaComponent(0.45).cgColor
                 self.titleLabel.textColor = AppTheme.ink
-                self.iconView.tintColor = accent.withAlphaComponent(0.85)
+                // V190 (#7): Unselected export type icons are strictly neutral gray.
+                self.iconView.image = self.unselectedIconImage
+                self.iconView.tintColor = unselectedGray
             }
         }
         if animated {
@@ -4384,9 +4409,12 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
     private let unavailableTitleLabel = UILabel()
     private let unavailableDetailLabel = UILabel()
 
-    init(frame: CGRect, selectedPageCount: Int = 1) {
+    init(frame: CGRect, selectedPageCount: Int = 1, defaultFileName: String? = nil) {
         self.selectedPageCount = max(1, selectedPageCount)
         super.init(frame: frame)
+        if let defaultFileName, !defaultFileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            fileNameField.text = defaultFileName
+        }
         backgroundColor = .clear
         isMultipleTouchEnabled = true
 
@@ -4497,7 +4525,7 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         fileNameField.backgroundColor = .clear
         fileNameField.autocorrectionType = .no
         fileNameField.attributedPlaceholder = NSAttributedString(
-            string: "Betadokument",
+            string: "Dokument",
             attributes: [
                 .foregroundColor: UIColor.tertiaryLabel,
                 .font: AppTheme.futuraMedium(14.5)
@@ -4529,7 +4557,8 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
 
         keepTemplateSwitch.onTintColor = .systemGreen
         keepTemplateSwitch.accessibilityLabel = "Seitenhintergrund behalten"
-        keepTemplateSwitch.isOn = AppSettingsStore.shared.exportKeepTemplate
+        // V190 (#7): Never persist export switches — always reset to clean defaults.
+        keepTemplateSwitch.isOn = true
         keepTemplateSwitch.addTarget(self, action: #selector(keepTemplateSwitchChanged(_:)), for: .valueChanged)
         keepTemplateRow.addSubview(keepTemplateSwitch)
 
@@ -4549,7 +4578,7 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
 
         asZipSwitch.onTintColor = .systemGreen
         asZipSwitch.accessibilityLabel = "Als Zip-Datei"
-        asZipSwitch.isOn = AppSettingsStore.shared.exportImageAsZip
+        asZipSwitch.isOn = false
         asZipSwitch.addTarget(self, action: #selector(asZipSwitchChanged(_:)), for: .valueChanged)
         asZipRow.addSubview(asZipSwitch)
 
@@ -4596,12 +4625,10 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
 
     @objc private func keepTemplateSwitchChanged(_ sender: PencilSwitch) {
         onInteraction?(sender, sender.wasPressedByPencil)
-        AppSettingsStore.shared.exportKeepTemplate = sender.isOn
     }
 
     @objc private func asZipSwitchChanged(_ sender: PencilSwitch) {
         onInteraction?(sender, sender.wasPressedByPencil)
-        AppSettingsStore.shared.exportImageAsZip = sender.isOn
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:selectedPageCount:)") }
@@ -4804,7 +4831,7 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         let rawName = fileNameField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let request = ExportJobRequest(
             format: selectedFormat,
-            fileName: rawName.isEmpty ? "Betadokument" : rawName,
+            fileName: rawName.isEmpty ? "Dokument" : rawName,
             keepTemplate: keepTemplateSwitch.isOn,
             asZip: asZipSwitch.isOn,
             pageCount: selectedPageCount)

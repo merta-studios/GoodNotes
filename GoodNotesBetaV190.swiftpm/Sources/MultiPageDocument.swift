@@ -1054,7 +1054,8 @@ enum PassivePageRenderer {
                 let snappedRoll = MarkerNib.straightLineRoll(
                     direction: dir,
                     samples: samples,
-                    reactToRotation: appearance.reactToRotation)
+                    reactToRotation: appearance.reactToRotation,
+                    lockedThinEdge: stroke.shape?.markerThinEdge)
                 rolls = Array(repeating: snappedRoll, count: positions.count)
             } else {
                 rolls = kept.map { i in

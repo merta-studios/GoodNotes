@@ -95,6 +95,9 @@ struct InkShape: Codable, Equatable {
     /// V97 (#15): Arrowhead styles — supported ONLY on `.dynamicCurve` and `.dynamicElbow`.
     var startArrowhead: FormsArrowheadStyle = .none
     var endArrowhead: FormsArrowheadStyle = .none
+    /// V190 (#3): Locked nib orientation for straight rounded-marker lines (`true` = 90° thin edge,
+    /// `false` = broad chisel edge). Preserved across endpoint edits so dragging never flips roll.
+    var markerThinEdge: Bool? = nil
 
     var hasArrowheads: Bool {
         kind.supportsArrowheads && (startArrowhead != .none || endArrowhead != .none)
@@ -102,7 +105,7 @@ struct InkShape: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case kind, start, end, middle, corners, draggedCorner, vertices, rotation,
-             cornerRounding, startArrowhead, endArrowhead
+             cornerRounding, startArrowhead, endArrowhead, markerThinEdge
     }
 
     init(kind: InkShapeKind, start: CGPoint, end: CGPoint,
@@ -110,7 +113,8 @@ struct InkShape: Codable, Equatable {
          draggedCorner: Int = 0, vertices: [CGPoint] = [],
          rotation: CGFloat = 0, cornerRounding: CGFloat = 0,
          startArrowhead: FormsArrowheadStyle = .none,
-         endArrowhead: FormsArrowheadStyle = .none) {
+         endArrowhead: FormsArrowheadStyle = .none,
+         markerThinEdge: Bool? = nil) {
         self.kind = kind
         self.start = start
         self.end = end
@@ -122,6 +126,7 @@ struct InkShape: Codable, Equatable {
         self.cornerRounding = kind == .rectangle || kind == .polyline ? max(0, min(1, cornerRounding)) : 0
         self.startArrowhead = kind.supportsArrowheads ? startArrowhead : .none
         self.endArrowhead = kind.supportsArrowheads ? endArrowhead : .none
+        self.markerThinEdge = kind == .line ? markerThinEdge : nil
     }
 
     init(from decoder: Decoder) throws {
@@ -140,6 +145,8 @@ struct InkShape: Codable, Equatable {
         let rawEnd = try container.decodeIfPresent(FormsArrowheadStyle.self, forKey: .endArrowhead) ?? .none
         startArrowhead = kind.supportsArrowheads ? rawStart : .none
         endArrowhead = kind.supportsArrowheads ? rawEnd : .none
+        let rawThin = try container.decodeIfPresent(Bool.self, forKey: .markerThinEdge)
+        markerThinEdge = (kind == .line) ? rawThin : nil
     }
 
     var supportsCornerRounding: Bool {
@@ -711,28 +718,46 @@ struct InkStroke: Codable, Identifiable, Equatable {
     }
 
     mutating func setShape(_ newShape: InkShape) {
+        var resolvedShape = newShape
         var template = samples.first ?? StrokeSample(x: 0, y: 0, time: 0, force: 0,
                                                      altitude: 0, azimuth: 0)
-        // V189 (#3): Preserve the circular-mean Pencil Pro roll when turning a freehand
-        // rounded-marker stroke into a straight line so thin-edge (90°) rotation survives.
-        if tool == .highlighter && newShape.kind == .line && samples.count > 1 {
-            var sumCos = 0.0, sumSin = 0.0
-            var count = 0
-            for s in samples where abs(s.roll) > 0.001 {
-                sumCos += cos(2.0 * s.roll)
-                sumSin += sin(2.0 * s.roll)
-                count += 1
-            }
-            if count > 0, hypot(sumCos, sumSin) > 1e-4 {
-                template.roll = 0.5 * atan2(sumSin, sumCos)
+        // V189 (#3) / V190 (#3): Lock & preserve straight rounded-marker nib rotation
+        // (especially the 90° thin edge) across creation AND every subsequent endpoint drag.
+        if tool == .highlighter && resolvedShape.kind == .line {
+            let newDir = atan2((resolvedShape.end.y - resolvedShape.start.y) * InkGeometry.pageAspect,
+                               resolvedShape.end.x - resolvedShape.start.x)
+            if let existingLock = shape?.markerThinEdge ?? resolvedShape.markerThinEdge {
+                resolvedShape.markerThinEdge = existingLock
+                let targetNibRoll = existingLock ? newDir : (newDir + .pi / 2)
+                var encoded = Double(.pi / 2 - targetNibRoll)
+                if abs(encoded) < 0.001 { encoded = 0.002 }
+                template.roll = encoded
+            } else if samples.count >= 2 {
+                // First conversion into a straight line (or legacy shape before V190):
+                // inspect roll against the prior line direction if editing an existing line.
+                let refDir: CGFloat
+                if let prev = shape, prev.kind == .line,
+                   hypot(prev.end.x - prev.start.x, prev.end.y - prev.start.y) > 1e-5 {
+                    refDir = atan2((prev.end.y - prev.start.y) * InkGeometry.pageAspect,
+                                   prev.end.x - prev.start.x)
+                } else {
+                    refDir = newDir
+                }
+                let thin = appearance.reactToRotation &&
+                    MarkerNib.detectThinEdge(direction: refDir, samples: samples)
+                resolvedShape.markerThinEdge = thin
+                let targetNibRoll = thin ? newDir : (newDir + .pi / 2)
+                var encoded = Double(.pi / 2 - targetNibRoll)
+                if abs(encoded) < 0.001 { encoded = 0.002 }
+                template.roll = encoded
             }
         }
-        shape = newShape
+        shape = resolvedShape
         // V99 (#11): If a closed geometric shape becomes an open shape, re-enable its outline immediately.
-        if !newShape.isClosed && appearance.hideOutline {
+        if !resolvedShape.isClosed && appearance.hideOutline {
             appearance.hideOutline = false
         }
-        samples = newShape.points().enumerated().map { index, point in
+        samples = resolvedShape.points().enumerated().map { index, point in
             var sample = template
             sample.x = Double(point.x)
             sample.y = Double(point.y)
