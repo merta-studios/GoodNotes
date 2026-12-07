@@ -1541,11 +1541,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var ownedApplyingFrame = false
     private var ownedRawOffset = CGPoint.zero
     private var pullToAddOverlay: PullToAddPageCircleView?
-    /// V185 (#6) / V186 (#3) / V188 (#8): Overscroll dead-zone (pt) before pull-to-add appears.
-    private let pullToAddStartOffset: CGFloat = 92
-    /// V182 (#11) / V185 (#6) / V186 (#3) / V188 (#8): Additional raw overscroll (pt) beyond
-    /// `pullToAddStartOffset` needed to fill the circle completely (92 + 390 = 482 pt pull).
-    private let pullToAddActivationDistance: CGFloat = 390
+    /// V189 (#7): Deliberate yet reliably reachable overscroll dead-zone (pt) before pull-to-add appears.
+    private let pullToAddStartOffset: CGFloat = 68
+    /// V189 (#7): Additional raw overscroll (pt) beyond `pullToAddStartOffset` needed
+    /// to fill the circle completely (68 + 260 = 328 pt pull — reliable in portrait & landscape).
+    private let pullToAddActivationDistance: CGFloat = 260
     private var ownedVelocity = CGPoint.zero
     private var ownedZoomVelocity: CGFloat = 0
     private var ownedTargetZoom: CGFloat = 1
@@ -2122,15 +2122,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                    !self.draggingFloating {
                     self.consumedWindowTouches.insert(touch)
                 }
+                let toolSwitchButtons: [UIView] = [self.lassoButton, self.penButton, self.eraserButton] +
+                    self.preparedButtons.map(\.1)
+                let onOtherToolSwitchButton = self.preparedPanelKind != nil && toolSwitchButtons.contains { btn in
+                    !btn.isHidden && btn.alpha > 0.01 &&
+                    (touch.view?.isDescendant(of: btn) == true ||
+                     btn.convert(btn.bounds, to: self).insetBy(dx: -4, dy: -4).contains(point))
+                }
                 if onSidebarSheet && hasTopPopup {
                     if self.penPanel != nil { self.closePenPanel(animated: true) }
                     if self.openPopover != nil { self.closePopover(animated: true) }
-                    if self.preparedPanelKind != nil { self.closePreparedPanel(restoreTool: true) }
+                    if self.preparedPanelKind != nil { self.closePreparedPanel(restoreTool: !onOtherToolSwitchButton) }
                     if self.arrowheadBarPopover != nil { self.closeArrowheadBar(animated: true) }
                     self.activeSelectionSubmenuView?.removeFromSuperview()
                     self.activeSelectionSubmenuView = nil
                 } else {
-                    self.dismissAllOpenPopovers(animated: true, restorePreparedTool: true)
+                    // V189 (#14): When switching directly from Images / Objects to another Bar-2 tool,
+                    // do NOT restore the previous tool on touch-down (which made `selectedTile` slide
+                    // sideways before touch-up switched to the newly tapped tool!).
+                    self.dismissAllOpenPopovers(animated: true, restorePreparedTool: !onOtherToolSwitchButton)
                 }
                 if !onToolbar {
                     self.suppressHoverUntilLift = true
@@ -2149,15 +2159,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                  self.penPanel != nil &&
                  self.penBubble.frame.insetBy(dx: -54, dy: -54).contains(self.pencilPosition))
             if isPalmDuringPencilPopover { return }
+            let fingerToolSwitchButtons: [UIView] = [self.lassoButton, self.penButton, self.eraserButton] +
+                self.preparedButtons.map(\.1)
+            let onFingerOtherToolSwitch = self.preparedPanelKind != nil && fingerToolSwitchButtons.contains { btn in
+                !btn.isHidden && btn.alpha > 0.01 &&
+                (touch.view?.isDescendant(of: btn) == true ||
+                 btn.convert(btn.bounds, to: self).insetBy(dx: -4, dy: -4).contains(point))
+            }
             if onSidebarSheet && hasTopPopup {
                 if self.penPanel != nil { self.closePenPanel(animated: true) }
                 if self.openPopover != nil { self.closePopover(animated: true) }
-                if self.preparedPanelKind != nil { self.closePreparedPanel(restoreTool: true) }
+                if self.preparedPanelKind != nil { self.closePreparedPanel(restoreTool: !onFingerOtherToolSwitch) }
                 if self.arrowheadBarPopover != nil { self.closeArrowheadBar(animated: true) }
                 self.activeSelectionSubmenuView?.removeFromSuperview()
                 self.activeSelectionSubmenuView = nil
             } else {
-                self.dismissAllOpenPopovers(animated: true, restorePreparedTool: true)
+                self.dismissAllOpenPopovers(animated: true, restorePreparedTool: !onFingerOtherToolSwitch)
             }
         }
         dismiss.outsideTouchMoved = { [weak self] touch, point in
@@ -2692,20 +2709,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard let self,
                   AppSettingsStore.shared.stylusInputMode == .otherStylus,
                   !self.isReadOnlyMode, !self.isZoomViewActive else { return false }
+            let loc = touch.location(in: self)
+            let onPaper = self.containsPage(loc) || self.pageIndex(atScreenPoint: loc) != nil
             let role = CapacitiveTouchClassifier.classify(
                 touch,
                 allTouches: event?.allTouches,
-                activeStylusTouch: self.activeCapacitiveStylusTouch
+                activeStylusTouch: self.activeCapacitiveStylusTouch,
+                isOnPaper: onPaper
             )
             return role == .stylus
         }
         fingerScrollView.shouldIgnorePalmTouch = { [weak self] touch, event in
             guard let self,
                   AppSettingsStore.shared.stylusInputMode == .otherStylus else { return false }
+            let loc = touch.location(in: self)
+            let onPaper = self.containsPage(loc) || self.pageIndex(atScreenPoint: loc) != nil
             let role = CapacitiveTouchClassifier.classify(
                 touch,
                 allTouches: event?.allTouches,
-                activeStylusTouch: self.activeCapacitiveStylusTouch
+                activeStylusTouch: self.activeCapacitiveStylusTouch,
+                isOnPaper: onPaper
             )
             return role == .palm
         }
@@ -4618,21 +4641,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if penPanel != nil { closePenPanel(animated: false) }
         closePopover(animated: false)
         closeArrowheadBar(animated: false)
-        let panel = BubbleConfirmPopoverViewController(
+        // V189 (#12): Use native centered Apple UIAlertController for "Seite leeren".
+        var presenter = window?.rootViewController
+        while let next = presenter?.presentedViewController {
+            presenter = next
+        }
+        guard let presenter else { return }
+        let alert = UIAlertController(
             title: "Seite leeren?",
             message: "Möchtest du wirklich alles auf dieser Seite entfernen? Das kann rückgängig gemacht werden.",
-            confirmTitle: "Seite leeren",
-            destructive: true)
-        panel.onFeedback = { [weak self] view, wasPencil in
-            self?.interactionFeedback(view, pencil: wasPencil)
-        }
-        panel.onConfirm = { [weak self] in
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Seite leeren", style: .destructive) { [weak self] _ in
             self?.clearPage(at: index)
             onCleared?()
-        }
-        let anchor = sourceView ?? bar2Right[2]
-        let edge: DockEdge? = (sourceView != nil && isSidebarOpen && !sidebarPresentedAsSheet && !sidebarPresentedAsWindow) ? .left : nil
-        showPenPanel(panel, from: anchor, forSelection: false, forBar2Anchor: sourceView == nil, preferredEdge: edge)
+        })
+        presenter.present(alert, animated: true)
     }
 
     private func clearPage(at index: Int) {
@@ -5630,7 +5654,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                      (last.y - first.y) * pageFrame.height)
                 let reach = max(extent.width * pageFrame.width,
                                 extent.height * pageFrame.height)
-                nearStart = distance < 10 && reach > 24
+                nearStart = distance < 8.0 && reach > 24
             } else { nearStart = false }
             if let polygon, recognized == nil || recognized?.kind == .polyline ||
                 recognized?.kind == .line || recognized?.kind == .curve {
@@ -5671,9 +5695,33 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if recognized.kind != .line {
                     recognized = ShapeRecognition.snapRightAngles(recognized, thresholdDegrees: 9)
                 }
-                page.strokes[index].setShape(ShapeChains.snappingEndpoints(recognized,
-                    to: existingAnchors, pageWidth: pageFrame.width,
-                    connectedLinePairs: existingLinePairs))
+                let filteredAnchors: [CGPoint]
+                if recognized.kind == .line && alignEnabled {
+                    filteredAnchors = page.strokes.dropLast().flatMap { stroke -> [CGPoint] in
+                        guard stroke.tool == .drawShape || stroke.tool == .fineliner,
+                              let s = stroke.shape, s.kind.supportsShapeSnapping else { return [] }
+                        let isStraight = s.kind == .line || (s.kind == .polyline && s.vertices.count == 2)
+                        if isStraight {
+                            let p0 = s.kind == .line ? s.start : s.vertices[0]
+                            let p1 = s.kind == .line ? s.end : s.vertices[1]
+                            if linesCollinearlyOverlap(recognized.start, recognized.end, p0, p1,
+                                                       pageWidth: pageFrame.width) {
+                                return []
+                            }
+                        }
+                        return s.anchors()
+                    }
+                } else {
+                    filteredAnchors = existingAnchors
+                }
+                let snappedRec = ShapeChains.snappingEndpoints(recognized,
+                    to: filteredAnchors, pageWidth: pageFrame.width,
+                    connectedLinePairs: existingLinePairs)
+                let overlapsLine = snappedRec.kind == .line && existingLinePairs.contains { p0, p1 in
+                    linesWouldOverlapAfterSnap(snappedRec.start, snappedRec.end, p0, p1,
+                                               pageWidth: pageFrame.width)
+                }
+                page.strokes[index].setShape(overlapsLine ? recognized : snappedRec)
             }
             if let line = page.strokes[index].shape, line.kind == .line {
                 // Single unified silent snap pass for recognized straight lines on lift.
@@ -5688,25 +5736,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
         }
-        if ((tool == .fineliner && penSettings.options(.main).alignShapes) ||
-            (tool == .highlighter && penSettings.options(.marker).alignShapes)),
+        if tool == .fineliner && penSettings.options(.main).alignShapes,
            let index = page.strokes.indices.last,
            let shape = page.strokes[index].shape, shape.kind.mergesIntoPolyline {
             for _ in 0..<min(64, page.strokes.count) {
                 if !joinConnectedLines() { break }
             }
         }
+        // V189 (#3): "Gerade Linie zeichnen" only activates when the stroke is at least
+        // roughly straight (curves, loops, and circles stay freehand!).
         if tool == .highlighter, penSettings.options(.marker).straightLine,
            let index = page.strokes.indices.last,
            page.strokes[index].shape == nil,
            let first = page.strokes[index].samples.first?.point,
            let last = page.strokes[index].samples.last?.point,
-           hypot((last.x - first.x) * pageFrame.width,
-                 (last.y - first.y) * pageFrame.height) > 8 {
+           MarkerNib.isRoughlyStraightLine(samples: page.strokes[index].samples,
+                                           pageWidth: pageFrame.width,
+                                           pageHeight: pageFrame.height) {
             let line = InkShape(kind: .line, start: first, end: last)
             let snapped = snappingHighlighterLineToRightAngle(line)
-            // V84: preserve "rounded" marker kind on straight lines so ends stay
-            // crisp rounded rectangles perpendicular to the line direction.
+            // V84 / V189 (#3): preserve "rounded" marker kind + circular-mean Pencil roll.
             page.strokes[index].setShape(snapped)
             if legacyLiveStroke?.id == page.strokes[index].id {
                 legacyLiveStroke = page.strokes[index]
@@ -6491,7 +6540,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let pageSnapshot = willMutatePageCount ? captureCanvasTransitionSnapshot() : nil
         let preMutVisibleIdx = mostVisiblePageIndex()
         let preMutVisiblePageID = pages.indices.contains(preMutVisibleIdx) ? pages[preMutVisibleIdx].id : nil
-        let preMutAnchorLocalY = (willMutatePageCount && basePageWidth > 0 && canvasRect.width > 0 && pages.indices.contains(preMutVisibleIdx))
+        let preMutAnchorLocalY = (basePageWidth > 0 && canvasRect.width > 0 && pages.indices.contains(preMutVisibleIdx))
             ? documentLayout.localRect(forPage: preMutVisibleIdx).minY : 0
         let preMutOffset = fingerScrollView.contentOffset
         let preMutZoom = zoom
@@ -6503,7 +6552,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var templateChanged = false
         var pageCountChanged = false
         var pageCountRemoved = false
-        var restoredDeletedAtViewport = false
         for _ in 0..<min(steps, undoStack.count) {
             let entry = undoStack.removeLast()
             if !entry.deletedPages.isEmpty {
@@ -6519,15 +6567,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 templateChanged = true
                 documentTemplateVersion &+= 1
                 let restoredMinIdx = sortedRestores[0].index
-                let restoredMaxIdx = sortedRestores.last?.index ?? restoredMinIdx
-                if let prevVisible = entry.previousActivePageIndex,
-                   prevVisible >= restoredMinIdx && prevVisible <= restoredMaxIdx + 1,
-                   abs(preMutVisibleIdx - restoredMinIdx) <= 1 {
-                    restoredDeletedAtViewport = true
-                    targetPage = max(0, min(pages.count - 1, prevVisible))
-                } else {
-                    targetPage = max(0, min(pages.count - 1, entry.previousActivePageIndex ?? restoredMinIdx))
-                }
+                targetPage = max(0, min(pages.count - 1, entry.previousActivePageIndex ?? restoredMinIdx))
                 redoStack.append(entry)
                 if redoStack.count > 30 { redoStack.removeFirst() }
                 continue
@@ -6576,7 +6616,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             passivePageSlots.removeAll()
             lastDocumentPageCount = pages.count
             let survivedIdx = preMutVisiblePageID.flatMap { id in pages.firstIndex(where: { $0.id == id }) }
-            if let survivedIdx, !restoredDeletedAtViewport {
+            // V189 (#9): Never shift or jump the viewport on Undo — keep the currently visible page pinned.
+            if let survivedIdx {
                 activePageIndex = survivedIdx
             } else {
                 activePageIndex = max(0, min(pages.count - 1, targetPage))
@@ -6592,7 +6633,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let docSize = layout.contentSize
                 let z = min(max(effectiveMinimumZoom, preMutZoom), effectiveMaximumZoom)
                 let desiredOffset: CGPoint
-                if let survivedIdx, !restoredDeletedAtViewport {
+                if let survivedIdx {
                     let shiftY = (layout.localRect(forPage: survivedIdx).minY - preMutAnchorLocalY) * z
                     desiredOffset = CGPoint(x: preMutOffset.x, y: preMutOffset.y + shiftY)
                 } else {
@@ -6638,7 +6679,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 refreshZoomBluePreviewAfterDocumentMutation()
             }
             refreshPagesSidebar(scrollToActive: false)
-            if survivedIdx == nil || restoredDeletedAtViewport {
+            if survivedIdx == nil {
                 animatePageCountTransition(snapshot: pageSnapshot, removing: pageCountRemoved)
             } else {
                 pageSnapshot?.removeFromSuperview()
@@ -6647,10 +6688,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         pageSnapshot?.removeFromSuperview()
         for idx in affectedPages { zoomBakedPageCache.removeValue(forKey: idx) }
-        if targetPage != activePageIndex {
-            if templateChanged { syncFingerScrollViewGeometry() }
-            switchActivePage(to: targetPage, scrollToVisible: true)
-        } else {
+        // V189 (#9): Undo must NEVER scroll or shift the viewport — even when reverting
+        // changes on a different page. Compensate Y only if another page's template size changed.
+        if templateChanged && basePageWidth > 0 && canvasRect.width > 0,
+           let anchorID = preMutVisiblePageID,
+           let anchorIdx = pages.firstIndex(where: { $0.id == anchorID }) {
+            let layout = documentLayout
+            let docSize = layout.contentSize
+            let z = min(max(effectiveMinimumZoom, preMutZoom), effectiveMaximumZoom)
+            let shiftY = (layout.localRect(forPage: anchorIdx).minY - preMutAnchorLocalY) * z
+            let desiredOffset = CGPoint(x: preMutOffset.x, y: preMutOffset.y + shiftY)
+            let insets = restingFingerScrollViewInsets(for: z, verticalOffset: desiredOffset.y)
+            let clampedOffset = clampedFingerOffset(desiredOffset, for: insets, zoomScale: z)
+            zoom = z
+            pan = CGPoint(
+                x: docSize.width * z * 0.5 - (canvasRect.width * 0.5 + clampedOffset.x),
+                y: docSize.height * z * 0.5 - (canvasRect.height * 0.5 + clampedOffset.y))
+            gesturePan = pan
+        }
+        if affectedPages.contains(activePageIndex) {
             if templateChanged {
                 let tpl = pages[activePageIndex].template
                 InkGeometry.setPage(tpl)
@@ -6702,6 +6758,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     renderMetalCanvases(syncWithTransaction: true)
                 }
             }
+        } else if templateChanged {
+            syncFingerScrollViewGeometry()
         }
         if affectedPages.contains(where: { $0 != activePageIndex }) {
             updateVisiblePassivePages(forceRefresh: true)
@@ -6713,7 +6771,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             refreshZoomViewSlice(immediate: true)
             refreshZoomBluePreviewAfterDocumentMutation()
         }
-        refreshPagesSidebar()
+        refreshPagesSidebar(scrollToActive: false)
     }
 
     @objc private func undoAction(_ sender: HistoryButton) {
@@ -6731,7 +6789,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let pageSnapshot = willMutatePageCount ? captureCanvasTransitionSnapshot() : nil
         let preMutVisibleIdx = mostVisiblePageIndex()
         let preMutVisiblePageID = pages.indices.contains(preMutVisibleIdx) ? pages[preMutVisibleIdx].id : nil
-        let preMutAnchorLocalY = (willMutatePageCount && basePageWidth > 0 && canvasRect.width > 0 && pages.indices.contains(preMutVisibleIdx))
+        let preMutAnchorLocalY = (basePageWidth > 0 && canvasRect.width > 0 && pages.indices.contains(preMutVisibleIdx))
             ? documentLayout.localRect(forPage: preMutVisibleIdx).minY : 0
         let preMutOffset = fingerScrollView.contentOffset
         let preMutZoom = zoom
@@ -6874,10 +6932,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         pageSnapshot?.removeFromSuperview()
         for idx in affectedPages { zoomBakedPageCache.removeValue(forKey: idx) }
-        if targetPage != activePageIndex {
-            if templateChanged { syncFingerScrollViewGeometry() }
-            switchActivePage(to: targetPage, scrollToVisible: true)
-        } else {
+        // V189 (#9): Redo must likewise NEVER jump or shift the viewport.
+        if templateChanged && basePageWidth > 0 && canvasRect.width > 0,
+           let anchorID = preMutVisiblePageID,
+           let anchorIdx = pages.firstIndex(where: { $0.id == anchorID }) {
+            let layout = documentLayout
+            let docSize = layout.contentSize
+            let z = min(max(effectiveMinimumZoom, preMutZoom), effectiveMaximumZoom)
+            let shiftY = (layout.localRect(forPage: anchorIdx).minY - preMutAnchorLocalY) * z
+            let desiredOffset = CGPoint(x: preMutOffset.x, y: preMutOffset.y + shiftY)
+            let insets = restingFingerScrollViewInsets(for: z, verticalOffset: desiredOffset.y)
+            let clampedOffset = clampedFingerOffset(desiredOffset, for: insets, zoomScale: z)
+            zoom = z
+            pan = CGPoint(
+                x: docSize.width * z * 0.5 - (canvasRect.width * 0.5 + clampedOffset.x),
+                y: docSize.height * z * 0.5 - (canvasRect.height * 0.5 + clampedOffset.y))
+            gesturePan = pan
+        }
+        if affectedPages.contains(activePageIndex) {
             if templateChanged {
                 let tpl = pages[activePageIndex].template
                 InkGeometry.setPage(tpl)
@@ -6929,6 +7001,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     renderMetalCanvases(syncWithTransaction: true)
                 }
             }
+        } else if templateChanged {
+            syncFingerScrollViewGeometry()
         }
         if affectedPages.contains(where: { $0 != activePageIndex }) {
             updateVisiblePassivePages(forceRefresh: true)
@@ -6940,7 +7014,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             refreshZoomViewSlice(immediate: true)
             refreshZoomBluePreviewAfterDocumentMutation()
         }
-        refreshPagesSidebar()
+        refreshPagesSidebar(scrollToActive: false)
     }
 
     @objc private func redoAction(_ sender: HistoryButton) {
@@ -11932,9 +12006,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 view.layer.removeAllAnimations()
                 if chromeIDs.contains(id) {
-                    // Reposition hover frames, selected tiles, chevrons & dividers smoothly without
-                    // ever touching their `alpha` or `transform`.
-                    if oldEntry.wasHidden || oldFrame.width < 1 || oldFrame.height < 1 || snapInPlace.contains(id) {
+                    // V189 (#14): Snap invisible hover frames (alpha < 0.01) directly into place so
+                    // switching away from Images / Objects never animates stray background plates sideways.
+                    if oldEntry.wasHidden || view.alpha < 0.01 || oldFrame.width < 1 || oldFrame.height < 1 || snapInPlace.contains(id) {
                         Self.setBar2RestingFrame(targetFrame, on: view)
                     } else {
                         Self.setBar2RestingFrame(oldFrame, on: view)
@@ -16751,18 +16825,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // affordable ~10 EUR styli draw cleanly while 2-finger pan/zoom always work.
         // When Apple Pencil IS connected (`.applePencil`), zero heuristic runs (exact V184 path).
         if AppSettingsStore.shared.stylusInputMode == .otherStylus && touch.type == .direct {
+            let loc = touch.location(in: self)
+            let onPaper = containsPage(loc) || pageIndex(atScreenPoint: loc) != nil
             let role = CapacitiveTouchClassifier.classify(
                 touch,
                 allTouches: nil,
-                activeStylusTouch: activeCapacitiveStylusTouch
+                activeStylusTouch: activeCapacitiveStylusTouch,
+                isOnPaper: onPaper
             )
             if role == .palm {
                 return false
             }
-            // V188 (#1): Allow BOTH `ownedPinch` and 2-finger `ownedPan` (`minimumNumberOfTouches = 2`
-            // in `.otherStylus` edit mode) to receive all non-palm `.direct` touches so 2-finger
-            // zoom & pan ALWAYS recognize immediately on finger #2 landing. Only block single-tap
-            // `fingerTapRecognizer` during drawing so a solitary cheap capacitive stylus draws cleanly.
+            // V189 (#1): Single non-palm finger ON paper behaves like Apple Pencil (stylus),
+            // outside paper behaves like a normal finger (1-finger pan/tap), and 2 fingers
+            // ALWAYS pan/zoom anywhere (including on paper).
             if role == .stylus && gestureRecognizer === fingerTapRecognizer && !isReadOnlyMode && !isZoomViewActive {
                 return false
             }
@@ -16848,6 +16924,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard zoomAreaGestureRect == nil && !fingerScrollView.shouldBlockFingerNavigation &&
                 !externalDropActive else { return false }
             let pt = gestureRecognizer.location(in: self)
+            // V189 (#1): When NO Apple Pencil is paired, 1 finger ON paper acts as stylus
+            // (so 1-finger pan only begins OUTSIDE the paper), while 2+ fingers always pan/zoom.
+            if gestureRecognizer === ownedPan &&
+               AppSettingsStore.shared.stylusInputMode == .otherStylus &&
+               !isReadOnlyMode && !isZoomViewActive &&
+               gestureRecognizer.numberOfTouches < 2 {
+                let onPaper = containsPage(pt) || pageIndex(atScreenPoint: pt) != nil
+                if onPaper || activeCapacitiveStylusTouch != nil {
+                    return false
+                }
+            }
             let onPopup =
                 (penPanel != nil && penBubble.frame.contains(pt)) ||
                 (openPopover != nil && popover.frame.contains(pt)) ||
@@ -17816,9 +17903,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ? [NSNumber(value: UITouch.TouchType.direct.rawValue),
                NSNumber(value: UITouch.TouchType.pencil.rawValue)]
             : [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        let otherStylusEdit = AppSettingsStore.shared.stylusInputMode == .otherStylus
-            && !isReadOnlyMode && !isZoomViewActive
-        ownedPan?.minimumNumberOfTouches = otherStylusEdit ? 2 : 1
+        // V189 (#1): Keep minimumNumberOfTouches = 1 so 1 finger OUTSIDE the paper scrolls
+        // normally when no Apple Pencil is paired; `gestureRecognizerShouldBegin` requires 2+
+        // fingers whenever a pan starts ON the paper in `.otherStylus` edit mode.
+        ownedPan?.minimumNumberOfTouches = 1
         // V99 (#7) & V101 (#7) / V188 (#1): Block finger pan/zoom while a large modal window is open
         // OR while a REAL Apple Pencil is actively drawing/editing on the canvas (never block during
         // a single `.direct` capacitive stylus touch, so a 2nd finger always triggers 2-finger zoom!).
@@ -18097,10 +18185,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             selectTable(tableID)
             return
         }
-        // V105 (#19) / V188 (#17 & #18): Locked Images & Text Boxes may ONLY be selected inside
-        // the Lasso tool, and ONLY when no selection was already active (`selectedIDs.isEmpty`).
-        if onPage, tool == .lasso, preparedTool == nil, selectedIDs.isEmpty,
+        // V189 (#11): Tapping a locked Image or Text Box with a FINGER in ANY tool switches
+        // automatically to the Lasso tool and selects the locked item (only when no selection
+        // was already active, so dismiss-taps never re-select a locked item!).
+        // Apple Pencil taps outside the Lasso tool remain strictly blocked.
+        if onPage, selectedIDs.isEmpty,
+           !isReadOnlyMode, !isZoomViewActive,
            let lockedID = hitLockedObject(at: point) {
+            if tool != .lasso || preparedTool != nil {
+                select(.lasso)
+            }
             selectLockedItem(lockedID)
         }
     }
@@ -20115,7 +20209,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V163: Lifting or adding a finger shifts UIPanGestureRecognizer's centroid
             // instantaneously by half the finger spread; rebase cleanly so the page never jumps.
             if gesture.numberOfTouches != ownedPanTouchCount {
-                if gesture.numberOfTouches >= 2 {
+                if gesture.numberOfTouches >= 2 &&
+                   AppSettingsStore.shared.stylusInputMode == .applePencil {
                     hidePullToAddOverlay(animated: false)
                 }
                 ownedPanTouchCount = gesture.numberOfTouches
@@ -20181,16 +20276,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// edge of the page, hides immediately if pinching/zooming, and fades out very quickly on release.
     private func updatePullToAddOverlay(bottomOverscroll: CGFloat) {
         let enabled = AppSettingsStore.shared.pullToAddPageEnabled
-        let onLastPage = pages.indices.contains(activePageIndex) && activePageIndex == pages.count - 1
+        // V189 (#7): `bottomOverscroll > 0` already proves we are rubber-banding past the very
+        // bottom of the last page even if `activePageIndex` scroll-focus hysteresis hasn't flipped yet!
+        let onLastPage = !pages.isEmpty && (
+            activePageIndex == pages.count - 1 ||
+            mostVisiblePageIndex() == pages.count - 1 ||
+            bottomOverscroll > 10
+        )
+        let activePinchDelta = abs((ownedPinch?.scale ?? 1.0) - 1.0) > 0.045
+        let isTwoFingerPinchBlocked = ownedPanTouchCount >= 2 &&
+            (AppSettingsStore.shared.stylusInputMode == .applePencil || activePinchDelta)
         let isPinchingNow = (ownedPinch?.state == .began || ownedPinch?.state == .changed) ||
-            fingerScrollView.isZooming || recognizerPinching || ownedPanTouchCount >= 2
+            fingerScrollView.isZooming || recognizerPinching || isTwoFingerPinchBlocked
         if isPinchingNow {
             hidePullToAddOverlay(animated: false)
             return
         }
         let pastStart = max(0, bottomOverscroll - pullToAddStartOffset)
         let progress = min(1, max(0, pastStart / pullToAddActivationDistance))
-        guard enabled, onLastPage, pastStart > 1.0, !isReadOnlyMode else {
+        guard enabled, onLastPage, pastStart > 1.0, !isReadOnlyMode, !isZoomViewActive else {
             hidePullToAddOverlay(animated: true)
             return
         }
@@ -24825,7 +24929,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             outline()
             ctx.strokePath()
-        } else if stroke.tool == .highlighter && appearance.kind == "rounded" {
+        } else if MarkerNib.usesRoundedNib(for: stroke) {
             // Every segment is swept by the same lightly corner-rounded
             // rectangle used by hover. One path and one transparency layer preserve a single
             // opacity across the whole stroke, even at turns and on roll.
@@ -24833,7 +24937,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if stroke.shape?.kind == .line,
                let first = points.first, let last = points.last {
                 let direction = atan2(last.y - first.y, last.x - first.x)
-                rolls = Array(repeating: direction + .pi / 2, count: points.count)
+                let snappedRoll = MarkerNib.straightLineRoll(
+                    direction: direction,
+                    samples: stroke.samples,
+                    reactToRotation: appearance.reactToRotation)
+                rolls = Array(repeating: snappedRoll, count: points.count)
             } else {
                 // Default upright ("tower") nib orientation (+π/2) when Pencil
                 // rotation is off or unavailable; Pencil Pro roll rotates around it.
@@ -25029,7 +25137,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         // so the CG fallback matches Metal's stencil-protected pass with zero rim seam.
                         let fillPath = ctx.path
                         let outlineAlpha = CGFloat(appearance.markerOpacity) * opacity
-                        let effFill = min(0.42, max(0.18, outlineAlpha * 0.56))
+                        // V189 (#3): Match interior fill alpha 1:1 with the highlighter outline.
+                        let effFill = outlineAlpha
                         if let fillPath, !appearance.hideOutline, width > 0.2 {
                             let clipOuter = fillPath.boundingBoxOfPath.insetBy(dx: -width * 2 - 4, dy: -width * 2 - 4)
                             let strokedOutline = fillPath.copy(
@@ -25128,8 +25237,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         hoverOverlay.azimuth = touch.azimuthAngle(in: self)
         hoverOverlay.altitude = touch.altitudeAngle
         if #available(iOS 17.5, *) {
-            currentNibRoll = touch.rollAngle
-            if abs(touch.rollAngle) > 0.001 { observedPencilRoll = true }
+            if touch.type == .pencil {
+                currentNibRoll = touch.rollAngle
+                if abs(touch.rollAngle) > 0.001 { observedPencilRoll = true }
+            }
         }
     }
 
@@ -25237,6 +25348,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                                    pageWidth: effectiveDrawPageWidth) {
                             continue
                         }
+                        // V189 (#8): Post-snap overlap guard — if snapping this endpoint onto
+                        // `p0` or `p1` would collapse the line directly inside/onto the other
+                        // line (e.g. double-underlining math answers), skip BOTH endpoints!
+                        if linesWouldOverlapAfterSnap(connectedLineStart, p0, p0, p1, pageWidth: effectiveDrawPageWidth) ||
+                           linesWouldOverlapAfterSnap(connectedLineStart, p1, p0, p1, pageWidth: effectiveDrawPageWidth) {
+                            continue
+                        }
                     }
                 }
                 for anchor in shape.anchors() { consider(anchor) }
@@ -25303,9 +25421,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return shape
     }
 
-    /// V188 (#10): Returns true when two straight lines are nearly collinear and their
-    /// projected intervals overlap along the shared direction (`> 4 pt`), so Draw & Hold
-    /// ignores both lines relative to each other instead of snapping one inside the other.
+    /// V188 (#10) / V189 (#8): Returns true when two straight lines are nearly parallel
+    /// within snap reach (~26 pt) and their projected intervals overlap along the shared
+    /// direction (`> 3 pt`), so Draw & Hold lets double-underlines (e.g. math results) sit
+    /// cleanly beside each other instead of snapping one inside the other!
     private func linesCollinearlyOverlap(_ a0: CGPoint, _ a1: CGPoint,
                                          _ b0: CGPoint, _ b1: CGPoint,
                                          pageWidth: CGFloat) -> Bool {
@@ -25322,19 +25441,53 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let ux = adx / aLen, uy = ady / aLen
         let vx = bdx / bLen, vy = bdy / bLen
         let parallel = abs(ux * vx + uy * vy)
-        // Roughly within ~8° of collinear
-        guard parallel >= 0.990 else { return false }
+        // Within ~14° of parallel so close double-underlines are excluded before snapping.
+        guard parallel >= 0.970 else { return false }
         let perpB0 = abs((bx0 - ax0) * (-uy) + (by0 - ay0) * ux)
         let perpB1 = abs((bx1 - ax0) * (-uy) + (by1 - ay0) * ux)
-        let perpTol: CGFloat = 11.0
-        guard min(perpB0, perpB1) <= perpTol && max(perpB0, perpB1) <= perpTol * 1.6 else {
+        let perpTol: CGFloat = 26.0
+        guard min(perpB0, perpB1) <= perpTol && max(perpB0, perpB1) <= perpTol * 1.35 else {
             return false
         }
         let projB0 = (bx0 - ax0) * ux + (by0 - ay0) * uy
         let projB1 = (bx1 - ax0) * ux + (by1 - ay0) * uy
         let lo = max(0, min(projB0, projB1))
         let hi = min(aLen, max(projB0, projB1))
-        return (hi - lo) > 4.0
+        return (hi - lo) > 3.0
+    }
+
+    /// V189 (#8): Strict post-snap check — detects when a snapped line `(a0, a1)` would
+    /// physically sit inside/on top of `(b0, b1)` (or vice versa) so they visually merge.
+    private func linesWouldOverlapAfterSnap(_ a0: CGPoint, _ a1: CGPoint,
+                                            _ b0: CGPoint, _ b1: CGPoint,
+                                            pageWidth: CGFloat) -> Bool {
+        let w = max(120, pageWidth)
+        let asp = InkGeometry.pageAspect
+        let ax0 = a0.x * w, ay0 = a0.y * w * asp
+        let ax1 = a1.x * w, ay1 = a1.y * w * asp
+        let bx0 = b0.x * w, by0 = b0.y * w * asp
+        let bx1 = b1.x * w, by1 = b1.y * w * asp
+        let adx = ax1 - ax0, ady = ay1 - ay0
+        let bdx = bx1 - bx0, bdy = by1 - by0
+        let aLen = hypot(adx, ady), bLen = hypot(bdx, bdy)
+        guard aLen > 4, bLen > 4 else { return true }
+        let ux = adx / aLen, uy = ady / aLen
+        let vx = bdx / bLen, vy = bdy / bLen
+        let parallel = abs(ux * vx + uy * vy)
+        guard parallel >= 0.992 else { return false } // within ~7.2°
+        let perpB0 = abs((bx0 - ax0) * (-uy) + (by0 - ay0) * ux)
+        let perpB1 = abs((bx1 - ax0) * (-uy) + (by1 - ay0) * ux)
+        let perpA0 = abs((ax0 - bx0) * (-vy) + (ay0 - by0) * vx)
+        let perpA1 = abs((ax1 - bx0) * (-vy) + (ay1 - by0) * vx)
+        let tightTol: CGFloat = 7.5
+        let overlapPerp = min(max(perpB0, perpB1), max(perpA0, perpA1)) <= tightTol * 1.4 &&
+            min(perpB0, perpB1) <= tightTol
+        guard overlapPerp else { return false }
+        let projB0 = (bx0 - ax0) * ux + (by0 - ay0) * uy
+        let projB1 = (bx1 - ax0) * ux + (by1 - ay0) * uy
+        let lo = max(0, min(projB0, projB1))
+        let hi = min(aLen, max(projB0, projB1))
+        return (hi - lo) > 2.5
     }
 
     private func snappedLineEnd(from start: CGPoint, toward target: CGPoint,
@@ -26242,8 +26395,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // (lines, curves, polylines/V-arrows, circles, ovals, rectangles, triangles)
             // identical to Main Pen, snapping strictly to other Highlighter shapes when
             // `.marker.alignShapes` is ON!
-            let polygon = ShapeChains.contour(samples.map(\.point),
-                                              pageWidth: activeDrawW)
+            // V189 (#4): Reject `ShapeChains.contour` closed polygon unless the stroke's
+            // actual start and end points meet tightly (<= 8 pt), matching `ShapeRecognition`.
+            let rawStartEndPt: CGFloat = {
+                guard let s0 = samples.first, let s1 = samples.last else { return .greatestFiniteMagnitude }
+                return hypot(CGFloat(s1.x - s0.x) * activeDrawW,
+                             CGFloat(s1.y - s0.y) * activeDrawH)
+            }()
+            let rawPolygon = ShapeChains.contour(samples.map(\.point),
+                                                 pageWidth: activeDrawW)
+            let polygon = (rawStartEndPt <= 8.0) ? rawPolygon : nil
             let fitted = ShapeRecognition.recognize(samples, pageWidth: activeDrawW)
             let rawShape: InkShape?
             if let polygon, polygon.vertices.count == 4,
@@ -26257,23 +26418,42 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // V188 (#4): Highlighter NEVER aligns or snaps to other highlighters.
                 let shouldAlign = (strokeTool == .fineliner && self.penSettings.options(.main).alignShapes)
                 if shouldAlign {
+                    let existingLineStrokes: [(CGPoint, CGPoint)] = self.page.strokes.dropLast().compactMap { stroke in
+                        guard stroke.tool == .drawShape || stroke.tool == .fineliner,
+                              let s = stroke.shape else { return nil }
+                        if s.kind == .line { return (s.start, s.end) }
+                        if s.kind == .polyline && s.vertices.count == 2 { return (s.vertices[0], s.vertices[1]) }
+                        return nil
+                    }
                     let existingAnchors: [CGPoint] = self.page.strokes.dropLast().flatMap { stroke -> [CGPoint] in
                         guard stroke.tool == .drawShape || stroke.tool == .fineliner,
                               let s = stroke.shape, s.kind.supportsShapeSnapping else { return [] }
-                        // V188 (#10): Two lines that would collinearly overlap ignore each other
-                        // completely for this Draw & Hold gesture.
-                        if recognizedShape.kind == .line && s.kind == .line &&
-                           self.linesCollinearlyOverlap(recognizedShape.start, recognizedShape.end,
-                                                        s.start, s.end,
-                                                        pageWidth: activeDrawW) {
-                            return []
+                        // V188 (#10) / V189 (#8): Two lines that would collinearly overlap (e.g.
+                        // double-underlines in math) ignore each other completely!
+                        if recognizedShape.kind == .line {
+                            let isStraight = s.kind == .line || (s.kind == .polyline && s.vertices.count == 2)
+                            if isStraight {
+                                let p0 = s.kind == .line ? s.start : s.vertices[0]
+                                let p1 = s.kind == .line ? s.end : s.vertices[1]
+                                if self.linesCollinearlyOverlap(recognizedShape.start, recognizedShape.end,
+                                                                p0, p1, pageWidth: activeDrawW) {
+                                    return []
+                                }
+                            }
                         }
                         return s.anchors()
                     }
                     let linePairs = self.existingStraightLinePairs(excludingCurrent: true)
-                    recognizedShape = ShapeChains.snappingEndpoints(recognizedShape,
+                    let snappedCandidate = ShapeChains.snappingEndpoints(recognizedShape,
                         to: existingAnchors, pageWidth: activeDrawW,
                         connectedLinePairs: linePairs)
+                    // V189 (#8): Post-snap overlap guard — reject snapping if the resulting line
+                    // would sit inside / collapse onto any existing straight line.
+                    let wouldOverlap = snappedCandidate.kind == .line && existingLineStrokes.contains { p0, p1 in
+                        self.linesWouldOverlapAfterSnap(snappedCandidate.start, snappedCandidate.end,
+                                                        p0, p1, pageWidth: activeDrawW)
+                    }
+                    recognizedShape = wouldOverlap ? recognizedShape : snappedCandidate
                     shape = recognizedShape
                 }
             }
@@ -26403,28 +26583,32 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // classify single fine/medium capacitive touches via `CapacitiveTouchClassifier` so
         // affordable ~10 EUR capacitive styli draw/erase cleanly with palm rejection.
         let otherStylusMode = AppSettingsStore.shared.stylusInputMode == .otherStylus
-        // V188 (#1): In `.otherStylus` mode, if a 2nd non-palm finger lands while a nascent
-        // capacitive stylus touch just began (< 0.32 s), cancel the tentative dot immediately
-        // so 2-finger pinch zoom & pan start cleanly without leaving stray dots!
-        if otherStylusMode, let cap = activeCapacitiveStylusTouch,
+        // V189 (#1): In `.otherStylus` mode (no Apple Pencil paired), if a 2nd non-palm finger
+        // lands shortly after a single-finger paper stroke began (< 0.42 s), cancel the tentative
+        // dot immediately so 2-finger pinch zoom & pan start cleanly without leaving stray dots!
+        if otherStylusMode, activeCapacitiveStylusTouch != nil,
            !isReadOnlyMode, !isZoomViewActive {
+            let palmR = CapacitiveTouchClassifier.minPalmRadius
             let activeDirectNonPalm = (event?.allTouches ?? touches).filter {
                 $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled &&
-                $0.majorRadius < CapacitiveTouchClassifier.minPalmRadius
+                $0.majorRadius < palmR &&
+                max(0, $0.majorRadius - $0.majorRadiusTolerance) < palmR - 4.0
             }
             if activeDirectNonPalm.count >= 2,
-               (touches.first?.timestamp ?? CACurrentMediaTime()) - activeCapacitiveStylusTouchStartTime < 0.35 {
-                _ = cap
+               (touches.first?.timestamp ?? CACurrentMediaTime()) - activeCapacitiveStylusTouchStartTime < 0.42 {
                 cancelActiveCapacitiveStylusForNavigation()
             }
         }
         for touch in touches.sorted(by: { $0.type == .pencil && $1.type != .pencil }) {
             if draggingFloating { continue }
+            let loc = touch.location(in: self)
+            let onPaper = containsPage(loc) || pageIndex(atScreenPoint: loc) != nil
             let directRole: DirectTouchRole = (otherStylusMode && touch.type == .direct)
                 ? CapacitiveTouchClassifier.classify(
                     touch,
                     allTouches: event?.allTouches,
-                    activeStylusTouch: activeCapacitiveStylusTouch)
+                    activeStylusTouch: activeCapacitiveStylusTouch,
+                    isOnPaper: onPaper)
                 : .finger
             if directRole == .palm { continue }
             let isStylusTouch = (touch.type == .pencil) || (otherStylusMode && directRole == .stylus)
@@ -26816,6 +27000,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         for touch in touches {
+            // V189 (#1): Live palm rejection — if a nascent single-finger paper touch swells
+            // into a resting palm (`majorRadius >= minPalmRadius`), cancel the tentative stroke.
+            if touch === activeCapacitiveStylusTouch,
+               AppSettingsStore.shared.stylusInputMode == .otherStylus {
+                let palmR = CapacitiveTouchClassifier.minPalmRadius
+                if touch.majorRadius >= palmR ||
+                   max(0, touch.majorRadius - touch.majorRadiusTolerance) >= palmR - 4.0 {
+                    if touch.timestamp - activeCapacitiveStylusTouchStartTime < 0.65 {
+                        cancelActiveCapacitiveStylusForNavigation()
+                    }
+                    continue
+                }
+            }
             if touch === activeStickyNoteDrawTouch {
                 updateStickyNoteDrawTouch(touch)
             } else if touch === activeTableDrawTouch {
@@ -28132,9 +28329,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if enteringTool, AppSettingsStore.shared.pencilProHapticsEnabled,
            #available(iOS 17.5, *) { canvasFeedback.prepare() }
 
-        // Do not gate the shadow on a NONZERO roll: a perfectly upright
-        // Pencil Pro reports zero roll and otherwise loses its shadow forever.
+        // V189 (#1): Show the Pencil shadow STRICTLY for Apple Pencil Pro — identified by
+        // an actively paired Apple Pencil that reports a barrel-roll rotation value
+        // (`observedPencilRoll == true`). Never show a shadow when no Apple Pencil is paired
+        // or when drawing with a finger / non-Pro stylus.
+        if AppSettingsStore.shared.stylusInputMode != .applePencil {
+            observedPencilRoll = false
+        }
+        let isApplePencilPro = AppSettingsStore.shared.stylusInputMode == .applePencil &&
+            observedPencilRoll &&
+            activeCapacitiveStylusTouch == nil &&
+            (activePencil == nil || activePencil?.type == .pencil)
         let showShadow = !suppressHoverUntilLift && AppSettingsStore.shared.pencilProShadowEnabled &&
+            isApplePencilPro &&
             (hoverActive || activePencil != nil || shadowContact)
         if showShadow {
             hoverOverlay.showShadow = true
@@ -29269,17 +29476,20 @@ private final class FingerCanvasScrollView: UIScrollView {
                     trackedStylusTouch = nil
                 }
             } else if otherStylus && t.type == .direct {
-                let role = CapacitiveTouchClassifier.classify(
-                    t, allTouches: allTouches, activeStylusTouch: trackedStylusTouch)
-                if role == .stylus {
+                if let ignorePalm = shouldIgnorePalmTouch, ignorePalm(t, event) {
+                    // `.palm` touches are dropped silently in `.otherStylus` mode.
+                    continue
+                }
+                let treatAsStylus = shouldTreatDirectTouchAsStylus?(t, event) ??
+                    (CapacitiveTouchClassifier.classify(t, allTouches: allTouches, activeStylusTouch: trackedStylusTouch) == .stylus)
+                if treatAsStylus {
                     if t.phase != .ended && t.phase != .cancelled {
                         trackedStylusTouch = t
                     }
                     stylus.insert(t)
-                } else if role == .finger {
+                } else {
                     fingers.insert(t)
                 }
-                // `.palm` touches are dropped silently in `.otherStylus` mode.
             } else {
                 fingers.insert(t)
             }
@@ -29916,22 +30126,22 @@ extension NotebookView: PHPickerViewControllerDelegate,
             return
         }
         if let pageImport {
-            // V107 (#10): Enforce maximum 1 imported page from Datei!
-            var importedPage: NotebookPage?
-            if let url = urls.first {
+            // V189 (#21): Import ALL pages of a PDF (not just the first page).
+            var importedPages: [NotebookPage] = []
+            for url in urls {
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 let ext = url.pathExtension.lowercased()
                 if ext == "pdf" {
-                    importedPage = loadImportedPDFPages(from: url).first
+                    importedPages.append(contentsOf: loadImportedPDFPages(from: url))
                 } else if ext != "gif", let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
-                    importedPage = NotebookPage(
+                    importedPages.append(NotebookPage(
                         strokes: [],
-                        template: PageTemplateDescriptor.importedImage(from: img))
+                        template: PageTemplateDescriptor.importedImage(from: img)))
                 }
             }
-            if let importedPage {
-                insertNewPages([importedPage], at: pageImport.position)
+            if !importedPages.isEmpty {
+                insertNewPages(importedPages, at: pageImport.position)
             } else {
                 showNotice("Datei konnte nicht importiert werden")
             }
@@ -32810,10 +33020,12 @@ extension NotebookView: UITextViewDelegate {
         isZoomViewActive = active
         isZoomAreaDrawing = false
         if !active {
-            // V188 (#7): Remember exact Zoom View position + zoom level in RAM ONLY for
-            // the current session & current page (never written to UserDefaults/disk).
-            if pages.indices.contains(activePageIndex) && zoomViewState.zoomRectDoc.width > 1e-4 {
-                lastZoomViewPageID = pages[activePageIndex].id
+            // V188 (#7) / V189 (#6): Remember exact Zoom View position + zoom level in RAM ONLY
+            // for the page that the Zoom Box is actually sitting on right now!
+            let zIdx = zoomPrimaryPageIndex()
+            let pageIdxToStore = pages.indices.contains(zIdx) ? zIdx : activePageIndex
+            if pages.indices.contains(pageIdxToStore) && zoomViewState.zoomRectDoc.width > 1e-4 {
+                lastZoomViewPageID = pages[pageIdxToStore].id
                 lastZoomViewRectDoc = zoomViewState.zoomRectDoc
             }
             lastZoomFocusedPageIndex = nil
@@ -32827,6 +33039,13 @@ extension NotebookView: UITextViewDelegate {
         updateFingerScrollViewTouchPolicy()
 
         if active {
+            // V189 (#6): Always sync `activePageIndex` to the page currently occupying the
+            // viewport BEFORE checking session zoom memory, so scrolling onto a new page
+            // and activating Zoom View opens on that new page instead of the old one!
+            let visibleIdx = mostVisiblePageIndex()
+            if pages.indices.contains(visibleIdx) && visibleIdx != activePageIndex {
+                switchActivePage(to: visibleIdx, scrollToVisible: false)
+            }
             zoomViewPanel.showsDrawShapeNotice = (tool == .drawShape)
             if !hasInitializedZoomPanelHeights {
                 // V152 (P2 #7): The two bars' heights ARE remembered across app
@@ -32847,12 +33066,17 @@ extension NotebookView: UITextViewDelegate {
             zoomViewPanel.isHidden = false
             enforceCanvasOverlayZOrder()
             layoutZoomViewOverlays()
-            // V188 (#7): Restore exact Zoom View position AND zoom level from RAM ONLY when
-            // re-opening on the SAME page in the SAME session; switching to any other page
-            // always opens at the clean default 2-line centered view. Never persisted to disk.
-            let currentPageID = pages.indices.contains(activePageIndex) ? pages[activePageIndex].id : nil
+            // V188 (#7) / V189 (#6): Restore exact Zoom View position AND zoom level from RAM
+            // ONLY when re-opening on the SAME page AND the saved box lies on that page;
+            // opening on any other page clears the stale entry and opens cleanly on the new page!
+            let targetIdx = pages.indices.contains(visibleIdx) ? visibleIdx : activePageIndex
+            let currentPageID = pages.indices.contains(targetIdx) ? pages[targetIdx].id : nil
+            let pRects = zoomPageDocRects
+            let targetPageDocRect = pRects.indices.contains(targetIdx) ? pRects[targetIdx] : activeZoomPageDocRect
             if let currentPageID, lastZoomViewPageID == currentPageID, let saved = lastZoomViewRectDoc,
-               saved.width > 1e-4 {
+               saved.width > 1e-4,
+               saved.midY >= targetPageDocRect.minY - 0.02,
+               saved.midY <= targetPageDocRect.maxY + 0.02 {
                 let aspect = zoomAreaAspect
                 let newW = saved.width
                 let newH = newW / max(0.25, aspect)
@@ -32868,6 +33092,8 @@ extension NotebookView: UITextViewDelegate {
                                     maxWidthNorm: zoomMaxPageWidthNorm)
                 hasZoomViewBeenActivated = true
             } else {
+                lastZoomViewPageID = nil
+                lastZoomViewRectDoc = nil
                 centerZoomRectOnCurrentOverview(twoLineDerived: true)
                 hasZoomViewBeenActivated = true
             }
@@ -33057,8 +33283,21 @@ extension NotebookView: UITextViewDelegate {
         let overviewBottom = isZoomViewActive ? zoomViewPanel.frame.minY : canvasRect.maxY
         let overviewCenter = CGPoint(x: activeSidebarWidth + max(1, bounds.width - activeSidebarWidth) * 0.5,
                                      y: (canvasRect.minY + overviewBottom) * 0.5)
-        let docCenterX = doc.width > 1 ? (overviewCenter.x - doc.minX) / doc.width : activeRect.midX
-        let docCenterY = doc.width > 1 ? (overviewCenter.y - doc.minY) / doc.width : activeRect.midY
+        var docCenterX = doc.width > 1 ? (overviewCenter.x - doc.minX) / doc.width : activeRect.midX
+        var docCenterY = doc.width > 1 ? (overviewCenter.y - doc.minY) / doc.width : activeRect.midY
+        // V189 (#6): Ensure opening on a newly focused page pins the fresh zoom box strictly
+        // inside that page (the lower Zoom Panel can shift `overviewCenter.y` upward onto the
+        // previous page right when the user just scrolled to the top of a new page!).
+        if activeRect.height >= boxH {
+            docCenterY = min(activeRect.maxY - boxH * 0.5, max(activeRect.minY + boxH * 0.5, docCenterY))
+        } else {
+            docCenterY = activeRect.midY
+        }
+        if activeRect.width >= boxW {
+            docCenterX = min(activeRect.maxX - boxW * 0.5, max(activeRect.minX + boxW * 0.5, docCenterX))
+        } else {
+            docCenterX = activeRect.midX
+        }
         zoomViewState.zoomRectDoc = CGRect(
             x: docCenterX - boxW * 0.5,
             y: docCenterY - boxH * 0.5,
@@ -36592,11 +36831,10 @@ private final class PullToAddPageCircleView: UIView {
         CATransaction.commit()
 
         let circleY: CGFloat = 38
-        let circleX = cx - circleDiameter * 0.5
-        fillView.frame = CGRect(x: circleX, y: circleY, width: circleDiameter, height: circleDiameter)
-        fillView.layer.cornerRadius = circleDiameter * 0.5
-
         let ringCenter = CGPoint(x: cx, y: circleY + circleDiameter * 0.5)
+        fillView.bounds = CGRect(x: 0, y: 0, width: circleDiameter, height: circleDiameter)
+        fillView.center = ringCenter
+        fillView.layer.cornerRadius = circleDiameter * 0.5
         let radius = circleDiameter * 0.5
         let path = UIBezierPath(arcCenter: ringCenter, radius: radius,
                                 startAngle: -.pi / 2, endAngle: 3 * .pi / 2, clockwise: true)
@@ -36626,11 +36864,13 @@ private final class PullToAddPageCircleView: UIView {
         CATransaction.commit()
     }
 
+    private var lastArrowReadyState: Bool?
+
     private func applyVisualColors() {
         let dark = traitCollection.userInterfaceStyle == .dark
         let ready = progress >= 1
-        // V188 (#8): At 100% (`ready`), fill the entire circle background solidly green,
-        // turn the add-page icon crisp white, and completely hide the upward pull arrow.
+        // V188 (#8) / V189 (#7): At 100% (`ready`), fill the circle solid green, turn the icon
+        // crisp white, and smoothly fade out the pull arrow (no abrupt jump).
         let solidArrowColor: UIColor = dark ? UIColor.white : UIColor(white: 0.22, alpha: 1.0)
         let arrowAlpha: CGFloat = ready ? 0.0 : (dark ? 0.64 : 0.62)
         let baseTone: UIColor = dark
@@ -36641,8 +36881,6 @@ private final class PullToAddPageCircleView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         arrowPolygonLayer.fillColor = solidArrowColor.cgColor
-        arrowContainer.alpha = arrowAlpha
-        arrowContainer.isHidden = ready
         ringTrack.strokeColor = (ready
             ? UIColor.clear
             : (dark
@@ -36653,13 +36891,34 @@ private final class PullToAddPageCircleView: UIView {
             : UIColor.systemGreen.withAlphaComponent(0.76).cgColor
         CATransaction.commit()
 
+        arrowContainer.isHidden = false
+        if lastArrowReadyState != ready {
+            let shouldAnimate = (lastArrowReadyState != nil && window != nil)
+            lastArrowReadyState = ready
+            if shouldAnimate {
+                UIView.animate(withDuration: ready ? 0.14 : 0.16, delay: 0,
+                               options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+                    self.arrowContainer.alpha = arrowAlpha
+                    self.fillView.backgroundColor = ready
+                        ? readyGreen
+                        : (dark ? UIColor.white.withAlphaComponent(0.08) : UIColor.black.withAlphaComponent(0.06))
+                }
+            } else {
+                arrowContainer.alpha = arrowAlpha
+                fillView.backgroundColor = ready
+                    ? readyGreen
+                    : (dark ? UIColor.white.withAlphaComponent(0.08) : UIColor.black.withAlphaComponent(0.06))
+            }
+        } else {
+            fillView.backgroundColor = ready
+                ? readyGreen
+                : (dark ? UIColor.white.withAlphaComponent(0.08) : UIColor.black.withAlphaComponent(0.06))
+        }
+
         addPageIconView.tintColor = ready ? UIColor.white : baseTone
         hintLabel.textColor = ready
             ? readyGreen.withAlphaComponent(0.92)
             : (dark ? UIColor.white.withAlphaComponent(0.58) : UIColor(white: 0.24, alpha: 0.60))
-        fillView.backgroundColor = ready
-            ? readyGreen
-            : (dark ? UIColor.white.withAlphaComponent(0.08) : UIColor.black.withAlphaComponent(0.06))
     }
 
     func setProgress(_ value: CGFloat) {
@@ -36677,20 +36936,29 @@ private final class PullToAddPageCircleView: UIView {
         }
     }
 
-    /// V186 (#3): Crisp celebratory scale/hop animation on the center icon the moment
-    /// the pull-to-add circle fills completely to 100%.
+    /// V189 (#7): Crisp centered squash-and-pop elastic spring animation right inside the
+    /// middle of the filled circle (zero upward drift), paired with a subtle circle pulse.
     private func playReadyIconBounce() {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         addPageIconView.layer.removeAllAnimations()
-        UIView.animate(withDuration: 0.11, delay: 0,
-                       options: [.beginFromCurrentState, .curveEaseOut]) {
-            self.addPageIconView.transform = CGAffineTransform(translationX: 0, y: -3.5)
-                .scaledBy(x: 1.32, y: 1.32)
+        fillView.layer.removeAllAnimations()
+        UIView.animate(withDuration: 0.065, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseIn]) {
+            self.addPageIconView.transform = CGAffineTransform(scaleX: 0.80, y: 0.80)
+            self.fillView.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
         } completion: { _ in
-            UIView.animate(withDuration: 0.30, delay: 0,
-                           usingSpringWithDamping: 0.50, initialSpringVelocity: 0.25,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.addPageIconView.transform = .identity
+            UIView.animate(withDuration: 0.13, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseOut]) {
+                self.addPageIconView.transform = CGAffineTransform(rotationAngle: -0.10)
+                    .scaledBy(x: 1.36, y: 1.36)
+                self.fillView.transform = CGAffineTransform(scaleX: 1.07, y: 1.07)
+            } completion: { _ in
+                UIView.animate(withDuration: 0.36, delay: 0,
+                               usingSpringWithDamping: 0.44, initialSpringVelocity: 0.85,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.addPageIconView.transform = .identity
+                    self.fillView.transform = .identity
+                }
             }
         }
     }

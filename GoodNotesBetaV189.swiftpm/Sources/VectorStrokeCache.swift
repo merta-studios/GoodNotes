@@ -599,12 +599,16 @@ enum VectorStrokeCache {
             )
         }
 
-        // 5. Rounded Highlighter (`MarkerNib` uniform swept ribbon).
-        if stroke.tool == .highlighter && appearance.kind == "rounded" {
+        // 5. Rounded Highlighter (`MarkerNib` uniform swept ribbon; non-line shapes stay round).
+        if MarkerNib.usesRoundedNib(for: stroke) {
             let rolls: [CGFloat]
             if stroke.shape?.kind == .line, let last = points.last {
                 let direction = atan2(last.y - first.y, last.x - first.x)
-                rolls = Array(repeating: direction + .pi / 2, count: points.count)
+                let snappedRoll = MarkerNib.straightLineRoll(
+                    direction: direction,
+                    samples: stroke.samples,
+                    reactToRotation: appearance.reactToRotation)
+                rolls = Array(repeating: snappedRoll, count: points.count)
             } else {
                 rolls = sourceIndices.map { index in
                     (appearance.reactToRotation ? -CGFloat(stroke.samples[index].roll) : 0) + .pi / 2

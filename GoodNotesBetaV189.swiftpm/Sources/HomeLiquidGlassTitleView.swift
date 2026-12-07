@@ -30,14 +30,17 @@ final class HomeLiquidGlassTitleView: UIView {
     private struct GlassUniformsGPU {
         var viewportSize: SIMD2<Float>
         var worldOrigin: SIMD2<Float>
+        var waveOriginPt: SIMD2<Float>
         var invScale: Float
         var pxSize: Float
+        var invBackingScale: Float
         var minX: Float
         var invBinWidth: Float
         var binCount: UInt32
         var isDark: UInt32
         var shimmerPhase: Float
         var tipFadeAlpha: Float
+        var pad0: Float
     }
 
     // MARK: - State
@@ -66,6 +69,17 @@ final class HomeLiquidGlassTitleView: UIView {
     private var binsScratch: [GlassBinGPU] = Array(repeating: GlassBinGPU(start: 0, count: 0), count: binCount)
 
     private var isDarkMode = false
+    /// Top-left origin of this view in the parent header band's point coordinate space,
+    /// ensuring Snell-refracted ocean waves inside the Liquid Glass align sub-pixel-exact
+    /// with `HomeOceanWavesBackdropView` directly underneath.
+    var waveOriginInHeader: CGPoint = .zero {
+        didSet {
+            if abs(oldValue.x - waveOriginInHeader.x) > 0.25 ||
+               abs(oldValue.y - waveOriginInHeader.y) > 0.25 {
+                renderNow()
+            }
+        }
+    }
     private var progress: Float = 0.0
     private var shimmerPhase: Float = 0.0
     private var isAnimating = false
@@ -389,14 +403,17 @@ final class HomeLiquidGlassTitleView: UIView {
         var uniforms = GlassUniformsGPU(
             viewportSize: SIMD2<Float>(fW, fH),
             worldOrigin: SIMD2<Float>(originX, originY),
+            waveOriginPt: SIMD2<Float>(Float(waveOriginInHeader.x), Float(waveOriginInHeader.y)),
             invScale: 1.0 / max(1e-4, fitScale),
             pxSize: 1.0 / max(1e-4, fitScale),
+            invBackingScale: Float(1.0 / max(1.0, scale)),
             minX: worldMinX,
             invBinWidth: invBinW,
             binCount: UInt32(Self.binCount),
             isDark: isDarkMode ? 1 : 0,
             shimmerPhase: shimmerPhase,
-            tipFadeAlpha: p <= 0.0001 ? 0.0 : 1.0
+            tipFadeAlpha: p <= 0.0001 ? 0.0 : 1.0,
+            pad0: 0
         )
 
         let pass = MTLRenderPassDescriptor()
@@ -867,9 +884,101 @@ final class HomeLiquidGlassTitleView: UIView {
         )
     }
 
-    // MARK: - Embedded Metal Shading Language (V188 #2: Pure Transparent Monochrome Liquid Glass)
-    // Strictly neutral R == G == B optics: ZERO rainbow iridescence, ZERO blue/green tint,
-    // crystal-clear see-through core with crisp sculpted refractive bevel rim & studio speculars.
+    // MARK: - Embedded Metal Shading Language (V189 #2: True Optical Monochrome Liquid Glass)
+    // Physically-inspired iOS 26 Liquid Glass over exact aerial monochrome ocean waves:
+    // convex squircle bevel (no medial-axis spine seam), Snell's law refraction (IOR = 1.52)
+    // with inward convex-lens displacement, subtle 5-tap optical frost, TIR luminous focal bead,
+    // Schlick Fresnel outline, dual radial studio specular arcs, and focused shadow caustic.
+    // Strictly monochrome R == G == B (zero rainbow glow, zero blue/green tint).
+
+    fileprivate static let sharedOceanWaveMSL = """
+    static inline float oceanHash21(float2 p) {
+        float h = sin(dot(p, float2(127.1, 311.7))) * 43758.5453123;
+        return h - floor(h);
+    }
+
+    static inline float oceanVNoise(float2 p) {
+        float2 i = floor(p);
+        float2 f = p - i;
+        float2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+            mix(oceanHash21(i), oceanHash21(i + float2(1.0, 0.0)), u.x),
+            mix(oceanHash21(i + float2(0.0, 1.0)), oceanHash21(i + float2(1.0, 1.0)), u.x),
+            u.y
+        );
+    }
+
+    static inline float oceanFBM(float2 p, int oct) {
+        float v = 0.0;
+        float amp = 0.5;
+        for (int i = 0; i < oct; i++) {
+            v += amp * oceanVNoise(p);
+            p = float2(0.80 * p.x - 0.60 * p.y + 17.3,
+                       0.60 * p.x + 0.80 * p.y + 9.1) * 2.04;
+            amp *= 0.5;
+        }
+        return v;
+    }
+
+    // Aerial white-and-gray ocean waves viewed directly from above (in UIKit point coordinates).
+    static inline float evalOceanWavePt(float2 pt, bool dark) {
+        const float ca = 0.9855848; // cos(-0.17)
+        const float sa = -0.1691823; // sin(-0.17)
+        float u = (pt.x * ca - pt.y * sa) * 0.0085;
+        float v = (pt.x * sa + pt.y * ca) * 0.0085;
+
+        float bend = sin(u * 0.72 + 0.6) * 0.34
+                   + sin(u * 1.48 - 1.2) * 0.14
+                   + (oceanFBM(float2(u * 0.55 + 1.4, v * 0.55 + 3.2), 3) - 0.5) * 0.62;
+        float fineWarp = (oceanFBM(float2(u * 2.4 - 2.1, v * 2.1 + 4.7), 4) - 0.5) * 0.24;
+        float vw = v + bend + fineWarp;
+
+        // Primary long rolling ocean swells (broad dark-silver troughs, sharp bright crests)
+        float p1 = vw * 6.8;
+        float wave1 = 0.5 + 0.5 * sin(p1);
+        float crest1 = pow(wave1, 4.2);
+        float sunFace1 = smoothstep(-0.35, 0.85, cos(p1 - 0.55));
+        float shadowTrough1 = smoothstep(-0.10, 0.95, -sin(p1 + 0.35));
+
+        // Secondary slightly crossed swell packet
+        float p2 = (vw * 0.94 + u * 0.18) * 11.4 + sin(u * 2.1) * 0.45;
+        float wave2 = 0.5 + 0.5 * sin(p2);
+        float crest2 = pow(wave2, 3.8);
+
+        // Fine directional wind ripples across wave troughs
+        float rip1 = 0.5 + 0.5 * sin((vw * 26.0 + u * 4.5) + oceanFBM(float2(u * 6.5, vw * 5.0), 3) * 3.1);
+        float rip2 = 0.5 + 0.5 * sin((vw * 42.0 - u * 7.2) + oceanFBM(float2(u * 9.0 + 5.0, vw * 8.0), 2) * 2.4);
+        float ripples = rip1 * 0.62 + rip2 * 0.38;
+
+        // Crisp lacy white sea-foam ribbons breaking along crests & trailing webbing
+        float ridgeN = oceanFBM(float2(u * 9.5 + 2.0, vw * 12.0 - 1.5), 4);
+        float foamLace = pow(clamp(1.0 - abs(ridgeN * 2.0 - 1.0), 0.0, 1.0), 2.8);
+        float rowID = floor((p1 + 1.5707963) / 6.2831853);
+        float breakMod = smoothstep(0.28, 0.78, oceanFBM(float2(u * 1.45 + 4.2, rowID * 1.73), 3));
+
+        float crestLine = smoothstep(0.54, 0.88, crest1 * (0.72 + 0.58 * ridgeN)) * (0.45 + 0.55 * breakMod);
+        float trailZone = pow(clamp(0.5 + 0.5 * sin(p1 + 0.72), 0.0, 1.0), 2.1) * (1.0 - crest1 * 0.5);
+        float trailLace = trailZone * (foamLace * 0.68 + smoothstep(0.55, 0.86, ridgeN) * 0.30) * (0.35 + 0.65 * breakMod);
+        float subCap = smoothstep(0.72, 0.96, crest2 * (0.68 + 0.55 * ridgeN)) * 0.42;
+        float foam = clamp(crestLine + trailLace * 0.72 + subCap, 0.0, 1.0);
+
+        float water = 0.34
+            + 0.24 * crest1
+            + 0.14 * sunFace1 * (0.35 + 0.65 * wave1)
+            - 0.22 * shadowTrough1
+            + 0.10 * crest2
+            + 0.09 * (ripples - 0.5);
+        water = clamp(water, 0.0, 1.0);
+
+        if (dark) {
+            float base = mix(0.085, 0.255, water);
+            return clamp(mix(base, 0.54, foam * 0.82), 0.0, 1.0);
+        } else {
+            float base = mix(0.60, 0.855, water);
+            return clamp(mix(base, 0.995, foam * 0.94), 0.0, 1.0);
+        }
+    }
+    """
 
     private static let metalShaderSource = """
     #include <metal_stdlib>
@@ -890,14 +999,17 @@ final class HomeLiquidGlassTitleView: UIView {
     struct GlassUniforms {
         float2 viewportSize;
         float2 worldOrigin;
+        float2 waveOriginPt;
         float invScale;
         float pxSize;
+        float invBackingScale;
         float minX;
         float invBinWidth;
         uint binCount;
         uint isDark;
         float shimmerPhase;
         float tipFadeAlpha;
+        float pad0;
     };
 
     struct VertexOut {
@@ -921,6 +1033,8 @@ final class HomeLiquidGlassTitleView: UIView {
         float h = max(k - abs(a - b), 0.0) / k;
         return min(a, b) - h * h * k * 0.25;
     }
+
+    \(sharedOceanWaveMSL)
 
     static inline float evalSDF(float2 p,
                                 constant GlassUniforms &u,
@@ -964,21 +1078,6 @@ final class HomeLiquidGlassTitleView: UIView {
         return dBest;
     }
 
-    static inline float sampleNeutralStudio(float2 uv, float3 N, bool dark) {
-        // Pure monochrome studio dome (soft overhead light strip + subtle neutral horizon).
-        float uy = clamp(uv.y, 0.0, 1.0);
-        float skyBand = smoothstep(-0.35, 0.72, N.y);
-        float softWindow = exp(-pow(N.x * 1.4 + 0.35, 2.0) * 2.2) * smoothstep(0.05, 0.85, N.y);
-        if (dark) {
-            float base = mix(0.09, 0.14, 1.0 - uy);
-            return clamp(base + skyBand * 0.24 + softWindow * 0.28, 0.0, 1.0);
-        } else {
-            float base = mix(0.985, 0.945, uy);
-            float floorBand = smoothstep(0.15, -0.82, N.y);
-            return clamp(base + skyBand * 0.05 + softWindow * 0.06 - floorBand * 0.26, 0.0, 1.0);
-        }
-    }
-
     fragment float4 glassTitleFragment(VertexOut in [[stage_in]],
                                        constant GlassUniforms &u [[buffer(0)]],
                                        constant GlassSegment *segs [[buffer(1)]],
@@ -994,18 +1093,20 @@ final class HomeLiquidGlassTitleView: UIView {
             return float4(0.0);
         }
 
-        // Grounded neutral drop shadow + subtle pure-white focused caustic under the glass tube.
-        float2 shadowPos = float2(wPos.x - 0.020, wPos.y + 0.088);
+        // Grounded soft neutral drop shadow + bright focused transmitted caustic underneath the glass tube.
+        float2 shadowPos = float2(wPos.x - 0.022, wPos.y + 0.088);
         float ds = evalSDF(shadowPos, u, segs, bins, indices);
-        float shDist = max(0.0, ds + 0.024);
-        float shAlpha = exp(-(shDist * shDist) / (0.118 * 0.118)) * (dark ? 0.44 : 0.14);
-        float caustic = exp(-((ds + 0.046) * (ds + 0.046)) / (0.032 * 0.032)) * (dark ? 0.08 : 0.14);
+        float shDist = max(0.0, ds + 0.022);
+        float shAlpha = exp(-(shDist * shDist) / (0.115 * 0.115)) * (dark ? 0.56 : 0.26);
+        float shCaustic = exp(-((ds + 0.046) * (ds + 0.046)) / (0.036 * 0.036))
+                        * (1.0 - smoothstep(0.0, 0.08, ds))
+                        * (dark ? 0.14 : 0.22);
 
-        float shLuma = dark ? 0.0 : 0.06;
-        float outAlpha = clamp(shAlpha + caustic * 0.25, 0.0, 1.0);
-        float3 outPremul = float3(shLuma * shAlpha + (dark ? 0.85 : 1.0) * caustic * 0.25);
+        float shLuma = dark ? 0.0 : 0.04;
+        float outAlpha = clamp(shAlpha + shCaustic * 0.35, 0.0, 1.0);
+        float3 outPremul = float3(shLuma * shAlpha + (dark ? 0.88 : 1.0) * shCaustic * 0.35);
 
-        float aa = clamp(0.5 - d / (u.pxSize * 1.25), 0.0, 1.0);
+        float aa = clamp(0.5 - d / (u.pxSize * 1.15), 0.0, 1.0);
         if (aa > 0.001) {
             float eps = max(0.0022, u.pxSize * 0.85);
             float gx = (evalSDF(wPos + float2(eps, 0.0), u, segs, bins, indices)
@@ -1014,75 +1115,85 @@ final class HomeLiquidGlassTitleView: UIView {
                       - evalSDF(wPos - float2(0.0, eps), u, segs, bins, indices));
             float2 n2 = float2(gx, gy) / max(1e-5, length(float2(gx, gy)));
 
-            // Uniform-radius cylindrical glass dome: crystal-clear flat crown, steep refractive rim.
-            float depth = clamp(-d / 0.118, 0.0, 1.0);
-            float uRad = 1.0 - depth;
-            float uBevel = pow(uRad, 1.48);
-            float nz = sqrt(max(0.012, 1.0 - uBevel * uBevel * 0.96));
-            float3 N = normalize(float3(n2.x * uBevel * 0.98, n2.y * uBevel * 0.98, nz));
+            // Convex squircle / meniscus bevel restricted to the rim band (no medial-axis spine seam!).
+            const float bevelW = 0.098;
+            float s = clamp(-d / bevelW, 0.0, 1.0);
+            float oneMinusS = 1.0 - s;
+            float hVal = pow(max(1e-5, 1.0 - pow(oneMinusS, 3.6)), 1.0 / 3.6);
+            float dhds = pow(oneMinusS, 2.6) / max(0.08, pow(hVal, 2.6));
+            float slope = clamp(dhds * 1.25, 0.0, 4.2);
+            float invLen = rsqrt(slope * slope + 1.0);
+            float3 N = float3(n2.x * slope * invLen, n2.y * slope * invLen, invLen);
+
+            // Real Snell's law refraction (crown glass IOR = 1.52) with negative inward lens deflection.
+            const float eta = 1.0 / 1.52;
+            float cosI = clamp(N.z, 0.0, 1.0);
+            float cosT = sqrt(max(0.0, 1.0 - eta * eta * (1.0 - cosI * cosI)));
+            float defl = eta * cosI - cosT; // negative -> bends outer ocean waves inward!
+            float2 pt = u.waveOriginPt + px * u.invBackingScale;
+            float tubeRadiusPt = (0.118 / max(1e-4, u.invScale)) * u.invBackingScale;
+            float thicknessPt = clamp(tubeRadiusPt * 1.95, 8.0, 34.0) * (0.45 + 0.55 * hVal);
+            float2 rPt = pt + float2(defl * N.x, -defl * N.y) * (thicknessPt * 2.25);
+
+            // 5-tap micro-frosted optical sampling (sharp rim compression, subtly cushioned clear crown).
+            float blurR = mix(0.65, 2.15, s);
+            float refr = evalOceanWavePt(rPt, dark) * 0.40
+                       + evalOceanWavePt(rPt + float2( blurR, 0.0), dark) * 0.15
+                       + evalOceanWavePt(rPt + float2(-blurR, 0.0), dark) * 0.15
+                       + evalOceanWavePt(rPt + float2(0.0,  blurR), dark) * 0.15
+                       + evalOceanWavePt(rPt + float2(0.0, -blurR), dark) * 0.15;
+            refr = clamp(dark ? mix(refr, refr * 1.24 + 0.04, 0.65)
+                              : mix(refr, (refr - 0.55) * 1.20 + 0.61, 0.55), 0.0, 1.0);
+
+            // Schlick Fresnel (R0 = 0.04) + TIR luminous focal bead along the bevel shoulder.
+            float rimFactor = 1.0 - N.z;
+            float fres = 0.04 + 0.96 * pow(clamp(rimFactor, 0.0, 1.0), 3.0);
+            float tirBand = exp(-pow((s - 0.16) / 0.12, 2.0)) * pow(rimFactor, 0.85);
+
+            // Dual radial studio specular arcs + traveling pure-white write-on sheen.
+            float3 l1 = normalize(float3(-0.34, 0.84, 0.42));
+            float3 h1 = normalize(l1 + float3(0.0, 0.0, 1.0));
+            float spec1 = pow(max(0.0, dot(N, h1)), 96.0);
+            float spec1Soft = pow(max(0.0, dot(N, h1)), 14.0);
+
+            float3 l2 = normalize(float3(0.36, -0.78, 0.51));
+            float3 h2 = normalize(l2 + float3(0.0, 0.0, 1.0));
+            float spec2 = pow(max(0.0, dot(N, h2)), 26.0);
 
             float2 uv = px / max(float2(1.0), u.viewportSize);
-            float env = sampleNeutralStudio(uv + float2(-N.x, N.y) * 0.045, N, dark);
-
-            // Schlick Fresnel (pure neutral silver-white, zero spectral rainbow)
-            float fres = 0.04 + 0.96 * pow(clamp(1.0 - N.z, 0.0, 1.0), 2.15);
-
-            // Crisp dual neutral studio speculars + traveling pure-white write-on sheen
-            float3 l1 = normalize(float3(-0.32, 0.82, 0.47));
-            float3 h1 = normalize(l1 + float3(0.0, 0.0, 1.0));
-            float s1 = pow(max(0.0, dot(N, h1)), 72.0);
-            float s1Soft = pow(max(0.0, dot(N, h1)), 13.0);
-
-            float3 l2 = normalize(float3(0.38, -0.74, 0.55));
-            float3 h2 = normalize(l2 + float3(0.0, 0.0, 1.0));
-            float s2 = pow(max(0.0, dot(N, h2)), 20.0);
-
             float sweepX = mix(-0.18, 1.22, u.shimmerPhase);
             float sweepEnv = (u.shimmerPhase > 0.001 && u.shimmerPhase < 0.999)
-                ? exp(-((uv.x - sweepX) * (uv.x - sweepX)) / 0.014) * sin(u.shimmerPhase * 3.14159265) * 0.24
+                ? exp(-((uv.x - sweepX) * (uv.x - sweepX)) / 0.014) * sin(u.shimmerPhase * 3.14159265) * 0.30
                 : 0.0;
 
-            // Hairline bevel edge contour right on the outer perimeter of the glass tube.
-            float erDist = (d + u.pxSize * 0.90) / (u.pxSize * 1.65);
+            // Crisp hairline refractive perimeter contour.
+            float erDist = (d + u.pxSize * 0.95) / (u.pxSize * 1.45);
             float er = exp(-(erDist * erDist));
+            float topLit = smoothstep(-0.35, 0.72, N.y * 0.88 - N.x * 0.32);
+            float botDark = smoothstep(0.15, -0.82, N.y);
 
-            float luma;
-            float glassOpacity;
+            float glass;
             if (dark) {
-                float topRim = smoothstep(-0.20, 0.78, N.y);
-                float botRim = smoothstep(0.15, -0.82, N.y);
-                luma = env * 0.72
-                     + fres * mix(0.42, 0.96, topRim)
-                     + s1 * 1.15
-                     + s1Soft * 0.22
-                     + s2 * 0.30
-                     + sweepEnv * (0.48 + fres * 0.6)
-                     + er * mix(0.28, 0.88, topRim)
-                     - botRim * 0.06;
-                // Truly transparent center (~0.34), bright dense glass rim (~0.94)
-                glassOpacity = clamp(0.30 + 0.56 * fres + 0.42 * s1 + 0.16 * s2 + 0.36 * er, 0.0, 0.98);
+                glass = refr * (0.84 + 0.30 * s) + 0.08 * s
+                      + fres * mix(0.28, 0.92, topLit)
+                      + tirBand * mix(0.18, 0.42, 1.0 - topLit)
+                      + spec1 * 1.25 + spec1Soft * 0.24 + spec2 * 0.38
+                      + sweepEnv * (0.55 + fres * 0.55)
+                      + er * mix(0.20, 0.92, topLit);
             } else {
-                float topRim = smoothstep(-0.15, 0.78, N.y);
-                float lowerRefract = pow(uRad, 1.65) * clamp(-N.y * 0.68 + 0.52, 0.10, 1.0);
-                // Cool-neutral dark internal refraction at bottom rim, luminous pure white crown & top edge
-                float rimShade = mix(0.28, 1.0, topRim);
-                luma = env * (1.0 - 0.40 * lowerRefract)
-                     + topRim * 0.08 * fres
-                     + s1 * 0.95
-                     + s1Soft * 0.16
-                     + s2 * 0.18
-                     + sweepEnv * (0.36 + s1Soft);
-                luma = mix(luma, rimShade, 0.48 * er + 0.18 * fres * (1.0 - topRim));
-                // Genuinely transparent crystal interior (~0.36) so the background breathes through,
-                // crisp refractive bevel edges (~0.92) for effortless high-legibility Liquid Glass!
-                glassOpacity = clamp(0.34 + 0.48 * pow(uRad, 1.45) + 0.38 * lowerRefract
-                                   + 0.40 * s1 + 0.38 * er, 0.0, 0.96);
+                float rimDark = botDark * pow(rimFactor, 0.80) * 0.56
+                              + (1.0 - topLit) * pow(rimFactor, 1.15) * 0.22;
+                glass = refr * (1.0 - rimDark) + 0.055 * (1.0 - rimFactor)
+                      + tirBand * mix(0.22, 0.44, 1.0 - topLit)
+                      + fres * mix(-0.18, 0.48, topLit)
+                      + spec1 * 0.98 + spec1Soft * 0.16 + spec2 * 0.28
+                      + sweepEnv * (0.42 + spec1Soft);
+                glass = mix(glass, mix(0.18, 1.0, topLit), er * 0.68);
             }
-            luma = clamp(luma, 0.0, 1.0);
-            float cov = aa * glassOpacity;
-            // Pure monochrome R == G == B premultiplied Porter-Duff source-over drop shadow.
-            outPremul = float3(luma) * cov + outPremul * (1.0 - cov);
-            outAlpha = cov + outAlpha * (1.0 - cov);
+            glass = clamp(glass, 0.0, 1.0);
+            // Glass interior already contains the exact refracted ocean waves, so composite cleanly with `aa`.
+            outPremul = float3(glass) * aa + outPremul * (1.0 - aa);
+            outAlpha = aa + outAlpha * (1.0 - aa);
         }
 
         outPremul *= u.tipFadeAlpha;
@@ -1090,4 +1201,334 @@ final class HomeLiquidGlassTitleView: UIView {
         return float4(outPremul, outAlpha);
     }
     """
+}
+
+// MARK: - V189 (#2): Aerial Monochrome Ocean Waves Header Backdrop (GPU Metal + CPU Fallback)
+
+final class HomeOceanWavesBackdropView: UIView {
+    private struct WaveUniformsGPU {
+        var originPt: SIMD2<Float>
+        var invBackingScale: Float
+        var isDark: UInt32
+    }
+
+    private let metalLayer = CAMetalLayer()
+    private var commandQueue: MTLCommandQueue?
+    private var pipelineState: MTLRenderPipelineState?
+    private var useCPUFallback = false
+    private var isDarkMode = false
+    private var lastDrawableSize: CGSize = .zero
+
+    /// Point-space offset matching `HomeLiquidGlassTitleView.waveOriginInHeader` so
+    /// pull-down overscroll extensions continue the exact same waves seamlessly.
+    var waveOriginPt: CGPoint = .zero {
+        didSet {
+            if abs(oldValue.x - waveOriginPt.x) > 0.25 ||
+               abs(oldValue.y - waveOriginPt.y) > 0.25 {
+                renderNow()
+            }
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = true
+        isUserInteractionEnabled = false
+        setupMetal()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    func updateTheme(isDark: Bool) {
+        guard isDarkMode != isDark else { return }
+        isDarkMode = isDark
+        renderNow()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { renderNow() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let scale = min(2.0, max(1.0, window?.screen.scale ?? UIScreen.main.scale))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metalLayer.frame = bounds
+        metalLayer.contentsScale = scale
+        CATransaction.commit()
+        let px = CGSize(width: max(1, floor(bounds.width * scale)),
+                        height: max(1, floor(bounds.height * scale)))
+        if px != lastDrawableSize {
+            lastDrawableSize = px
+            if !useCPUFallback { metalLayer.drawableSize = px }
+            renderNow()
+        }
+    }
+
+    private func setupMetal() {
+        guard let dev = MTLCreateSystemDefaultDevice(),
+              let queue = dev.makeCommandQueue() else {
+            useCPUFallback = true
+            return
+        }
+        let source = """
+        #include <metal_stdlib>
+        using namespace metal;
+        struct WaveUniforms {
+            float2 originPt;
+            float invBackingScale;
+            uint isDark;
+        };
+        struct VOut { float4 pos [[position]]; };
+        vertex VOut waveVert(uint vid [[vertex_id]]) {
+            float2 p[3] = { float2(-1,-1), float2(3,-1), float2(-1,3) };
+            VOut o; o.pos = float4(p[vid], 0, 1); return o;
+        }
+        \(HomeLiquidGlassTitleView.sharedOceanWaveMSL)
+        fragment float4 waveFrag(VOut in [[stage_in]], constant WaveUniforms &u [[buffer(0)]]) {
+            float2 pt = u.originPt + in.pos.xy * u.invBackingScale;
+            float l = evalOceanWavePt(pt, u.isDark != 0);
+            return float4(l, l, l, 1.0);
+        }
+        """
+        do {
+            let lib = try dev.makeLibrary(source: source, options: nil)
+            guard let vf = lib.makeFunction(name: "waveVert"),
+                  let ff = lib.makeFunction(name: "waveFrag") else {
+                useCPUFallback = true
+                return
+            }
+            let desc = MTLRenderPipelineDescriptor()
+            desc.vertexFunction = vf
+            desc.fragmentFunction = ff
+            desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            pipelineState = try dev.makeRenderPipelineState(descriptor: desc)
+            commandQueue = queue
+            metalLayer.device = dev
+            metalLayer.pixelFormat = .bgra8Unorm
+            metalLayer.framebufferOnly = true
+            metalLayer.isOpaque = true
+            metalLayer.presentsWithTransaction = false
+            layer.addSublayer(metalLayer)
+        } catch {
+            useCPUFallback = true
+        }
+    }
+
+    func renderNow() {
+        guard bounds.width > 2, bounds.height > 2 else { return }
+        if useCPUFallback {
+            backgroundColor = isDarkMode ? UIColor(white: 0.14, alpha: 1) : UIColor(white: 0.84, alpha: 1)
+            setNeedsDisplay()
+            return
+        }
+        guard let queue = commandQueue, let pipe = pipelineState else { return }
+        let scale = min(2.0, max(1.0, window?.screen.scale ?? UIScreen.main.scale))
+        let pxW = max(1, floor(bounds.width * scale))
+        let pxH = max(1, floor(bounds.height * scale))
+        if metalLayer.drawableSize.width != pxW || metalLayer.drawableSize.height != pxH {
+            metalLayer.drawableSize = CGSize(width: pxW, height: pxH)
+        }
+        guard let drawable = metalLayer.nextDrawable(),
+              let cmd = queue.makeCommandBuffer() else { return }
+        let rp = MTLRenderPassDescriptor()
+        rp.colorAttachments[0].texture = drawable.texture
+        rp.colorAttachments[0].loadAction = .dontCare
+        rp.colorAttachments[0].storeAction = .store
+        guard let enc = cmd.makeRenderCommandEncoder(descriptor: rp) else { return }
+        var u = WaveUniformsGPU(
+            originPt: SIMD2<Float>(Float(waveOriginPt.x), Float(waveOriginPt.y)),
+            invBackingScale: Float(1.0 / max(1.0, scale)),
+            isDark: isDarkMode ? 1 : 0
+        )
+        enc.setRenderPipelineState(pipe)
+        enc.setFragmentBytes(&u, length: MemoryLayout<WaveUniformsGPU>.stride, index: 0)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        enc.endEncoding()
+        cmd.present(drawable)
+        cmd.commit()
+    }
+}
+
+// MARK: - V189 (#2): Murky Sage-Green to Gray Organic Slime-Drip Lower Backdrop
+
+final class HomeSlimeBackdropView: UIView {
+    private struct DripSpec {
+        let uCenter: Float
+        let lengthPt: Float
+        let bulbRadiusPt: Float
+        let neckRadiusPt: Float
+        let hasDetachedDrop: Bool
+        let dropGapPt: Float
+        let dropRadiusPt: Float
+    }
+
+    private let imageView = UIImageView()
+    private let drips: [DripSpec]
+    private let wavePhaseA: Float
+    private let wavePhaseB: Float
+    private var isDarkMode = false
+    private var cachedKey: String = ""
+
+    /// Height (pt) of the top region where the murky green slime drips fade softly into gray.
+    static let transitionHeightPt: CGFloat = 390
+
+    override init(frame: CGRect) {
+        // Generate fresh irregular random-position slime drips per launch (well-spaced, varied sizes).
+        var rng = SystemRandomNumberGenerator()
+        let count = Int.random(in: 9...12, using: &rng)
+        var specs: [DripSpec] = []
+        let slot = 1.0 / Float(count)
+        for i in 0..<count {
+            let jitter = Float.random(in: -0.34...0.34, using: &rng) * slot
+            let u = max(0.035, min(0.965, (Float(i) + 0.5) * slot + jitter))
+            // Alternate loosely with random variance so tall drips sit near shorter ones.
+            let tallBias: Bool = Bool.random(using: &rng)
+            let length = tallBias
+                ? Float.random(in: 162...262, using: &rng)
+                : Float.random(in: 84...168, using: &rng)
+            let bulb = Float.random(in: 13.0...25.5, using: &rng)
+            let neck = bulb * Float.random(in: 0.68...0.80, using: &rng)
+            let detached = length > 175 && Float.random(in: 0...1, using: &rng) < 0.62
+            specs.append(DripSpec(
+                uCenter: u,
+                lengthPt: length,
+                bulbRadiusPt: bulb,
+                neckRadiusPt: neck,
+                hasDetachedDrop: detached,
+                dropGapPt: Float.random(in: 30...54, using: &rng),
+                dropRadiusPt: bulb * Float.random(in: 0.42...0.54, using: &rng)
+            ))
+        }
+        self.drips = specs
+        self.wavePhaseA = Float.random(in: 0...(2 * .pi), using: &rng)
+        self.wavePhaseB = Float.random(in: 0...(2 * .pi), using: &rng)
+
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isOpaque = false
+        backgroundColor = .clear
+        imageView.contentMode = .scaleToFill
+        imageView.isUserInteractionEnabled = false
+        addSubview(imageView)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    func updateTheme(isDark: Bool) {
+        guard isDarkMode != isDark else { return }
+        isDarkMode = isDark
+        rebuildBitmapIfNeeded()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let h = min(bounds.height, Self.transitionHeightPt)
+        imageView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: h)
+        rebuildBitmapIfNeeded()
+    }
+
+    private func rebuildBitmapIfNeeded() {
+        let wPt = bounds.width
+        let hPt = min(bounds.height, Self.transitionHeightPt)
+        guard wPt > 8, hPt > 8 else { return }
+        // Quantize width to avoid redundant re-renders during minor layout ticks; render at half-res (soft gradient!).
+        let bmpW = max(120, min(640, Int(round(wPt * 0.55))))
+        let bmpH = max(80, min(280, Int(round(hPt * 0.55))))
+        let key = "\(bmpW)x\(bmpH)_\(isDarkMode ? 1 : 0)"
+        guard key != cachedKey else { return }
+        cachedKey = key
+
+        var pixels = [UInt8](repeating: 0, count: bmpW * bmpH * 4)
+        let fW = Float(wPt)
+        let fH = Float(hPt)
+        let invBmpW = 1.0 / Float(max(1, bmpW - 1))
+        let invBmpH = 1.0 / Float(max(1, bmpH - 1))
+        let dark = isDarkMode
+        let specs = drips
+        let pA = wavePhaseA
+        let pB = wavePhaseB
+
+        @inline(__always) func clampF(_ x: Float, _ lo: Float, _ hi: Float) -> Float {
+            x < lo ? lo : (x > hi ? hi : x)
+        }
+        @inline(__always) func smoothF(_ e0: Float, _ e1: Float, _ x: Float) -> Float {
+            let t = clampF((x - e0) / (e1 - e0), 0, 1)
+            return t * t * (3 - 2 * t)
+        }
+        @inline(__always) func sminF(_ a: Float, _ b: Float, _ k: Float) -> Float {
+            let h = max(k - abs(a - b), 0) / k
+            return min(a, b) - h * h * k * 0.25
+        }
+        @inline(__always) func evalD(_ x: Float, _ dy: Float) -> Float {
+            let u = x / fW
+            let baseY: Float = 58.0 + 13.0 * sin(u * 9.4 + pA) + 8.0 * sin(u * 18.7 + pB)
+            var d = dy - baseY
+            for s in specs {
+                let cx = s.uCenter * fW
+                let dx = x - cx
+                if abs(dx) > s.bulbRadiusPt + 44.0 { continue }
+                let topY = baseY - 12.0
+                let tipY = s.lengthPt
+                let stemEndY = max(topY, tipY - s.bulbRadiusPt * 0.42)
+                let segY = clampF(dy, topY, stemEndY)
+                let stem = hypot(dx, dy - segY) - s.neckRadiusPt
+                let bulb = hypot(dx, dy - tipY) - s.bulbRadiusPt
+                let drip = sminF(stem, bulb, s.bulbRadiusPt * 0.95)
+                d = sminF(d, drip, 34.0)
+                if s.hasDetachedDrop {
+                    let dropY = tipY + s.bulbRadiusPt + s.dropGapPt
+                    let drop = hypot(dx * 1.06, (dy - dropY) * 0.88) - s.dropRadiusPt
+                    d = sminF(d, drop, 9.0)
+                }
+            }
+            return d
+        }
+
+        // Murky, dusty, super appealing sage-moss green (premultiplied alpha fading smoothly to clear over gray!).
+        let baseR: Float = dark ? 0.168 : 0.525
+        let baseG: Float = dark ? 0.242 : 0.618
+        let baseB: Float = dark ? 0.174 : 0.518
+
+        for y in 0..<bmpH {
+            let dy = Float(y) * invBmpH * fH
+            let rowOff = y * bmpW * 4
+            let vertFade = 1.0 - smoothF(26.0, 340.0, dy) * 0.62
+            let edgeOutFade = 1.0 - smoothF(fH - 52.0, fH, dy)
+            for x in 0..<bmpW {
+                let px = Float(x) * invBmpW * fW
+                let dMain = evalD(px, dy)
+                let mask = 1.0 - smoothF(-11.0, 20.0, dMain)
+                let dHalo = evalD(px - 12.0, dy - 16.0)
+                let halo = (1.0 - smoothF(-6.0, 36.0, dHalo)) * 0.18 * (1.0 - smoothF(140.0, 355.0, dy))
+                let alpha = clampF(max(mask * vertFade, halo) * edgeOutFade, 0, 1)
+                if alpha < 0.002 { continue }
+
+                // Gentle organic murky tone variation inside the green
+                let mottle = (sin(px * 0.014 + dy * 0.011) * cos(px * 0.009 - dy * 0.017)) * 0.018
+                let r = clampF(baseR + mottle, 0, 1)
+                let g = clampF(baseG + mottle * 1.1, 0, 1)
+                let b = clampF(baseB + mottle, 0, 1)
+                let o = rowOff + x * 4
+                pixels[o + 0] = UInt8(r * alpha * 255.0 + 0.5)
+                pixels[o + 1] = UInt8(g * alpha * 255.0 + 0.5)
+                pixels[o + 2] = UInt8(b * alpha * 255.0 + 0.5)
+                pixels[o + 3] = UInt8(alpha * 255.0 + 0.5)
+            }
+        }
+
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+        let rendered: UIImage? = pixels.withUnsafeMutableBytes { buf in
+            guard let ptr = buf.baseAddress,
+                  let ctx = CGContext(data: ptr, width: bmpW, height: bmpH,
+                                      bitsPerComponent: 8, bytesPerRow: bmpW * 4,
+                                      space: cs, bitmapInfo: info.rawValue),
+                  let cg = ctx.makeImage() else { return nil }
+            return UIImage(cgImage: cg)
+        }
+        imageView.image = rendered
+    }
 }

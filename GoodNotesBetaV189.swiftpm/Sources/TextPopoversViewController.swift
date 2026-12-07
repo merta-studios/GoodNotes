@@ -2977,7 +2977,7 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         goToPageRow.addSubview(goToPageField)
 
         openInNewWindowButton.setLabel("Seite in neuem Fenster öffnen")
-        openInNewWindowButton.setLeadingIcon(makeRowIcon(assetName: "B03OpenInNewWindowGreen", fallbackSymbol: "rectangle.badge.plus"))
+        openInNewWindowButton.setLeadingIcon(makeRowIcon(assetName: "B01OpenInNewWindowGreen", fallbackSymbol: "rectangle.badge.plus"))
         openInNewWindowButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         mainContainer.addSubview(openInNewWindowButton)
 
@@ -3664,7 +3664,7 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
                         icon: makeRowIcon(assetName: "G15ExportPageGreen", fallbackSymbol: "square.and.arrow.up"),
                         destructive: false, enabled: true, action: #selector(exportTapped)),
                 RowSpec(title: "In neuem Fenster öffnen",
-                        icon: makeRowIcon(assetName: "B03OpenInNewWindowGreen", fallbackSymbol: "rectangle.badge.plus"),
+                        icon: makeRowIcon(assetName: "B01OpenInNewWindowGreen", fallbackSymbol: "rectangle.badge.plus"),
                         destructive: false, enabled: true, action: nil)
             ],
             [
@@ -4084,7 +4084,13 @@ private final class ExportFormatOptionCard: UIControl {
         addSubview(titleLabel)
 
         let cfg = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
-        iconView.image = UIImage(systemName: option.symbolName, withConfiguration: cfg)
+        if option == .pdf {
+            iconView.image = Self.makePDFRibbonIcon(size: CGSize(width: 28, height: 28))
+        } else if option == .image {
+            iconView.image = Self.makeExportPhotoIcon(size: CGSize(width: 28, height: 28))
+        } else {
+            iconView.image = UIImage(systemName: option.symbolName, withConfiguration: cfg)
+        }
         iconView.contentMode = .scaleAspectFit
         iconView.isUserInteractionEnabled = false
         addSubview(iconView)
@@ -4107,13 +4113,148 @@ private final class ExportFormatOptionCard: UIControl {
         guard w > 1, h > 1 else { return }
         let padX: CGFloat = 15
         let padY: CGFloat = 13
-        let iconSize: CGFloat = 22
+        let iconSize: CGFloat = (option == .pdf || option == .image) ? 28 : 22
         let maxTitleW = max(40, w - padX * 2)
         let titleFit = titleLabel.sizeThatFits(CGSize(width: maxTitleW, height: max(20, h - padY * 2 - 12)))
         let titleH = min(max(18, ceil(titleFit.height)), max(20, h - padY * 2 - 12))
         titleLabel.frame = CGRect(x: padX, y: padY, width: maxTitleW, height: titleH)
-        iconView.frame = CGRect(x: w - padX - iconSize, y: h - padY - iconSize,
+        iconView.frame = CGRect(x: w - padX - iconSize + 1, y: h - padY - iconSize + 2,
                                 width: iconSize, height: iconSize)
+    }
+
+    /// V189 (#15): Adobe Acrobat-inspired red looping trefoil ribbon icon for PDF export.
+    private static func makePDFRibbonIcon(size: CGSize) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = UIScreen.main.scale
+        format.opaque = false
+        let img = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let w = size.width
+            let h = size.height
+            let s = min(w, h)
+            let p = { (x: CGFloat, y: CGFloat) in CGPoint(x: x * w, y: y * h) }
+
+            let path = UIBezierPath()
+            // Start at top apex of the vertical loop, sweep smoothly through the
+            // left-bottom loop, the horizontal right loop, and back to the top apex.
+            path.move(to: p(0.47, 0.11))
+            // Left flank down through upper-left diagonal toward bottom-left loop
+            path.addCurve(to: p(0.37, 0.56),
+                          controlPoint1: p(0.39, 0.12),
+                          controlPoint2: p(0.43, 0.38))
+            // Outer swing into bottom-left teardrop loop
+            path.addCurve(to: p(0.12, 0.85),
+                          controlPoint1: p(0.31, 0.72),
+                          controlPoint2: p(0.19, 0.90))
+            // Tight rounded turnaround at bottom-left tip
+            path.addCurve(to: p(0.24, 0.69),
+                          controlPoint1: p(0.06, 0.80),
+                          controlPoint2: p(0.12, 0.72))
+            // Graceful upward-arched crossbar sweeping across to the right loop
+            path.addCurve(to: p(0.84, 0.59),
+                          controlPoint1: p(0.42, 0.63),
+                          controlPoint2: p(0.67, 0.56))
+            // Rounded turnaround on the right ribbon loop
+            path.addCurve(to: p(0.76, 0.72),
+                          controlPoint1: p(0.95, 0.61),
+                          controlPoint2: p(0.92, 0.74))
+            // Return diagonal sweeping up-left across the spine toward the top loop
+            path.addCurve(to: p(0.51, 0.39),
+                          controlPoint1: p(0.62, 0.70),
+                          controlPoint2: p(0.54, 0.55))
+            // Right flank back up into the narrow top loop apex
+            path.addCurve(to: p(0.47, 0.11),
+                          controlPoint1: p(0.48, 0.25),
+                          controlPoint2: p(0.56, 0.11))
+            path.close()
+
+            let cg = ctx.cgContext
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+            cg.setStrokeColor(UIColor(red: 0.89, green: 0.12, blue: 0.14, alpha: 1.0).cgColor)
+            cg.setLineWidth(s * 0.095)
+            cg.addPath(path.cgPath)
+            cg.strokePath()
+        }
+        return img.withRenderingMode(.alwaysOriginal)
+    }
+
+    /// V189 (#15): Refined layered gallery photo icon in warm amber-gold for Image export.
+    private static func makeExportPhotoIcon(size: CGSize) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = UIScreen.main.scale
+        format.opaque = false
+        let img = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let w = size.width
+            let h = size.height
+            let s = min(w, h)
+            let cg = ctx.cgContext
+
+            let goldDark = UIColor(red: 0.74, green: 0.49, blue: 0.02, alpha: 1.0)
+            let goldMid = UIColor(red: 0.93, green: 0.67, blue: 0.08, alpha: 1.0)
+            let goldLight = UIColor(red: 1.00, green: 0.89, blue: 0.56, alpha: 1.0)
+            let backCardFill = UIColor(red: 0.94, green: 0.73, blue: 0.20, alpha: 0.34)
+
+            // Back slightly rotated card (subtle layered depth)
+            cg.saveGState()
+            cg.translateBy(x: w * 0.52, y: h * 0.48)
+            cg.rotate(by: -0.14)
+            let backRect = CGRect(x: -w * 0.37, y: -h * 0.31, width: w * 0.74, height: h * 0.62)
+            let backPath = UIBezierPath(roundedRect: backRect, cornerRadius: s * 0.14)
+            backCardFill.setFill()
+            backPath.fill()
+            goldMid.withAlphaComponent(0.65).setStroke()
+            backPath.lineWidth = s * 0.048
+            backPath.stroke()
+            cg.restoreGState()
+
+            // Front main framed photo card
+            let cardRect = CGRect(x: w * 0.13, y: h * 0.23, width: w * 0.76, height: h * 0.61)
+            let cardRadius = s * 0.14
+            let cardPath = UIBezierPath(roundedRect: cardRect, cornerRadius: cardRadius)
+
+            cg.saveGState()
+            cardPath.addClip()
+            // Soft warm sky gradient inside card
+            let colors = [goldLight.cgColor, UIColor(red: 0.99, green: 0.80, blue: 0.32, alpha: 1.0).cgColor] as CFArray
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+                cg.drawLinearGradient(grad,
+                                      start: CGPoint(x: cardRect.midX, y: cardRect.minY),
+                                      end: CGPoint(x: cardRect.midX, y: cardRect.maxY),
+                                      options: [])
+            }
+            // Radiant sun disc in upper-right
+            let sunR = s * 0.085
+            let sunRect = CGRect(x: cardRect.maxX - sunR * 2.9, y: cardRect.minY + sunR * 1.15,
+                                 width: sunR * 2, height: sunR * 2)
+            UIColor.white.withAlphaComponent(0.92).setFill()
+            UIBezierPath(ovalIn: sunRect).fill()
+
+            // Rear gentler mountain peak (right)
+            let backMtn = UIBezierPath()
+            backMtn.move(to: CGPoint(x: cardRect.minX + cardRect.width * 0.34, y: cardRect.maxY + 1))
+            backMtn.addLine(to: CGPoint(x: cardRect.minX + cardRect.width * 0.69, y: cardRect.minY + cardRect.height * 0.44))
+            backMtn.addLine(to: CGPoint(x: cardRect.maxX + 1, y: cardRect.minY + cardRect.height * 0.76))
+            backMtn.addLine(to: CGPoint(x: cardRect.maxX + 1, y: cardRect.maxY + 1))
+            backMtn.close()
+            goldMid.setFill()
+            backMtn.fill()
+
+            // Foreground bold mountain peak (left)
+            let frontMtn = UIBezierPath()
+            frontMtn.move(to: CGPoint(x: cardRect.minX - 1, y: cardRect.maxY + 1))
+            frontMtn.addLine(to: CGPoint(x: cardRect.minX + cardRect.width * 0.34, y: cardRect.minY + cardRect.height * 0.36))
+            frontMtn.addLine(to: CGPoint(x: cardRect.minX + cardRect.width * 0.72, y: cardRect.maxY + 1))
+            frontMtn.close()
+            goldDark.setFill()
+            frontMtn.fill()
+            cg.restoreGState()
+
+            // Crisp frame stroke
+            goldDark.setStroke()
+            cardPath.lineWidth = s * 0.06
+            cardPath.stroke()
+        }
+        return img.withRenderingMode(.alwaysOriginal)
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {

@@ -6,7 +6,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV188App: App {
+struct GoodNotesBetaV189App: App {
     var body: some Scene {
         WindowGroup {
             NotebookSurface()

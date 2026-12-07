@@ -711,8 +711,22 @@ struct InkStroke: Codable, Identifiable, Equatable {
     }
 
     mutating func setShape(_ newShape: InkShape) {
-        let template = samples.first ?? StrokeSample(x: 0, y: 0, time: 0, force: 0,
-                                                       altitude: 0, azimuth: 0)
+        var template = samples.first ?? StrokeSample(x: 0, y: 0, time: 0, force: 0,
+                                                     altitude: 0, azimuth: 0)
+        // V189 (#3): Preserve the circular-mean Pencil Pro roll when turning a freehand
+        // rounded-marker stroke into a straight line so thin-edge (90°) rotation survives.
+        if tool == .highlighter && newShape.kind == .line && samples.count > 1 {
+            var sumCos = 0.0, sumSin = 0.0
+            var count = 0
+            for s in samples where abs(s.roll) > 0.001 {
+                sumCos += cos(2.0 * s.roll)
+                sumSin += sin(2.0 * s.roll)
+                count += 1
+            }
+            if count > 0, hypot(sumCos, sumSin) > 1e-4 {
+                template.roll = 0.5 * atan2(sumSin, sumCos)
+            }
+        }
         shape = newShape
         // V99 (#11): If a closed geometric shape becomes an open shape, re-enable its outline immediately.
         if !newShape.isClosed && appearance.hideOutline {
