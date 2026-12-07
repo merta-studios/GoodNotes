@@ -32862,7 +32862,7 @@ extension NotebookView: UITextViewDelegate {
                     width: newW,
                     height: newH
                 )
-                let boundsX = zoomHorizontalDocBounds
+                let boundsX = zoomDocBoundsX
                 zoomViewState.clamp(aspect: aspect, docHeightNorm: zoomDocHeightNorm,
                                     docMinX: boundsX.minX, docMaxX: boundsX.maxX,
                                     maxWidthNorm: zoomMaxPageWidthNorm)
