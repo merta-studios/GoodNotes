@@ -15607,7 +15607,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func startExport(request: ExportJobRequest) {
         // V188 (#20): Single-flight export guard — block parallel exports from checkmark spam!
         guard exportProgressOverlay == nil, !isExportJobStarting else { return }
-        let pagePool = exportSourcePages ?? pages
+        let pagePool = exportSourcePages
         let rawIndices = exportModalPageIndices.isEmpty ? [activePageIndex] : exportModalPageIndices
         let indices = rawIndices.filter { pagePool.indices.contains($0) }
         guard !indices.isEmpty else { return }

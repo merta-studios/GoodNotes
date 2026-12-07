@@ -2456,12 +2456,12 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
     private func refreshFavoriteArtwork() {
         let dark = traitCollection.userInterfaceStyle == .dark
         if document.isFavorite {
-            favoriteIconView.image = BlattwerkArtwork.fixed("B02FavoriteStarYellow")
+            favoriteIconView.image = BlattwerkArtwork.fixed("B02FavoriteStarYellow", traits: traitCollection)
                 ?? UIImage(systemName: "star.fill")?.withTintColor(.systemYellow, renderingMode: .alwaysOriginal)
             favoriteIconView.alpha = 1.0
         } else {
             let name = dark ? "B02FavoriteStarOpenWhite" : "B02FavoriteStarOpenBlack"
-            favoriteIconView.image = BlattwerkArtwork.fixed(name)
+            favoriteIconView.image = BlattwerkArtwork.fixed(name, traits: traitCollection)
                 ?? UIImage(systemName: "star")?.withTintColor(dark ? .white : .black, renderingMode: .alwaysOriginal)
             favoriteIconView.alpha = isFavoriteHovered ? 0.92 : 0.56
         }
@@ -2792,14 +2792,14 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         bubble.contentView.addSubview(exportButton)
         bubble.contentView.addSubview(g1Divider)
 
-        let copyIcon = BlattwerkArtwork.fixed("B01Copy")
+        let copyIcon = BlattwerkArtwork.fixed("B01Copy", traits: traitCollection)
             ?? UIImage(systemName: "doc.on.doc", withConfiguration: symCfg)?.withTintColor(green, renderingMode: .alwaysOriginal)
         configureRow(copyButton, title: "Kopieren", icon: copyIcon,
                      corners: [.layerMinXMinYCorner, .layerMaxXMinYCorner], radius: 13)
         copyButton.addTarget(self, action: #selector(copyTapped), for: .touchUpInside)
         bubble.contentView.addSubview(copyButton)
 
-        let pasteIcon = BlattwerkArtwork.fixed("B01Paste")
+        let pasteIcon = BlattwerkArtwork.fixed("B01Paste", traits: traitCollection)
             ?? UIImage(systemName: "doc.on.clipboard", withConfiguration: symCfg)?.withTintColor(green, renderingMode: .alwaysOriginal)
         configureRow(pasteButton, title: "Einfügen", icon: pasteIcon,
                      corners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner], radius: 13)

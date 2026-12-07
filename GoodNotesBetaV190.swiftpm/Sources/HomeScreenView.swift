@@ -990,11 +990,9 @@ final class HomeScreenView: UIView, UIScrollViewDelegate, UIDropInteractionDeleg
         let modal = DocumentEditModalOverlayView(frame: bounds)
         modal.onDismiss = { [weak self, weak modal] in
             if self?.activeDocumentEditModal === modal { self?.activeDocumentEditModal = nil }
-            modal?.dismissAnimated()
         }
-        addSubview(modal)
         activeDocumentEditModal = modal
-        modal.presentAnimated()
+        modal.presentAnimated(in: self)
     }
 
     private func confirmDeleteDocument(id: UUID) {
