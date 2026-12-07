@@ -25,12 +25,14 @@ final class HandwritingConvertOverlayView: UIView {
 
         init(handwritingImage: UIImage,
              recognitionImage: UIImage? = nil,
+             usesDarkPreviewBackground: Bool = false,
              strokeIDs: [UUID],
              normalizedBounds: CGRect,
              dominantColorHex: String,
              estimatedLineCount: Int) {
             self.handwritingImage = handwritingImage
             self.recognitionImage = recognitionImage
+            self.usesDarkPreviewBackground = usesDarkPreviewBackground
             self.strokeIDs = strokeIDs
             self.normalizedBounds = normalizedBounds
             self.dominantColorHex = dominantColorHex
