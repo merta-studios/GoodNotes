@@ -437,23 +437,42 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 isBookmarked: pages[i].isBookmarked,
                 outlineTitle: pages[i].outlineTitle))
         }
+        let oldIDs = cardViews.compactMap { card -> UUID? in
+            card.accessibilityIdentifier.flatMap(UUID.init(uuidString:))
+        }
+        let previousVisibleCount = displayedModelIndices.count
+        let shouldAnimateStructure = (window != nil && !isHidden &&
+            gridScrollView.bounds.width > 1 &&
+            !oldIDs.isEmpty &&
+            oldIDs.count == cardViews.count &&
+            draggingCard == nil)
+
         pageSummaries = nextSummaries
         activePageIndex = clampedActive
         selectedPageIndices = selectedPageIndices.filter { $0 >= 0 && $0 < pages.count }
         let nextVisible = computeDisplayedModelIndices()
-        let structureChanged = (nextVisible != displayedModelIndices) || (cardViews.count != nextVisible.count)
+        let nextIDs = nextVisible.map { pageSummaries[$0].id }
+        let structureChanged = (nextVisible != displayedModelIndices) ||
+            (cardViews.count != nextVisible.count) ||
+            (oldIDs != nextIDs)
         displayedModelIndices = nextVisible
         reloadOutlineEntries()
 
         if draggingCard == nil {
             if structureChanged {
-                rebuildCards()
+                if shouldAnimateStructure && previousVisibleCount > 0 {
+                    rebuildCardsAnimated(previousIDs: oldIDs, nextIDs: nextIDs)
+                } else {
+                    rebuildCards()
+                }
             } else {
                 refreshAllCards()
             }
             updateModeVisibility()
             updateSelectAllButtonTitle()
-            setNeedsLayout()
+            if !(structureChanged && shouldAnimateStructure && previousVisibleCount > 0) {
+                setNeedsLayout()
+            }
             if let centerIdx = pendingCenterPageIndex {
                 layoutIfNeeded()
                 if centerPageCard(at: centerIdx, animated: false) {
@@ -652,33 +671,132 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
 
     // MARK: - Cards Management & Async Live Thumbnails
 
+    private func makeCard(for modelIdx: Int) -> SidebarPageCardView {
+        let card = SidebarPageCardView(frame: .zero)
+        card.pageIndex = modelIdx
+        if pageSummaries.indices.contains(modelIdx) {
+            card.accessibilityIdentifier = pageSummaries[modelIdx].id.uuidString
+        }
+        card.onTap = { [weak self] tappedIdx in
+            self?.handleCardTapped(at: tappedIdx)
+        }
+        card.onRequestDelete = { [weak self, weak card] delIdx in
+            guard let self else { return }
+            if let card, let handler = self.onRequestConfirmDeletePage {
+                handler(delIdx, card)
+            } else {
+                self.confirmAndDeletePage(at: delIdx)
+            }
+        }
+        card.onRequestMenu = { [weak self] idx, cardView, chevronView in
+            self?.onRequestPageMenu?(idx, cardView, chevronView)
+        }
+        card.onToggleBookmark = { [weak self] bmIdx in
+            self?.handleBookmarkToggled(at: bmIdx)
+        }
+        return card
+    }
+
     private func rebuildCards() {
         for c in cardViews { c.removeFromSuperview() }
         cardViews.removeAll()
         for modelIdx in displayedModelIndices {
-            let card = SidebarPageCardView(frame: .zero)
-            card.pageIndex = modelIdx
-            card.onTap = { [weak self] tappedIdx in
-                self?.handleCardTapped(at: tappedIdx)
-            }
-            card.onRequestDelete = { [weak self, weak card] delIdx in
-                guard let self else { return }
-                if let card, let handler = self.onRequestConfirmDeletePage {
-                    handler(delIdx, card)
-                } else {
-                    self.confirmAndDeletePage(at: delIdx)
-                }
-            }
-            card.onRequestMenu = { [weak self] idx, cardView, chevronView in
-                self?.onRequestPageMenu?(idx, cardView, chevronView)
-            }
-            card.onToggleBookmark = { [weak self] bmIdx in
-                self?.handleBookmarkToggled(at: bmIdx)
-            }
+            let card = makeCard(for: modelIdx)
             gridScrollView.addSubview(card)
             cardViews.append(card)
         }
         refreshAllCards()
+    }
+
+    /// V187 (#13): Animates trashing, creating, copying/pasting, and reordering pages:
+    /// added pages fade in + scale up while existing pages smoothly slide to make room;
+    /// removed pages fade out + scale down while remaining pages smoothly close the gap.
+    private func rebuildCardsAnimated(previousIDs: [UUID], nextIDs: [UUID]) {
+        var oldCardByID: [UUID: SidebarPageCardView] = [:]
+        var oldFrameByID: [UUID: CGRect] = [:]
+        for (idx, id) in previousIDs.enumerated() where cardViews.indices.contains(idx) {
+            let card = cardViews[idx]
+            oldCardByID[id] = card
+            oldFrameByID[id] = card.frame
+        }
+        let oldAddTileFrame = addPageEndTile.frame
+        let wasAddTileVisible = !addPageEndTile.isHidden
+        let nextIDSet = Set(nextIDs)
+
+        var removedCards: [SidebarPageCardView] = []
+        for (id, card) in oldCardByID where !nextIDSet.contains(id) {
+            card.isUserInteractionEnabled = false
+            removedCards.append(card)
+        }
+
+        var nextCards: [SidebarPageCardView] = []
+        var insertedCards: [SidebarPageCardView] = []
+        var survivingCards: [(SidebarPageCardView, CGRect)] = []
+        nextCards.reserveCapacity(displayedModelIndices.count)
+
+        for modelIdx in displayedModelIndices {
+            let id = pageSummaries[modelIdx].id
+            if let reused = oldCardByID[id] {
+                reused.layer.removeAllAnimations()
+                reused.transform = .identity
+                reused.alpha = 1
+                reused.pageIndex = modelIdx
+                reused.accessibilityIdentifier = id.uuidString
+                nextCards.append(reused)
+                if let prevFrame = oldFrameByID[id] {
+                    survivingCards.append((reused, prevFrame))
+                }
+            } else {
+                let card = makeCard(for: modelIdx)
+                gridScrollView.addSubview(card)
+                nextCards.append(card)
+                insertedCards.append(card)
+            }
+        }
+        cardViews = nextCards
+        refreshAllCards()
+
+        // Compute target frames via standard `layoutGridCards()`, capture them, then restore
+        // starting positions for the spring transition.
+        layoutGridCards()
+        let targetFrames = cardFramesCache
+        let targetAddTileFrame = addPageEndTile.frame
+
+        for (card, prevFrame) in survivingCards {
+            card.frame = prevFrame
+        }
+        for card in insertedCards {
+            card.alpha = 0
+            card.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+        }
+        if wasAddTileVisible && !addPageEndTile.isHidden {
+            addPageEndTile.frame = oldAddTileFrame
+        }
+        for r in removedCards {
+            gridScrollView.sendSubviewToBack(r)
+        }
+
+        UIView.animate(withDuration: 0.30, delay: 0,
+                       usingSpringWithDamping: 0.84, initialSpringVelocity: 0.18,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            for (idx, card) in self.cardViews.enumerated() where targetFrames.indices.contains(idx) {
+                card.transform = .identity
+                card.alpha = 1
+                card.frame = targetFrames[idx]
+            }
+            if !self.addPageEndTile.isHidden {
+                self.addPageEndTile.frame = targetAddTileFrame
+            }
+            for r in removedCards {
+                r.alpha = 0
+                r.transform = CGAffineTransform(scaleX: 0.70, y: 0.70)
+            }
+        } completion: { _ in
+            for r in removedCards {
+                r.removeFromSuperview()
+            }
+            self.loadVisibleThumbnails()
+        }
     }
 
     private func handleBookmarkToggled(at modelIdx: Int) {

@@ -6,7 +6,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV186App: App {
+struct GoodNotesBetaV187App: App {
     var body: some Scene {
         WindowGroup {
             NotebookSurface()
@@ -30,6 +30,7 @@ private final class NotebookHostViewController: UIViewController {
     private let editorClipContainer = UIView(frame: .zero)
     private let notebookView = NotebookView(frame: .zero)
     private weak var homeSettingsOverlay: SettingsModalOverlayView?
+    private weak var homeMoreTemplatesOverlay: MoreTemplatesOverlayView?
     private weak var importModalOverlay: ImportModalOverlayView?
     private var shareURLObserver: NSObjectProtocol?
     private var isShowingEditor = false
@@ -79,9 +80,6 @@ private final class NotebookHostViewController: UIViewController {
                 self?.presentShareImportModal()
             }
         }
-
-        // V116 (#13): temporary demo-only console output (see DevConsoleTheater.swift).
-        DevConsoleTheater.startSession()
     }
 
     override func viewDidLayoutSubviews() {
@@ -97,6 +95,7 @@ private final class NotebookHostViewController: UIViewController {
             notebookView.frame = b
         }
         homeSettingsOverlay?.frame = b
+        homeMoreTemplatesOverlay?.frame = b
         importModalOverlay?.frame = b
 
         if !hasPlayedInitialHomeAnimation && !isShowingEditor {
@@ -119,6 +118,8 @@ private final class NotebookHostViewController: UIViewController {
         homeScreenView.dismissPopovers(animated: false)
         homeSettingsOverlay?.removeFromSuperview()
         homeSettingsOverlay = nil
+        homeMoreTemplatesOverlay?.removeFromSuperview()
+        homeMoreTemplatesOverlay = nil
 
         let btnRect = sourceButton.convert(sourceButton.bounds, to: view)
         let btnCorner = max(16, min(btnRect.width, btnRect.height) * 0.5)
@@ -193,6 +194,7 @@ private final class NotebookHostViewController: UIViewController {
         homeScreenView.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
         homeScreenView.alpha = 0
         homeScreenView.isHidden = false
+        homeScreenView.resetFilterToDefault()
         homeScreenView.layoutIfNeeded()
         homeScreenView.prepareForTitleWriteAnimation()
 
@@ -246,9 +248,38 @@ private final class NotebookHostViewController: UIViewController {
         overlay.onInteraction = { _, _ in
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
+        // V187 (#10): "Vorlagen verwalten" closes Settings immediately and opens
+        // "Mehr Vorlagen" straight in Edit mode (top-left green checkmark dismisses).
+        overlay.onManageTemplates = { [weak self, weak overlay] in
+            overlay?.removeFromSuperview()
+            if self?.homeSettingsOverlay === overlay {
+                self?.homeSettingsOverlay = nil
+            }
+            self?.presentHomeManageTemplatesOverlay()
+        }
         rootView.addSubview(overlay)
         homeSettingsOverlay = overlay
         overlay.presentAnimated()
+    }
+
+    private func presentHomeManageTemplatesOverlay() {
+        homeMoreTemplatesOverlay?.removeFromSuperview()
+        let overlay = MoreTemplatesOverlayView(initialTemplate: .defaultBlankA5)
+        overlay.hostViewController = self
+        overlay.onDismiss = { [weak self, weak overlay] in
+            if self?.homeMoreTemplatesOverlay === overlay {
+                self?.homeMoreTemplatesOverlay = nil
+            }
+        }
+        overlay.onConfirm = { [weak self, weak overlay] _ in
+            if self?.homeMoreTemplatesOverlay === overlay {
+                self?.homeMoreTemplatesOverlay = nil
+            }
+        }
+        overlay.frame = rootView.bounds
+        homeMoreTemplatesOverlay = overlay
+        overlay.startInDirectEditMode()
+        overlay.presentAnimated(in: rootView)
     }
 
     /// V186 (#13): Dismisses every other open popover/sheet/modal across both Home and Editor,
@@ -258,6 +289,8 @@ private final class NotebookHostViewController: UIViewController {
         homeScreenView.dismissPopovers(animated: false)
         homeSettingsOverlay?.removeFromSuperview()
         homeSettingsOverlay = nil
+        homeMoreTemplatesOverlay?.removeFromSuperview()
+        homeMoreTemplatesOverlay = nil
 
         // 2. Dismiss any open Editor popovers, modals, sheets, or active text editor.
         notebookView.dismissAllModalsForExternalImport()

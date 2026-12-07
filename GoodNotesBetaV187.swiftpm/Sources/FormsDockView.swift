@@ -679,9 +679,7 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
     private let roundedSwitchLabel = UILabel()
     private let roundedSwitch = PencilSwitch(frame: CGRect(x: 0, y: 0, width: 58, height: 34))
     private let roundedSliderLabel = UILabel()
-    private let roundedSlider = UISlider()
-    private var roundedTicks: [UIView] = []
-    private let sliderFeedback = UISelectionFeedbackGenerator()
+    private let roundedSlider = CornerRoundingSlider(frame: .zero)
     private var lastRoundedStep = -1
 
     private let arrowsDivider = UIView()
@@ -689,7 +687,7 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
     private var startArrowButtons: [(FormsArrowheadStyle, AccessoryButton)] = []
     private var endArrowButtons: [(FormsArrowheadStyle, AccessoryButton)] = []
 
-    private static let mainPreferredHeight: CGFloat = 608
+    private static let mainPreferredHeight: CGFloat = 636
     private static let settingsPreferredHeight: CGFloat = 148
 
     init() {
@@ -810,14 +808,13 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
         roundedSliderLabel.textColor = AppTheme.ink
         mainContent.addSubview(roundedSliderLabel)
 
-        roundedSlider.minimumValue = 0
-        roundedSlider.maximumValue = 10
-        roundedSlider.isContinuous = true
         roundedSlider.accessibilityLabel = "Abgerundete Ecken in 10-Prozent-Schritten"
         roundedSlider.addTarget(self, action: #selector(roundedSliderChanged), for: .valueChanged)
         roundedSlider.addTarget(self, action: #selector(roundedSliderFinished),
                                 for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        roundedSlider.onDraggingChanged = { [weak self] _ in self?.updateRoundingCaption() }
         mainContent.addSubview(roundedSlider)
+        thicknessSlider.onDraggingChanged = { [weak self] _ in self?.updateThicknessCaption() }
 
         // 4. Category "Pfeilspitzen" (Left column = Start, Right column = End)
         arrowsDivider.backgroundColor = AppTheme.border
@@ -925,33 +922,16 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
         roundedSwitchLabel.frame = CGRect(x: 20, y: 256, width: w - 104, height: 34)
         roundedSwitch.frame = CGRect(x: w - 76, y: 256, width: 58, height: 34)
         roundedSliderLabel.frame = CGRect(x: 20, y: 296, width: w - 40, height: 22)
-        roundedSlider.frame = CGRect(x: 18, y: 319, width: w - 36, height: 30)
-        // V97 (#6): 10%–90% tick marks beneath the rounded-corners slider.
-        roundedTicks.forEach { $0.removeFromSuperview() }
-        roundedTicks.removeAll()
-        let trackInset: CGFloat = 15
-        let trackStartX = roundedSlider.frame.minX + trackInset
-        let trackSpan = max(1, roundedSlider.frame.width - trackInset * 2)
-        let tickY = roundedSlider.frame.maxY - 1
-        let tickAlpha: CGFloat = prefs.roundedCornersEnabled ? 1.0 : 0.38
-        for step in 1...9 {
-            let tickX = trackStartX + CGFloat(step) * trackSpan / 10 - 0.75
-            let tick = UIView(frame: CGRect(x: tickX, y: tickY, width: 1.5, height: 9))
-            tick.backgroundColor = .systemGray2
-            tick.layer.cornerRadius = 0.75
-            tick.alpha = tickAlpha
-            mainContent.addSubview(tick)
-            roundedTicks.append(tick)
-        }
+        roundedSlider.frame = CGRect(x: 18, y: 318, width: w - 36, height: 60)
         // 4. Category "Pfeilspitzen"
-        arrowsDivider.frame = CGRect(x: 16, y: 370, width: w - 32, height: 1)
-        arrowsHeading.frame = CGRect(x: 20, y: 379, width: w - 40, height: 18)
+        arrowsDivider.frame = CGRect(x: 16, y: 398, width: w - 32, height: 1)
+        arrowsHeading.frame = CGRect(x: 20, y: 407, width: w - 40, height: 18)
 
         let colGap: CGFloat = 10
         let colW = (w - 32 - colGap) * 0.5
         let btnH: CGFloat = 38
         let rowGap: CGFloat = 6
-        let gridTop: CGFloat = 404
+        let gridTop: CGFloat = 432
         for (idx, (_, btn)) in startArrowButtons.enumerated() {
             btn.frame = CGRect(x: 16, y: gridTop + CGFloat(idx) * (btnH + rowGap),
                                width: colW, height: btnH)
@@ -986,23 +966,21 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
         }
 
         // Thickness
-        thicknessLabel.text = String(format: "Stärke des Stiftes: %.2f mm", prefs.widthMM)
-        if !thicknessSlider.isTracking {
+        updateThicknessCaption()
+        if !thicknessSlider.isDraggingThumb {
             thicknessSlider.value = Float(prefs.widthMM)
         }
 
-        // Corners ("Ecken") — V97 (#6, #14): 10% steps and compact "0%" label.
+        // Corners ("Ecken") — V97 (#6, #14) / V187 (#18): Custom CornerRoundingSlider with exact 10% steps.
         let cornersOn = prefs.roundedCornersEnabled
         let step = cornersOn ? max(0, min(10, (prefs.cornerRoundingPercent + 5) / 10)) : 0
-        let pct = step * 10
         roundedSwitch.isOn = cornersOn
-        roundedSliderLabel.text = "\(pct)%"
+        updateRoundingCaption()
         roundedSliderLabel.alpha = cornersOn ? 1.0 : 0.42
-        roundedSlider.isEnabled = cornersOn || roundedSlider.isTracking
+        roundedSlider.isEnabled = cornersOn || roundedSlider.isDraggingThumb
         roundedSlider.alpha = cornersOn ? 1.0 : 0.42
-        for tick in roundedTicks { tick.alpha = cornersOn ? 1.0 : 0.38 }
-        if !roundedSlider.isTracking {
-            roundedSlider.setValue(Float(step), animated: false)
+        if !roundedSlider.isDraggingThumb {
+            roundedSlider.setStep(step, animated: false)
         }
 
         // Arrowheads ("Pfeilspitzen")
@@ -1118,10 +1096,22 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
         onChange?()
     }
 
+    private func updateThicknessCaption() {
+        thicknessLabel.text = thicknessSlider.isDraggingThumb
+            ? "Stärke des Stiftes"
+            : String(format: "Stärke des Stiftes  %.2f mm", prefs.widthMM)
+    }
+
+    private func updateRoundingCaption() {
+        let pct = prefs.roundedCornersEnabled
+            ? max(0, min(10, (prefs.cornerRoundingPercent + 5) / 10)) * 10 : 0
+        roundedSliderLabel.text = roundedSlider.isDraggingThumb ? "Abrundung" : "Abrundung  \(pct)%"
+    }
+
     @objc private func thicknessChanged() {
         let quantized = (Double(thicknessSlider.value) * 20).rounded() / 20
         prefs.widthMM = quantized
-        thicknessLabel.text = String(format: "Stärke des Stiftes: %.2f mm", prefs.widthMM)
+        updateThicknessCaption()
         onChange?()
     }
 
@@ -1140,11 +1130,9 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
     }
 
     @objc private func roundedSliderChanged() {
-        let step = max(0, min(10, Int(roundedSlider.value.rounded())))
+        let step = max(0, min(10, roundedSlider.step))
         guard step != lastRoundedStep else { return }
         lastRoundedStep = step
-        sliderFeedback.selectionChanged()
-        sliderFeedback.prepare()
         let pct = step * 10
         prefs.cornerRoundingPercent = pct
         prefs.roundedCornersEnabled = pct > 0
@@ -1153,8 +1141,6 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
     }
 
     @objc private func roundedSliderFinished() {
-        let step = max(0, min(10, Int(roundedSlider.value.rounded())))
-        roundedSlider.setValue(Float(step), animated: true)
         roundedSlider.isEnabled = prefs.roundedCornersEnabled
         syncControls()
     }

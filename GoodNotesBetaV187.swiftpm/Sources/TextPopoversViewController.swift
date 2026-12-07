@@ -1583,13 +1583,16 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
     }()
     private var draggingPresetIndex: Int?
     private weak var draggingPresetButton: AccessoryButton?
-    private var dragTouchOffset: CGPoint = .zero
-    private var dragHoldStart: CGPoint = .zero
-    private var didMoveDuringDrag = false
-    private var holdDeleteTimer: Timer?
+    private var dragOutsidePopover = false
+    private var dragGhost: UIView?
+    private var dragGhostSwatch: TextBoxStyleSwatchView?
+    private var dragGhostTrashIcon: UIImageView?
+    private weak var detachedHint: UIView?
 
     // Settings page
     private let settingsView = UIView()
+    private let removeStylesButton = RoundedActionButton(frame: .zero)
+    private let settingsDivider = UIView()
     private let resetButton = RoundedActionButton(frame: .zero)
 
     // Advanced tab ("Erweitert"): 8 stacked rows + Save Preset
@@ -1633,7 +1636,16 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
     required init?(coder: NSCoder) { fatalError("Use init(formatting:penStore:)") }
 
     deinit {
-        holdDeleteTimer?.invalidate()
+        dragGhost?.removeFromSuperview()
+        detachedHint?.removeFromSuperview()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        dragGhost?.removeFromSuperview()
+        dragGhost = nil
+        detachedHint?.removeFromSuperview()
+        detachedHint = nil
     }
 
     private func presetRowCount() -> Int {
@@ -1642,7 +1654,7 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
 
     private func desiredSize(for p: Page, segment: Int) -> CGSize {
         if p == .settings {
-            return CGSize(width: Self.fixedWidth, height: 138)
+            return CGSize(width: Self.fixedWidth, height: 196)
         }
         if segment == 0 {
             let rows = max(2, presetRowCount())
@@ -1742,11 +1754,89 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         settingsView.isHidden = true
         pageWindow.addSubview(settingsView)
 
-        resetButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
-                                           .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        removeStylesButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        removeStylesButton.setLabel("Textfeldstile entfernen", destructive: true)
+        removeStylesButton.addTarget(self, action: #selector(removeStylesHintTapped(_:)), for: .touchUpInside)
+        settingsView.addSubview(removeStylesButton)
+
+        settingsDivider.backgroundColor = AppTheme.border
+        settingsDivider.isUserInteractionEnabled = false
+        settingsView.addSubview(settingsDivider)
+
+        resetButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         resetButton.setLabel("Alle Textfeldstile zurücksetzen", destructive: true)
         resetButton.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
         settingsView.addSubview(resetButton)
+    }
+
+    /// V187 (#19): Displays the exact same red speech bubble hint as "Farben entfernen".
+    @objc private func removeStylesHintTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        guard let window = view.window else { return }
+        detachedHint?.removeFromSuperview()
+        let message = "Ziehe Textfeldstile von den Voreinstellungen ganz einfach aus dem Fenster, um sie zu löschen!"
+        let bubbleW: CGFloat = min(292, window.bounds.width - 16)
+        let bodyH: CGFloat = 58
+        let tailH: CGFloat = 9
+        let totalH = bodyH + tailH
+        let source = sender.convert(sender.bounds, to: window)
+        let aboveY = source.minY - totalH - 6
+        let placeAbove = aboveY >= window.safeAreaInsets.top + 8
+        let y = placeAbove ? aboveY : min(window.bounds.maxY - totalH - 8, source.maxY + 6)
+        let x = max(8, min(source.midX - bubbleW * 0.5, window.bounds.maxX - bubbleW - 8))
+
+        let container = UIView(frame: CGRect(x: x, y: y, width: bubbleW, height: totalH))
+        container.isUserInteractionEnabled = false
+        let arrowX = max(16, min(bubbleW - 16, source.midX - x))
+        let tail = CAShapeLayer()
+        let tri = UIBezierPath()
+        if placeAbove {
+            tri.move(to: CGPoint(x: arrowX - 10, y: bodyH - 1))
+            tri.addLine(to: CGPoint(x: arrowX, y: totalH))
+            tri.addLine(to: CGPoint(x: arrowX + 10, y: bodyH - 1))
+        } else {
+            tri.move(to: CGPoint(x: arrowX - 10, y: tailH + 1))
+            tri.addLine(to: CGPoint(x: arrowX, y: 0))
+            tri.addLine(to: CGPoint(x: arrowX + 10, y: tailH + 1))
+        }
+        tri.close()
+        tail.path = tri.cgPath
+        tail.fillColor = UIColor.systemRed.cgColor
+        container.layer.addSublayer(tail)
+
+        let bg = UIView(frame: CGRect(x: 0, y: placeAbove ? 0 : tailH, width: bubbleW, height: bodyH))
+        bg.backgroundColor = .systemRed
+        bg.layer.cornerRadius = 10
+        bg.clipsToBounds = true
+        container.addSubview(bg)
+
+        let label = UILabel(frame: bg.bounds.insetBy(dx: 12, dy: 6))
+        label.text = message
+        label.textColor = .white
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.font = AppTheme.futuraDemi(12.5)
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.85
+        bg.addSubview(label)
+
+        container.alpha = 0
+        container.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+        window.addSubview(container)
+        detachedHint = container
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut]) {
+            container.alpha = 1
+            container.transform = .identity
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) { [weak self, weak container] in
+            guard let container else { return }
+            UIView.animate(withDuration: 0.24, animations: {
+                container.alpha = 0
+            }, completion: { _ in
+                container.removeFromSuperview()
+                if self?.detachedHint === container { self?.detachedHint = nil }
+            })
+        }
     }
 
     private func setupAdvancedPage() {
@@ -1926,7 +2016,14 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
     }
 
     private func layoutSettingsContent(for size: CGSize) {
-        resetButton.frame = CGRect(x: 2, y: 6, width: max(1, size.width - 4), height: 50)
+        let gw = max(1, size.width - 4)
+        let rowH: CGFloat = 50
+        removeStylesButton.frame = CGRect(x: 2, y: 6, width: gw, height: rowH)
+        settingsDivider.frame = CGRect(x: 2, y: 6 + rowH - 0.5, width: gw, height: 1)
+        resetButton.frame = CGRect(x: 2, y: 6 + rowH, width: gw, height: rowH)
+        let canRemove = TextToolPreferences.shared.boxStylePresets.count > TextToolPreferences.minBoxStylePresets
+        removeStylesButton.isEnabled = canRemove
+        removeStylesButton.alpha = canRemove ? 1.0 : 0.42
     }
 
     private func layoutAdvancedContent(for size: CGSize) {
@@ -2242,92 +2339,123 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         }
     }
 
-    private func confirmDeletePreset(at index: Int, anchor: UIView) {
-        guard index > 0,
-              TextToolPreferences.shared.boxStylePresets.count > TextToolPreferences.minBoxStylePresets,
-              TextToolPreferences.shared.boxStylePresets.indices.contains(index) else { return }
-        let menu = UIAlertController(title: "Voreinstellung", message: nil, preferredStyle: .actionSheet)
-        menu.addAction(UIAlertAction(title: "Voreinstellung löschen", style: .destructive) { [weak self] _ in
-            guard let self else { return }
-            if TextToolPreferences.shared.removePreset(at: index) {
-                self.formatting.boxStyle = TextToolPreferences.shared.formatting.boxStyle
-                self.onChangeBoxStyle?(self.formatting.boxStyle)
-                self.rebuildPresetGrid()
-                self.syncAll()
-                self.onBubbleSizeChange?()
-                self.view.setNeedsLayout()
+    /// V187 (#19): Smooth drag-to-reorder presets across slots 1...N (Slot 0 fixed) AND
+    /// drag-out-of-window delete matching `PenPaletteViewController` 1:1 (NO long-press delete!).
+    private func animatePresetSlotCollapse(collapsedIndex: Int, collapsed: Bool) {
+        let w = presetsGridContainer.bounds.width
+        UIView.animate(withDuration: 0.18, delay: 0,
+                       usingSpringWithDamping: 0.84, initialSpringVelocity: 0.1,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            var visualSlot = 0
+            for (i, b) in self.presetButtons.enumerated() {
+                if collapsed && i == collapsedIndex { continue }
+                let slot = self.presetSlotFrame(index: visualSlot, containerWidth: w)
+                b.bounds = CGRect(origin: .zero, size: slot.size)
+                b.center = CGPoint(x: slot.midX, y: slot.midY)
+                visualSlot += 1
             }
-        })
-        menu.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
-        menu.popoverPresentationController?.sourceView = anchor
-        menu.popoverPresentationController?.sourceRect = anchor.bounds
-        present(menu, animated: true)
+        }
     }
 
-    /// Smooth drag-to-reorder presets across slots 1...N (Slot 0 fixed) with Apple Pencil Pro
-    /// `UICanvasFeedbackGenerator` haptics matching Color Palette AND long-press delete (min 5).
     @objc private func handlePresetDrag(_ gesture: UILongPressGestureRecognizer) {
         guard let btn = gesture.view as? AccessoryButton else { return }
         let loc = gesture.location(in: presetsGridContainer)
+        let canDelete = TextToolPreferences.shared.boxStylePresets.count > TextToolPreferences.minBoxStylePresets
         switch gesture.state {
         case .began:
             guard let idx = presetButtons.firstIndex(where: { $0 === btn }), idx > 0 else { return }
+            let presets = TextToolPreferences.shared.boxStylePresets
+            guard presets.indices.contains(idx) else { return }
             draggingPresetIndex = idx
             draggingPresetButton = btn
-            didMoveDuringDrag = false
-            dragHoldStart = loc
-            dragTouchOffset = CGPoint(x: btn.center.x - loc.x, y: btn.center.y - loc.y)
-            presetsGridContainer.bringSubviewToFront(btn)
+            dragOutsidePopover = false
             if btn.wasPressedByPencil, #available(iOS 17.5, *) {
                 reorderCanvas.prepare()
             } else {
                 reorderFeedback.prepare()
             }
-            holdDeleteTimer?.invalidate()
-            if TextToolPreferences.shared.boxStylePresets.count > TextToolPreferences.minBoxStylePresets {
-                holdDeleteTimer = Timer.scheduledTimer(withTimeInterval: 0.72, repeats: false) { [weak self, weak btn] _ in
-                    guard let self, let btn, let currentIdx = self.draggingPresetIndex,
-                          !self.didMoveDuringDrag else { return }
-                    let targetSlot = self.presetSlotFrame(index: currentIdx,
-                                                          containerWidth: self.presetsGridContainer.bounds.width)
-                    self.draggingPresetIndex = nil
-                    self.draggingPresetButton = nil
-                    UIView.animate(withDuration: 0.16) {
-                        btn.transform = .identity
-                        btn.alpha = 1
-                        btn.center = CGPoint(x: targetSlot.midX, y: targetSlot.midY)
-                    }
-                    self.confirmDeletePreset(at: currentIdx, anchor: btn)
-                }
-            }
-            UIView.animate(withDuration: 0.16, delay: 0,
-                           options: [.curveEaseOut, .beginFromCurrentState]) {
-                btn.transform = CGAffineTransform(scaleX: 1.12, y: 1.12)
-                btn.alpha = 0.92
+            if let host = view.window {
+                let slotSize = btn.bounds.size
+                let ghostW = max(40, slotSize.width)
+                let ghostH = max(40, slotSize.height)
+                let ghost = UIView(frame: CGRect(x: 0, y: 0, width: ghostW, height: ghostH))
+                ghost.backgroundColor = .clear
+                ghost.layer.cornerRadius = 12
+                ghost.layer.shadowColor = UIColor.black.cgColor
+                ghost.layer.shadowOpacity = 0.26
+                ghost.layer.shadowRadius = 6
+                ghost.layer.shadowOffset = CGSize(width: 0, height: 2)
+                ghost.center = gesture.location(in: host)
+
+                let swatch = TextBoxStyleSwatchView(frame: ghost.bounds)
+                swatch.boxStyle = presets[idx]
+                swatch.isUserInteractionEnabled = false
+                ghost.addSubview(swatch)
+                dragGhostSwatch = swatch
+
+                let trashIcon = UIImageView(frame: CGRect(x: (ghostW - 22) * 0.5,
+                                                          y: (ghostH - 22) * 0.5,
+                                                          width: 22, height: 22))
+                trashIcon.contentMode = .scaleAspectFit
+                trashIcon.image = UIImage(named: "B01Delete", in: .module, compatibleWith: nil)?
+                    .withRenderingMode(.alwaysOriginal)
+                trashIcon.alpha = 0
+                trashIcon.isUserInteractionEnabled = false
+                ghost.addSubview(trashIcon)
+                dragGhostTrashIcon = trashIcon
+
+                host.addSubview(ghost)
+                dragGhost = ghost
+                btn.alpha = 0
             }
         case .changed:
             guard let fromIdx = draggingPresetIndex, draggingPresetButton === btn else { return }
-            if hypot(loc.x - dragHoldStart.x, loc.y - dragHoldStart.y) > 8 {
-                didMoveDuringDrag = true
-                holdDeleteTimer?.invalidate()
-                holdDeleteTimer = nil
+            var isOutside = false
+            if let host = view.window {
+                let hostPoint = gesture.location(in: host)
+                dragGhost?.center = hostPoint
+                let bubbleHost: UIView = view.superview?.superview ?? view
+                let popoverRect = bubbleHost.convert(bubbleHost.bounds, to: host)
+                isOutside = canDelete && !popoverRect.contains(hostPoint)
             }
-            btn.center = CGPoint(x: loc.x + dragTouchOffset.x, y: loc.y + dragTouchOffset.y)
+            if isOutside != dragOutsidePopover {
+                dragOutsidePopover = isOutside
+                animatePresetSlotCollapse(collapsedIndex: fromIdx, collapsed: isOutside)
+                if let ghost = dragGhost {
+                    let targetBG: UIColor = isOutside ? .systemGray3 : .clear
+                    let targetTransform = isOutside
+                        ? CGAffineTransform(scaleX: 1.24, y: 1.24)
+                        : .identity
+                    UIView.animate(withDuration: 0.18, delay: 0,
+                                   usingSpringWithDamping: 0.78, initialSpringVelocity: 0.2,
+                                   options: [.beginFromCurrentState, .allowUserInteraction]) {
+                        ghost.backgroundColor = targetBG
+                        ghost.transform = targetTransform
+                        self.dragGhostSwatch?.alpha = isOutside ? 0 : 1
+                        self.dragGhostTrashIcon?.alpha = isOutside ? 1 : 0
+                    }
+                }
+                if btn.wasPressedByPencil, #available(iOS 17.5, *) {
+                    reorderCanvas.alignmentOccurred(at: loc)
+                    reorderCanvas.prepare()
+                } else {
+                    reorderFeedback.selectionChanged()
+                    reorderFeedback.prepare()
+                }
+            }
+            guard !isOutside else { return }
             let count = presetButtons.count
             var bestIdx = fromIdx
             var bestDist = CGFloat.greatestFiniteMagnitude
             for slotIdx in 1..<count {
                 let f = presetSlotFrame(index: slotIdx, containerWidth: presetsGridContainer.bounds.width)
-                let d = hypot(btn.center.x - f.midX, btn.center.y - f.midY)
+                let d = hypot(loc.x - f.midX, loc.y - f.midY)
                 if d < bestDist {
                     bestDist = d
                     bestIdx = slotIdx
                 }
             }
             if bestIdx != fromIdx && bestIdx > 0 {
-                didMoveDuringDrag = true
-                holdDeleteTimer?.invalidate()
-                holdDeleteTimer = nil
                 TextToolPreferences.shared.movePreset(from: fromIdx, to: bestIdx)
                 let movedBtn = presetButtons.remove(at: fromIdx)
                 presetButtons.insert(movedBtn, at: bestIdx)
@@ -2350,20 +2478,58 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
                 }
             }
         case .ended, .cancelled, .failed:
-            holdDeleteTimer?.invalidate()
-            holdDeleteTimer = nil
             guard let idx = draggingPresetIndex, draggingPresetButton === btn else { return }
-            let targetSlot = presetSlotFrame(index: idx, containerWidth: presetsGridContainer.bounds.width)
+            let shouldDelete = (gesture.state == .ended) && dragOutsidePopover && canDelete
+            let ghost = dragGhost
+            dragGhost = nil
+            dragGhostSwatch = nil
+            dragGhostTrashIcon = nil
             draggingPresetIndex = nil
             draggingPresetButton = nil
-            UIView.animate(withDuration: 0.22, delay: 0,
-                           usingSpringWithDamping: 0.80, initialSpringVelocity: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                btn.transform = .identity
-                btn.alpha = 1
+            dragOutsidePopover = false
+
+            if shouldDelete {
+                if let ghost {
+                    UIView.animate(withDuration: 0.16, animations: {
+                        ghost.alpha = 0
+                        ghost.transform = CGAffineTransform(scaleX: 0.45, y: 0.45)
+                    }, completion: { _ in ghost.removeFromSuperview() })
+                }
+                if TextToolPreferences.shared.removePreset(at: idx) {
+                    formatting.boxStyle = TextToolPreferences.shared.formatting.boxStyle
+                    onChangeBoxStyle?(formatting.boxStyle)
+                    rebuildPresetGrid()
+                    syncAll()
+                    preferredContentSize = desiredSize(for: page, segment: tabsControl.selectedSegmentIndex)
+                    onBubbleSizeChange?()
+                    view.setNeedsLayout()
+                }
+            } else {
+                let targetSlot = presetSlotFrame(index: idx, containerWidth: presetsGridContainer.bounds.width)
+                btn.bounds = CGRect(origin: .zero, size: targetSlot.size)
                 btn.center = CGPoint(x: targetSlot.midX, y: targetSlot.midY)
-            } completion: { _ in
-                self.syncAll()
+                if let ghost, let host = view.window {
+                    let targetCenter = presetsGridContainer.convert(btn.center, to: host)
+                    UIView.animate(withDuration: 0.20, delay: 0,
+                                   usingSpringWithDamping: 0.82, initialSpringVelocity: 0,
+                                   options: [.beginFromCurrentState, .allowUserInteraction],
+                                   animations: {
+                        ghost.center = targetCenter
+                        ghost.transform = .identity
+                        ghost.backgroundColor = .clear
+                        ghost.alpha = 0.9
+                    }, completion: { _ in
+                        ghost.removeFromSuperview()
+                        btn.alpha = 1
+                        self.layoutPresetTiles(for: self.presetsGridContainer.bounds.size)
+                        self.syncAll()
+                    })
+                } else {
+                    ghost?.removeFromSuperview()
+                    btn.alpha = 1
+                    layoutPresetTiles(for: presetsGridContainer.bounds.size)
+                    syncAll()
+                }
             }
         default:
             break
@@ -4332,16 +4498,20 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         // V180: keep the format cards as compact as they were in V178
         // (V179 had stretched them to fill the square window).
         // V181 (#9): The four format types now sit at the TOP of the window.
-        let cardW = min(240, floor((availW - gap) * 0.5))
+        // V187 (#1): Slightly narrower cards shifted toward the center while keeping the same gap.
+        let baseCardW = min(240, floor((availW - gap) * 0.5))
+        let totalW = baseCardW * 2 + gap
+        let cardW = max(120, baseCardW - 22)
         let cardH: CGFloat = 94
-        let totalW = cardW * 2 + gap
+        let cardsTotalW = cardW * 2 + gap
         let gridH = cardH * 2 + gap
         let startX = round((clampedSide - totalW) * 0.5)
+        let cardsStartX = round((clampedSide - cardsTotalW) * 0.5)
         let startY = round(headerH + 18)
         for (idx, card) in formatCards.enumerated() {
             let col = idx % 2
             let row = idx / 2
-            let x = startX + CGFloat(col) * (cardW + gap)
+            let x = cardsStartX + CGFloat(col) * (cardW + gap)
             let y = startY + CGFloat(row) * (cardH + gap)
             card.frame = CGRect(x: x, y: y, width: cardW, height: cardH)
         }
@@ -4984,6 +5154,8 @@ private final class ToolbarCustomizeRowView: UIView {
 final class SettingsModalOverlayView: UIView {
     var onDismiss: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
+    /// V187 (#10): Closes Settings immediately and opens "Mehr Vorlagen" directly in Edit mode.
+    var onManageTemplates: (() -> Void)?
 
     private enum Route: Equatable {
         case root
@@ -5039,6 +5211,8 @@ final class SettingsModalOverlayView: UIView {
     private let rootDocEditButton = RoundedActionButton(frame: .zero)
     private let rootDivider1 = UIView()
     private let rootStylusButton = RoundedActionButton(frame: .zero)
+    private let rootDividerTemplates = UIView()
+    private let rootManageTemplatesButton = RoundedActionButton(frame: .zero)
     private let rootDivider2 = UIView()
     private let rootLanguageButton = RoundedActionButton(frame: .zero)
     private let rootOtherSectionLabel = UILabel()
@@ -5468,6 +5642,18 @@ final class SettingsModalOverlayView: UIView {
                                maskedCorners: [])
         rootStylusButton.addTarget(self, action: #selector(openStylusPage), for: .touchUpInside)
         rootScroll.addSubview(rootStylusButton)
+
+        rootDividerTemplates.backgroundColor = AppTheme.border
+        rootScroll.addSubview(rootDividerTemplates)
+
+        // V187 (#10): Directly under "Eingabestift" — closes Settings immediately and opens
+        // "Mehr Vorlagen" directly in Edit mode.
+        configureGroupedButton(rootManageTemplatesButton,
+                               title: "Vorlagen verwalten",
+                               showsArrow: true,
+                               maskedCorners: [])
+        rootManageTemplatesButton.addTarget(self, action: #selector(manageTemplatesTapped(_:)), for: .touchUpInside)
+        rootScroll.addSubview(rootManageTemplatesButton)
 
         rootDivider2.backgroundColor = AppTheme.border
         rootScroll.addSubview(rootDivider2)
@@ -6606,9 +6792,11 @@ final class SettingsModalOverlayView: UIView {
         rootDocEditButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
         rootDivider1.frame = CGRect(x: pad, y: 20 + rowH - 0.5, width: listW, height: 0.6)
         rootStylusButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
-        rootDivider2.frame = CGRect(x: pad, y: 20 + rowH * 2 - 0.5, width: listW, height: 0.6)
-        rootLanguageButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH * 2, width: listW, height: rowH))
-        rootOtherSectionLabel.frame = CGRect(x: pad + 12, y: 20 + rowH * 3 + 22, width: max(40, listW - 24), height: 18)
+        rootDividerTemplates.frame = CGRect(x: pad, y: 20 + rowH * 2 - 0.5, width: listW, height: 0.6)
+        rootManageTemplatesButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH * 2, width: listW, height: rowH))
+        rootDivider2.frame = CGRect(x: pad, y: 20 + rowH * 3 - 0.5, width: listW, height: 0.6)
+        rootLanguageButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH * 3, width: listW, height: rowH))
+        rootOtherSectionLabel.frame = CGRect(x: pad + 12, y: 20 + rowH * 4 + 22, width: max(40, listW - 24), height: 18)
         let helpY = rootOtherSectionLabel.frame.maxY + 8
         rootHelpButton.setRestingFrame(CGRect(x: pad, y: helpY, width: listW, height: rowH))
         rootScroll.contentSize = CGSize(width: w, height: max(h + 1, helpY + rowH + 24))
@@ -6987,6 +7175,11 @@ final class SettingsModalOverlayView: UIView {
     @objc private func openStylusPage() {
         onInteraction?(rootStylusButton, rootStylusButton.wasPressedByPencil)
         navigate(to: .stylus, forward: true)
+    }
+
+    @objc private func manageTemplatesTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        onManageTemplates?()
     }
 
     @objc private func openLanguagePage() {

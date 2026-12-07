@@ -22,9 +22,7 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
     private let noOutlineButton = RoundedActionButton(frame: .zero)
     private let roundingDivider = UIView()
     private let roundingLabel = UILabel()
-    private let roundingSlider = UISlider()
-    private var roundingTicks: [UIView] = []
-    private let roundingFeedback = UISelectionFeedbackGenerator()
+    private let roundingSlider = CornerRoundingSlider(frame: .zero)
     private let showPatterns: Bool
     private let showRounding: Bool
     private let canToggleNoOutline: Bool
@@ -54,13 +52,13 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
     required init?(coder: NSCoder) { fatalError("Use init(average:pattern:showPatterns:)") }
 
     private func computePreferredSize() -> CGSize {
-        // V102 (#4): Compact, balanced bottom height without wasted vertical space.
+        // V102 (#4) / V187 (#18): Compact height accommodating the custom CornerRoundingSlider.
         if canToggleNoOutline && hideOutline {
-            return CGSize(width: 352, height: showRounding ? 203 : 124)
+            return CGSize(width: 352, height: showRounding ? 228 : 124)
         }
         let baseHeight: CGFloat = showPatterns ? 256 : 164
         let noOutlineExtra: CGFloat = canToggleNoOutline ? 64 : 0
-        let roundingExtra: CGFloat = showRounding ? 80 : 0
+        let roundingExtra: CGFloat = showRounding ? 106 : 0
         return CGSize(width: 352, height: baseHeight + noOutlineExtra + roundingExtra)
     }
 
@@ -123,6 +121,7 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
         slider.value = Float(average)
         slider.accessibilityLabel = "Stiftdicke"
         slider.addTarget(self, action: #selector(changed), for: .valueChanged)
+        slider.onDraggingChanged = { [weak self] _ in self?.updateValue() }
         view.addSubview(slider)
 
         if canToggleNoOutline {
@@ -138,14 +137,10 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
             roundingLabel.font = AppTheme.futuraDemi(14)
             roundingLabel.textColor = AppTheme.ink
             view.addSubview(roundingLabel)
-            roundingSlider.minimumValue = 0
-            roundingSlider.maximumValue = 10
-            roundingSlider.isContinuous = true
-            roundingSlider.value = Float(lastRoundingStep)
+            roundingSlider.setStep(lastRoundingStep, animated: false)
             roundingSlider.accessibilityLabel = "Abrundung in 10-Prozent-Schritten"
             roundingSlider.addTarget(self, action: #selector(roundingChanged), for: .valueChanged)
-            roundingSlider.addTarget(self, action: #selector(roundingReleased),
-                                     for: [.touchUpInside, .touchUpOutside, .touchCancel])
+            roundingSlider.onDraggingChanged = { [weak self] _ in self?.updateRoundingLabel() }
             view.addSubview(roundingSlider)
             updateRoundingLabel()
         }
@@ -175,7 +170,6 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
             roundingDivider.alpha = showRoundingDiv ? 1 : 0
             roundingLabel.isHidden = !showRounding
             roundingSlider.isHidden = !showRounding
-            for tick in roundingTicks { tick.isHidden = !showRounding }
             noOutlineDivider.isHidden = !showNoOutlineDiv
             noOutlineDivider.alpha = showNoOutlineDiv ? 1 : 0
             noOutlineButton.isHidden = !canToggleNoOutline
@@ -189,7 +183,6 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
         if showNoOutlineDiv { noOutlineDivider.isHidden = false }
         roundingLabel.isHidden = !showRounding
         roundingSlider.isHidden = !showRounding
-        for tick in roundingTicks { tick.isHidden = !showRounding }
         noOutlineButton.isHidden = !canToggleNoOutline
 
         UIView.animate(withDuration: 0.24, delay: 0,
@@ -225,8 +218,6 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
         close.frame = CGRect(x: w - 62, y: 8, width: 50, height: 50)
         // V102 (#4): Left-aligned and vertically centered with the close button (midY = 33).
         heading.frame = CGRect(x: 20, y: 16, width: w - 84, height: 34)
-        roundingTicks.forEach { $0.removeFromSuperview() }
-        roundingTicks.removeAll()
 
         let outlineHidden = canToggleNoOutline && hideOutline
         var nextTop: CGFloat
@@ -248,21 +239,8 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
             }
             let labelTop = outlineHidden ? roundTop : roundTop + 10
             roundingLabel.frame = CGRect(x: 20, y: labelTop, width: w - 40, height: 24)
-            roundingSlider.frame = CGRect(x: 18, y: labelTop + 25, width: w - 36, height: 30)
-            // V97 (#6): 10%–90% tick marks matching the "Ausfüllen" slider.
-            let trackInset: CGFloat = 15
-            let trackStartX = roundingSlider.frame.minX + trackInset
-            let trackSpan = max(1, roundingSlider.frame.width - trackInset * 2)
-            let tickY = roundingSlider.frame.maxY - 1
-            for step in 1...9 {
-                let tickX = trackStartX + CGFloat(step) * trackSpan / 10 - 0.75
-                let tick = UIView(frame: CGRect(x: tickX, y: tickY, width: 1.5, height: 9))
-                tick.backgroundColor = .systemGray2
-                tick.layer.cornerRadius = 0.75
-                view.addSubview(tick)
-                roundingTicks.append(tick)
-            }
-            nextTop = roundingSlider.frame.maxY + 14
+            roundingSlider.frame = CGRect(x: 18, y: labelTop + 26, width: w - 36, height: 60)
+            nextTop = roundingSlider.frame.maxY + 10
         }
 
         if canToggleNoOutline {
@@ -276,11 +254,13 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
         }
     }
     private func updateValue() {
-        value.text = String(format: "Stärke des Stiftes: %.2f mm", average)
+        value.text = slider.isDraggingThumb
+            ? "Stärke des Stiftes"
+            : String(format: "Stärke des Stiftes  %.2f mm", average)
     }
     private func updateRoundingLabel() {
         let pct = max(0, min(100, lastRoundingStep * 10))
-        roundingLabel.text = "Abrundung: \(pct)%"
+        roundingLabel.text = roundingSlider.isDraggingThumb ? "Abrundung" : "Abrundung  \(pct)%"
     }
     @objc private func changed() {
         average = Double(slider.value)
@@ -288,24 +268,12 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
         onEdit?(average, pattern)
     }
     @objc private func roundingChanged() {
-        let step = max(0, min(10, Int(roundingSlider.value.rounded())))
+        let step = max(0, min(10, roundingSlider.step))
         guard step != lastRoundingStep else { return }
         lastRoundingStep = step
-        roundingFeedback.selectionChanged()
-        roundingFeedback.prepare()
         cornerRounding = Double(step) / 10.0
         updateRoundingLabel()
         onCornerRoundingEdit?(cornerRounding)
-    }
-    @objc private func roundingReleased() {
-        let step = max(0, min(10, Int(roundingSlider.value.rounded())))
-        roundingSlider.setValue(Float(step), animated: true)
-        if step != lastRoundingStep {
-            lastRoundingStep = step
-            cornerRounding = Double(step) / 10.0
-            updateRoundingLabel()
-            onCornerRoundingEdit?(cornerRounding)
-        }
     }
     private func patternImage(_ option: PenLinePattern, selected: Bool) -> UIImage {
         UIGraphicsImageRenderer(size: CGSize(width: 60, height: 28)).image { image in

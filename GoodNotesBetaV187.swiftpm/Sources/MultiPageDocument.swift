@@ -968,9 +968,12 @@ enum PassivePageRenderer {
             for pt in allPoints.dropFirst() { outlinePath.addLine(to: pt) }
             outlinePath.closeSubpath()
             if appearance.fillOpacity > 0.001 {
+                let effFill: CGFloat = stroke.tool == .highlighter
+                    ? min(0.42, max(0.24, CGFloat(appearance.markerOpacity) * 0.48))
+                    : CGFloat(appearance.fillOpacity)
                 ctx.saveGState()
                 ctx.addPath(outlinePath)
-                ctx.setFillColor(color.withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor)
+                ctx.setFillColor(color.withAlphaComponent(effFill).cgColor)
                 ctx.fillPath()
                 ctx.restoreGState()
             }
@@ -1105,9 +1108,12 @@ enum PassivePageRenderer {
         // Optional closed shape fill
         if let shape = stroke.shape, shape.isClosed, appearance.fillOpacity > 0.001,
            let fillPath = shape.fillCGPath(in: frame) {
+            let effFill: CGFloat = stroke.tool == .highlighter
+                ? min(0.42, max(0.24, CGFloat(appearance.markerOpacity) * 0.48))
+                : CGFloat(appearance.fillOpacity)
             ctx.saveGState()
             ctx.addPath(fillPath)
-            ctx.setFillColor(color.withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor)
+            ctx.setFillColor(color.withAlphaComponent(effFill).cgColor)
             ctx.fillPath()
             ctx.restoreGState()
         }

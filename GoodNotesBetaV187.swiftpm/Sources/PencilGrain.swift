@@ -54,7 +54,9 @@ enum PencilGrain {
     static func pressureVisibilityGate(_ strength: CGFloat) -> CGFloat {
         let t = max(0, min(1, (strength - 0.02) / 0.56))
         let smooth = t * t * (3 - 2 * t)
-        return 0.38 + 0.62 * smooth
+        // V187 (#9): Lift unpressed baseline slightly so more graphite/wax particles
+        // are visibly deposited during normal light strokes while preserving firm-press peak.
+        return 0.49 + 0.51 * smooth
     }
 
     struct StampMetrics {
@@ -92,10 +94,10 @@ enum PencilGrain {
         // when tilted.
         let heavyT = max(0, min(1, (strength - 0.45) / 0.55))
         let heavyPress = heavyT * heavyT * (3 - 2 * heavyT)
-        let uprightAlpha = 0.36 + (0.60 + 0.04 * heavyPress) * pow(strength, 0.62)
-        let tiltAttenuation = 0.30 * (1.0 - 0.78 * heavyPress)
+        let uprightAlpha = 0.45 + (0.51 + 0.04 * heavyPress) * pow(strength, 0.62)
+        let tiltAttenuation = 0.28 * (1.0 - 0.78 * heavyPress)
         let maxAlpha: CGFloat = 0.96 + 0.04 * heavyPress
-        let alpha = min(maxAlpha, max(0.18, uprightAlpha * (1.0 - tiltAttenuation * tilt)))
+        let alpha = min(maxAlpha, max(0.24, uprightAlpha * (1.0 - tiltAttenuation * tilt)))
             * pressureVisibilityGate(strength)
         // V159 (P7): thin leads show MORE open paper between the wax
         // particles — the same direction as the Metal shader's thin-lead
@@ -109,8 +111,8 @@ enum PencilGrain {
         // 0.1-2.0 mm (0.49-9.73 canonical units); thin leads open up, leads
         // >= ~1.5 mm are untouched.
         let thinLead = max(0, min(1, (7.0 - diameter) / 5.5))
-        let thinBoost = 1.0 - 0.16 * thinLead
-        let toothFill = max(0, min(1, (0.52 + 0.48 * pow(strength, 0.72)) * (1.0 - 0.12 * tilt) * thinBoost))
+        let thinBoost = 1.0 - 0.14 * thinLead
+        let toothFill = max(0, min(1, (0.61 + 0.39 * pow(strength, 0.72)) * (1.0 - 0.11 * tilt) * thinBoost))
         let level = min(densityLevelCount - 1,
                         max(0, Int((toothFill * CGFloat(densityLevelCount - 1)).rounded())))
         return StampMetrics(majorRadius: majorRadius, minorRadius: minorRadius,

@@ -1,15 +1,43 @@
-# GoodNotesBetaV186 – iPadOS-App im Repository GoodNotes (IPA-Download)
+# GoodNotesBetaV187 – iPadOS-App im Repository GoodNotes (IPA-Download)
 
-> **Hinweis zu Swift Playgrounds:** Das Projekt ist inzwischen zu umfangreich für die Build-Ausführung direkt in **Swift Playgrounds** auf dem iPad — Swift Playgrounds bricht den Build nach **3 Minuten mit `Build failed`** (Timeout) ab, obwohl der Code **0 Fehler und 0 Warnungen** enthält. Dieses Repository ist daher ab **V186** auf den **IPA-Download / Xcode-Build** ausgerichtet (der Quellordner `GoodNotesBetaV186.swiftpm` bleibt als kompaktes, abhängigkeitsfreies Quellpaket für Xcode, CI und den IPA-Generator erhalten).
+> **Hinweis zu Swift Playgrounds:** Das Projekt ist inzwischen zu umfangreich für die Build-Ausführung direkt in **Swift Playgrounds** auf dem iPad — Swift Playgrounds bricht den Build nach **3 Minuten mit `Build failed`** (Timeout) ab, obwohl der Code **0 Fehler und 0 Warnungen** enthält. Dieses Repository ist daher ab **V186** auf den **IPA-Download / Xcode-Build** ausgerichtet (der Quellordner `GoodNotesBetaV187.swiftpm` bleibt als kompaktes, abhängigkeitsfreies Quellpaket für Xcode, CI und den IPA-Generator erhalten).
 
 ## Auf dem iPad installieren (IPA-Download)
 
-1. Die aktuelle unsignierte Release-**`.ipa`** aus den **GitHub Actions Artefakten** des Workflows **„Build Sideloadly IPA“** (`.github/workflows/build-ipa.yml`, Artefakt `GoodNotesBetaV186-ipa`) herunterladen (oder den Workflow manuell via `workflow_dispatch` starten; bei expliziter Nutzeranforderung wird er zudem über `.github/ipa-build-trigger.txt` auf `main` ausgelöst).
+1. Die aktuelle unsignierte Release-**`.ipa`** aus den **GitHub Actions Artefakten** des Workflows **„Build Sideloadly IPA“** (`.github/workflows/build-ipa.yml`, Artefakt `GoodNotesBetaV187-ipa`) herunterladen (oder den Workflow manuell via `workflow_dispatch` starten; bei expliziter Nutzeranforderung wird er zudem über `.github/ipa-build-trigger.txt` auf `main` ausgelöst).
 2. Die `.ipa`-Datei mit **Sideloadly** (oder einem kompatiblen Signier-/Installationstool bzw. lokal über Xcode) mit dem eigenen Apple-Konto signieren und auf dem iPad installieren.
    - Die App verwendet dauerhaft die stabile Bundle-ID **`de.mertastudios.goodnotes.betav29`** ohne App-Extensions (**genau 1 App-ID-Slot**, optimal für kostenlose Apple-IDs in Sideloadly), sodass alle gespeicherten Einstellungen bei Updates erhalten bleiben.
-3. **Alternativ lokal auf macOS bauen:** `python3 scripts/build_sideload_ipa.py` erzeugt aus `GoodNotesBetaV186.swiftpm` automatisch das Xcode-Projekt und archiviert eine unsignierte Release-`.ipa`.
+3. **Alternativ lokal auf macOS bauen:** `python3 scripts/build_sideload_ipa.py` erzeugt aus `GoodNotesBetaV187.swiftpm` automatisch das Xcode-Projekt und archiviert eine unsignierte Release-`.ipa`.
 
-Benötigt ein iPad mit **iPadOS 17 oder neuer**. Für echtes natives **Liquid Glass** (inkl. `UIGlassEffect`, `.glass()`-Buttons und `.glassEffect(_:in:)`-Schreibschrift auf dem Startbildschirm) wird **iPadOS 26** (Xcode 26 / iOS-26-SDK) benötigt; ältere Systeme nutzen UIKit-/SwiftUI-Fallbacks. Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+Benötigt ein iPad mit **iPadOS 17 oder neuer**. Für echtes natives **Liquid Glass** (inkl. `UIGlassEffect` und `.glass()`-Buttons) wird **iPadOS 26** (Xcode 26 / iOS-26-SDK) benötigt; ältere Systeme nutzen UIKit-Fallbacks. Der Startbildschirm-Schriftzug „GoodNotes Advanced“ rendert plattformweit über einen eigenen **120-FPS-Metal-SDF-3D-Glass-Shader** (`HomeLiquidGlassTitleView.swift`) mit CoreGraphics-Fallback. Apple-Pencil-Hover benötigt ein dazu kompatibles iPad und einen kompatiblen Pencil; für die schräglageabhängige Schatten-Projektion wird ein Pencil mit Rollwinkeldaten benötigt.
+
+## Neu in Version 187
+
+- **Startbildschirm-Schriftzug & Filter-Reset (`HomeLiquidGlassTitleView`, `HomeScreenView`, `GoodNotesBetaV187App`):**
+  - Neuer eigenständiger **120-FPS-Metal-3D-SDF-Liquid-Glass-Schriftzug** für „GoodNotes Advanced“ (durchgehende handgesetzte Schreibschrift, 64-Spalten-X-Binning, analytischer Gradient, Snell-RGB-Dispersion, Schlick-Fresnel-Schimmer, glatte `smin`-Kreuzungen ohne Perlenbildung, weicher Kaustik-Schlagschatten, CoreGraphics-Fallback; eingefrorene Canvas-Shader unberührt).
+  - Filter auf dem Startbildschirm wird bei Rückkehr aus dem Editor automatisch auf **„Alle“** zurückgesetzt (`resetFilterToDefault()`).
+- **Textmarker-Formen & Formerkennung (`PenSettingsViewController`, `PenPaletteViewController`, `MetalStrokeTessellator`, `MultiPageDocument`, `ShapeRecognition`, `NotebookView`):**
+  - Textmarker unterstützt bei *Zeichnen & Halten* jetzt **alle geometrischen Formen** (Linien, Kurven, Polylinien, Kreise, Ovale, Rechtecke, Dreiecke) mit eigenen Einstellungen, **reiner Textmarker-zu-Textmarker-Ausrichtung/-Verschmelzung**, halbtransparenter Füllung (Metal, CG & PDF/PassivePageRenderer konsistent) sowie einem reinen An/Aus-Schalter **„Farbe füllen“** im Lasso-Farbpopover.
+  - Scharfe 2-Schenkel-V-/Pfeilspitzen-Polylinien werden in `ShapeRecognition` zuverlässiger erkannt; skalierte Pfeilspitzen ohne harte `9 pt`-Untergrenze (`MetalStrokeTessellator`, `DynamicCurveGeometry`).
+- **Stift, Buntstift, Eingabestift & Handschrift-Konvertierung (`PencilGrain`, `AppSettingsStore`, `HandwritingConvertOverlayView`, `NotebookView`):**
+  - Buntstift-Grundsichtbarkeit ohne Druck angehoben (`pressureVisibilityGate = 0.49`, `uprightAlpha = 0.45`, min `alpha = 0.24`, `toothFill = 0.61`).
+  - Kapazitive Stifte bei getrenntem Apple Pencil (`.otherStylus`): `shouldTreatDirectTouchAsStylus`/`shouldIgnorePalmTouch` aktiv verdrahtet, Radien-Schwellen auf reale iPadOS-Werte erweitert (`16,5 / 23,0 / 29,0 pt`, `minPalmRadius = 32 pt`, `radius == 0`/Toleranz-Schutz). `.applePencil` bleibt komplett heuristikfrei.
+  - `Handschrift in Text umwandeln` verwendet auf dunklen Papiervorlagen oder bei sehr heller Tinte automatisch einen dunklen Vorschau-Hintergrund (`usesDarkPreviewBackground`).
+- **Textboxen & Textfeldstile (`TextToolPreferences`, `TextPopoversViewController`, `NotebookView`):**
+  - TextKit-1-`NSLayoutManager` (`usesFontLeading = false`, `lineFragmentPadding = 0`) einheitlich für Messung, Zeichnung und Live-`UITextView` inkl. `contentInsetAdjustmentBehavior = .never`, `contentInset`/`contentOffset = .zero` und `applyLineSpacing: multi` bei `typingAttributes` (kein vertikaler Versatz mehr).
+  - Aktive Textbearbeitung wird beim Lasso-Löschen (`.delete`) und beim Wechsel des vorbereiteten Werkzeugs sauber beendet.
+  - **Textfeldstile (`TextBoxStylePopoverViewController`):** Drag-out-to-delete per schwebendem Ghost (`B01Delete`) analog zur Farbpalette sowie neuer Eintrag **„Textfeldstile entfernen“** mit identischer roter Hinweis-Sprechblase (Long-Press-ActionSheet entfernt).
+- **Zoom-Ansicht, Seitenleiste, Pull-to-Add & Navigation (`NotebookView`, `PagesSidebarView`):**
+  - **Zoom-Ansicht:** Nach dem Abheben des Stifts wird auf der aktiven Metal-Hauptseite kein synchroner `1600×2262`-CPU-Vollseiten-Bake (`bakeZoomPageNow`) mehr erzwungen — deutlich flüssigeres Schreibgefühl ohne Nachlauf-Pause; automatischer Zeilenabstand (`zoomAutomaticLineStepNorm`) ignoriert `lineWidthMultiplier` und nutzt die reale Seitenhöhe.
+  - **Seitenleiste:** UUID-basierte Feder-Animationen (`rebuildCardsAnimated`, `0,30 s`, Dämpfung `0,84`) beim Hinzufügen, Entfernen, Einfügen und Umsortieren von Seiten.
+  - **Pull-to-Add-Page:** Overlay blendet bei Pinch/2-Finger-Übernahme sofort aus; Pfeil als ein einziges geschlossenes, exakt spitzes `CAShapeLayer`-Polygon ohne innere Kanten.
+  - **Lasso & Bar 3:** Schnelleres Wiedereinblenden der Lasso-Bar beim Ausrollen (`speed < 140 pt/s`); `.fold`/`.unfold` vor Trennlinie in `SelectionControls`; ein zweiter Finger während direktem Objekt-Verschieben/-Skalieren übernimmt den Stand (`cancelled: false`) statt ihn zurückzusetzen; Bar-3-Dock-Drag während aktiver Stift-Eingabe blockiert.
+- **UI-Regler, Export, Einstellungen & Aufräumen (`PenSettingsViewController`, `FormsDockView`, `SelectionStrokeSettingsViewController`, `LassoColorPickerViewController`, `MoreTemplatesOverlayView`, `TextPopoversViewController`):**
+  - Neuer `CornerRoundingSlider` ersetzt `UISlider` + Ticks in `FormsDockView` und `SelectionStrokeSettingsViewController`; Live-Werte/Captions blenden beim Ziehen sauber aus (`onDraggingChanged`).
+  - Export-Formatkarten im Export-Modal etwas schmaler und zentriert (`cardW = max(120, baseCardW - 22)`).
+  - **„Vorlagen verwalten“** direkt unter „Eingabestift“ in den Einstellungen (Home & Editor): schließt Einstellungen sofort und öffnet „Mehr Vorlagen“ direkt im Bearbeitungsmodus (`startInDirectEditMode()`, grüner Haken schließt direkt).
+  - HSB-Farbregler-Round-Trip in `LassoColorPickerViewController` korrigiert (Schwarz-/Grau-Hue/-Sättigung erhalten, Rot-Wrap-Schutz).
+  - Unbenutztes `DevConsoleTheater.swift` vollständig entfernt.
 
 ## Neu in Version 186
 

@@ -15,6 +15,9 @@ final class HandwritingConvertOverlayView: UIView {
         /// V186 (#8): Optional uniform-width ballpoint rendering used exclusively for
         /// Vision recognition (fountain pen & brush variable strokes remain intact in `handwritingImage`).
         let recognitionImage: UIImage?
+        /// V187 (#6): When the majority of input strokes are light/bright or pure white,
+        /// show the preview card against a dark background (OCR keeps black-on-white).
+        let usesDarkPreviewBackground: Bool
         let strokeIDs: [UUID]
         let normalizedBounds: CGRect
         let dominantColorHex: String
@@ -166,7 +169,10 @@ final class HandwritingConvertOverlayView: UIView {
         backdropEndEditTap.cancelsTouchesInView = false
         backdrop.addGestureRecognizer(backdropEndEditTap)
 
-        imageCard.backgroundColor = .white
+        let previewBG: UIColor = input.usesDarkPreviewBackground
+            ? UIColor(red: 0.12, green: 0.13, blue: 0.15, alpha: 1.0)
+            : .white
+        imageCard.backgroundColor = previewBG
         imageCard.layer.cornerRadius = 14
         imageCard.layer.borderWidth = 1
         imageCard.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
@@ -175,7 +181,7 @@ final class HandwritingConvertOverlayView: UIView {
 
         handwritingImageView.image = input.handwritingImage
         handwritingImageView.contentMode = .scaleAspectFit
-        handwritingImageView.backgroundColor = .white
+        handwritingImageView.backgroundColor = previewBG
         imageCard.addSubview(handwritingImageView)
 
         aiStatusContainer.backgroundColor = .clear

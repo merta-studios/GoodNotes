@@ -12,6 +12,9 @@ final class LassoColorPickerViewController: UIViewController {
     private var hue: CGFloat = 0
     private var saturation: CGFloat = 1
     private var brightness: CGFloat = 1
+    /// V187 (#24): Prevents synchronous RGB round-trip callbacks (`setColor`) from
+    /// collapsing `hue`/`saturation` when `brightness == 0` or wrapping `hue == 1.0` back to `0.0`.
+    private var isUpdatingFromSlider = false
     private let preview = UIView()
     private let hueSlider = UISlider()
     private let saturationSlider = UISlider()
@@ -109,19 +112,42 @@ final class LassoColorPickerViewController: UIViewController {
     }
 
     @objc private func sliderChanged() {
-        hue = CGFloat(hueSlider.value)
-        saturation = CGFloat(saturationSlider.value)
-        brightness = CGFloat(brightnessSlider.value)
+        hue = max(0, min(1, CGFloat(hueSlider.value)))
+        saturation = max(0, min(1, CGFloat(saturationSlider.value)))
+        brightness = max(0, min(1, CGFloat(brightnessSlider.value)))
         refresh()
+        isUpdatingFromSlider = true
+        defer { isUpdatingFromSlider = false }
+        // Clamp emitted hue just shy of 1.0 when at the right edge? No: UIColor(hue: 1) == red (hue 0)
+        // which is visually identical to the right edge of the rainbow bar; keeping `isUpdatingFromSlider`
+        // + wrap protection in `setColor` ensures dragging to/past the right limit never wraps the thumb back!
         onChange?(UIColor(hue: hue, saturation: saturation, brightness: brightness, alpha: 1))
     }
 
     func setColor(_ color: UIColor) {
-        color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil)
+        guard !isUpdatingFromSlider else { return }
+        var newH: CGFloat = 0
+        var newS: CGFloat = 0
+        var newB: CGFloat = 0
+        if color.getHue(&newH, saturation: &newS, brightness: &newB, alpha: nil) {
+            // Preserve user's hue/saturation when RGB collapses to black (brightness == 0)
+            // or achromatic gray/white (saturation == 0), and avoid 1.0 <-> 0.0 red wrap jump.
+            let wasAtRightRed = hue >= 0.985 && newH <= 0.015
+            if newB <= 0.002 {
+                brightness = 0
+            } else if newS <= 0.002 {
+                saturation = 0
+                brightness = newB
+            } else {
+                hue = wasAtRightRed ? 1.0 : newH
+                saturation = newS
+                brightness = newB
+            }
+        }
         guard isViewLoaded else { return }
-        hueSlider.value = Float(hue)
-        saturationSlider.value = Float(saturation)
-        brightnessSlider.value = Float(brightness)
+        if !hueSlider.isTracking { hueSlider.value = Float(hue) }
+        if !saturationSlider.isTracking { saturationSlider.value = Float(saturation) }
+        if !brightnessSlider.isTracking { brightnessSlider.value = Float(brightness) }
         refresh()
     }
 
