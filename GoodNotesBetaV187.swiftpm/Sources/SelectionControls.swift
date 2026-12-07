@@ -189,13 +189,15 @@ final class SelectionActionBar: UIView, UIScrollViewDelegate {
         addSubview(scrollView)
         colorDivider.backgroundColor = AppTheme.border
         scrollView.addSubview(colorDivider)
-        // V89/V97: Text options & Dynamic Arrowhead options sit next to Farbe & Stricheinstellungen.
+        // V89/V97/V187 (#14): ALL object-specific actions sit BEFORE the divider
+        // (color, text formatting, stroke settings, arrowheads, dynamic curve points,
+        // image crop, sticky note fold/unfold); general actions follow after the divider.
         for action in [SelectionAction.recolor,
                        .textFontSize, .textFontFamily, .textBoxStyle,
                        .textAlignment, .textLineSpacing, .textFormat,
                        .strokeSettings, .lineStartArrow, .lineEndArrow,
-                       .pointsMode, .cropImage,
-                       .copy, .duplicate, .resize, .fold, .unfold, .delete, .menu] {
+                       .pointsMode, .cropImage, .fold, .unfold,
+                       .copy, .duplicate, .resize, .delete, .menu] {
             let button: AccessoryButton = action == .menu ? TransientMenuButton(frame: .zero) :
                 AccessoryButton(frame: .zero)
             let glyph = SelectionGlyph.image(for: action)
@@ -437,8 +439,11 @@ final class SelectionActionBar: UIView, UIScrollViewDelegate {
         let leadingStyleCount = (allowsRecolor ? 1 : 0) +
             (allowsTextActions ? 6 : 0) +
             (allowsStrokeSettings ? 1 : 0) +
-            (allowsArrowheadActions ? 2 : 0)
-        colorDivider.isHidden = leadingStyleCount == 0
+            (allowsArrowheadActions ? 2 : 0) +
+            (allowsPointsMode ? 1 : 0) +
+            (allowsCropImage ? 1 : 0) +
+            (noteAction != nil ? 1 : 0)
+        colorDivider.isHidden = leadingStyleCount == 0 || leadingStyleCount >= shown.count
         colorDivider.frame = CGRect(x: 4 + CGFloat(leadingStyleCount) * 43,
                                     y: 9, width: 1, height: 22)
         let contentWidth = CGFloat(shown.count) * 43 + 7

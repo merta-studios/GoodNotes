@@ -3150,12 +3150,28 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
     }
 
+    /// V187 (#10): When opened directly from Settings -> "Vorlagen verwalten", start
+    /// straight in `.edit` mode and dismiss the entire overlay on tapping the top-left green checkmark.
+    var closesOverlayOnExitEditMode: Bool = false
+
+    func startInDirectEditMode() {
+        closesOverlayOnExitEditMode = true
+        transitionMode(to: .edit, animated: false)
+    }
+
     @objc private func enterEditModeTapped() {
         dismissSettingsWindow(animated: true)
         transitionMode(to: .edit, animated: true)
     }
 
     @objc private func exitEditModeTapped() {
+        if closesOverlayOnExitEditMode {
+            dismissSettingsWindow(animated: false)
+            dismissAnimated { [weak self] in
+                self?.onDismiss?()
+            }
+            return
+        }
         transitionMode(to: .browse, animated: true)
     }
 

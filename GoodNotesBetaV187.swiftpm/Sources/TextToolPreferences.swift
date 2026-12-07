@@ -1016,18 +1016,30 @@ enum TextBoxGeometry {
 
     /// Exact height (in 720-pt reference coordinates) of a single-line text box
     /// with uniform 4-side padding for `formatting`.
+    /// V187 (#4): Uses TextKit 1 `NSLayoutManager` with `lineFragmentPadding = 0` so
+    /// height measurement, committed drawing, and live `UITextView` match pixel-for-pixel
+    /// without any iOS 26 downward vertical offset.
     static func singleLineBoxHeightRef(for formatting: TextFormatting) -> CGFloat {
         let inset = uniformInsetRef(for: formatting)
-        // V184 (#16): Single-line height ignores inter-line spacing so 1-line boxes
-        // never grow, shrink, or shift when adjusting Zeilenabstand.
         let attr = TextToolPreferences.attributedString(
             for: "Ag", formatting: formatting, scale: 1.0, applyLineSpacing: false)
-        let bounds = attr.boundingRect(
-            with: CGSize(width: 10_000, height: 10_000),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            context: nil
-        )
-        return max(minimumHeightRef, ceil(bounds.height) + inset * 2)
+        let measuredH = layoutManagerTextHeight(for: attr, width: 10_000)
+        return max(minimumHeightRef, ceil(measuredH) + inset * 2)
+    }
+
+    /// Unified TextKit 1 height measurement shared by `singleLineBoxHeightRef`,
+    /// `measureHeightRef`, and `draw(_:in:frame:widthMM:)`.
+    static func layoutManagerTextHeight(for attr: NSAttributedString, width: CGFloat) -> CGFloat {
+        let storage = NSTextStorage(attributedString: attr)
+        let manager = NSLayoutManager()
+        manager.usesFontLeading = false
+        let container = NSTextContainer(size: CGSize(width: max(2, width), height: 100_000))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        let used = manager.usedRect(for: container)
+        return max(1, used.height)
     }
 
     /// V89: Initial creation minimum text box width equals 3× the height of a single-line text box.
@@ -1361,12 +1373,8 @@ enum TextBoxGeometry {
         let sampleText = data.text.isEmpty ? "Ag" : (data.text.hasSuffix("\n") ? data.text + " " : data.text)
         let multi = !data.text.isEmpty && isMultiLine(data: data, innerWidthRef: innerW)
         let attr = data.attributedString(scale: 1.0, textOverride: sampleText, applyLineSpacing: multi)
-        let bounds = attr.boundingRect(
-            with: CGSize(width: innerW, height: 10_000),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            context: nil
-        )
-        return max(singleLineBoxHeightRef(for: data.formatting), ceil(bounds.height) + inset * 2)
+        let measuredH = layoutManagerTextHeight(for: attr, width: innerW)
+        return max(singleLineBoxHeightRef(for: data.formatting), ceil(measuredH) + inset * 2)
     }
 
     static func measureHeightRef(text: String, formatting: TextFormatting,
@@ -1552,8 +1560,24 @@ enum TextBoxGeometry {
         let innerWRef = max(2, width / scale - insetRef * 2)
         let multi = isMultiLine(data: data, innerWidthRef: innerWRef)
         let attr = data.attributedString(scale: scale, applyLineSpacing: multi)
+        // V187 (#4): Draw strictly via TextKit 1 `NSLayoutManager` anchored at `textRect.origin`
+        // with `usesFontLeading = false` & `lineFragmentPadding = 0`, matching the live TextKit 1
+        // `UITextView` and eliminating the iOS 26 downward vertical shift.
+        let storage = NSTextStorage(attributedString: attr)
+        let manager = NSLayoutManager()
+        manager.usesFontLeading = false
+        let container = NSTextContainer(size: CGSize(width: textRect.width, height: max(textRect.height + 4 * scale, 100_000)))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        let glyphRange = manager.glyphRange(for: container)
         UIGraphicsPushContext(ctx)
-        attr.draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        ctx.saveGState()
+        ctx.clip(to: textRect.insetBy(dx: -1, dy: -1))
+        manager.drawBackground(forGlyphRange: glyphRange, at: textRect.origin)
+        manager.drawGlyphs(forGlyphRange: glyphRange, at: textRect.origin)
+        ctx.restoreGState()
         UIGraphicsPopContext()
     }
 }

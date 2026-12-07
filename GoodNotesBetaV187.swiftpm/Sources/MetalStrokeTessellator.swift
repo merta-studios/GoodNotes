@@ -1290,12 +1290,18 @@ enum MetalStrokeTessellator {
             let rgba = MetalColorPack.packRGBA8(color, alphaMultiplier: alpha)
             var stencilTris: [MetalSolidVertex] = []
             for poly in polygons { appendConvexFan(poly, rgba8: rgba, to: &stencilTris) }
-            let bounds = polygonsBounds(polygons).insetBy(dx: -3, dy: -3)
+            let (fillFan, fillBounds, fillRGBA) = buildOptionalShapeFillFan(
+                stroke: stroke, points: points, color: color
+            )
+            var bounds = polygonsBounds(polygons).insetBy(dx: -3, dy: -3)
+            if !fillBounds.isNull { bounds = bounds.union(fillBounds) }
             return MetalCompiledStroke(
                 sourceID: stroke.id, layer: layer, noteParent: stroke.noteParent,
                 isHighlighter: true,
                 isPredictedTail: isPredictedTail,
-                bounds: bounds, stencilTriangles: stencilTris
+                bounds: bounds,
+                fillFanPositions: fillFan, fillBounds: fillBounds, fillRGBA8: fillRGBA,
+                stencilTriangles: stencilTris
             )
         }
 
@@ -2296,7 +2302,12 @@ enum MetalStrokeTessellator {
               shape.kind != .polyline || hypot(first.x - last.x, first.y - last.y) < 12 else {
             return ([], .null, 0)
         }
-        return buildPolygonFillFan(points: points, color: color, fillOpacity: stroke.appearance.fillOpacity)
+        // V187 (#8): Highlighter closed-shape fill always uses subtle translucent marker alpha
+        // rather than opaque ink so underlying notes stay crisply readable.
+        let effectiveFillOpacity: Double = stroke.tool == .highlighter
+            ? Double(min(0.42, max(0.24, CGFloat(stroke.appearance.markerOpacity) * 0.48)))
+            : stroke.appearance.fillOpacity
+        return buildPolygonFillFan(points: points, color: color, fillOpacity: effectiveFillOpacity)
     }
 
     /// Builds an O(n) triangle fan from `points[0]` for Evan-Wallace / Figma GPU Stencil-and-Cover
@@ -2336,12 +2347,14 @@ enum MetalStrokeTessellator {
         triangles: inout [MetalSolidVertex]
     ) {
         guard points.count >= 2, startStyle != .none || endStyle != .none else { return }
-        let headLen = max(9.0, lineWidth * 3.8)
-        let headHalfW = max(5.2, lineWidth * 2.2)
+        // V187 (#22): Slightly smaller arrowheads overall and NO 9.0 pt floor so
+        // arrowheads keep scaling proportionally below 0.25 mm on curves & elbows.
+        let headLen = max(1.6, lineWidth * 3.15)
+        let headHalfW = max(0.95, lineWidth * 1.78)
 
         func tipDirection(fromEnd: Bool) -> (tip: CGPoint, dir: CGPoint)? {
             let tip = fromEnd ? points[points.count - 1] : points[0]
-            let lookback = max(6.0, headLen * 0.75)
+            let lookback = max(1.2, headLen * 0.75)
             var ref = fromEnd ? points[points.count - 2] : points[1]
             var acc: CGFloat = 0
             if fromEnd {
@@ -2375,7 +2388,7 @@ enum MetalStrokeTessellator {
             case .none:
                 break
             case .open:
-                let r = Float(max(1.2, lineWidth) * 0.5)
+                let r = Float(max(0.35, lineWidth) * 0.5)
                 capsules.append(MetalCapsuleInstance(
                     p0: w1, p1: t, r0: r, r1: r, arcStart: 0, arcEnd: 0, dashPeriod: 0, dashOn: 0, rgba8: rgba8
                 ))
@@ -2387,7 +2400,7 @@ enum MetalStrokeTessellator {
                 triangles.append(MetalSolidVertex(position: w1, rgba8: rgba8))
                 triangles.append(MetalSolidVertex(position: w2, rgba8: rgba8))
                 // Match `drawPath(using: .fillStroke)` slight rounded corner softening
-                let r = Float(max(1.0, lineWidth * 0.45) * 0.5)
+                let r = Float(max(0.25, lineWidth * 0.40) * 0.5)
                 capsules.append(MetalCapsuleInstance(p0: t, p1: w1, r0: r, r1: r, arcStart: 0, arcEnd: 0, dashPeriod: 0, dashOn: 0, rgba8: rgba8))
                 capsules.append(MetalCapsuleInstance(p0: w1, p1: w2, r0: r, r1: r, arcStart: 0, arcEnd: 0, dashPeriod: 0, dashOn: 0, rgba8: rgba8))
                 capsules.append(MetalCapsuleInstance(p0: w2, p1: t, r0: r, r1: r, arcStart: 0, arcEnd: 0, dashPeriod: 0, dashOn: 0, rgba8: rgba8))

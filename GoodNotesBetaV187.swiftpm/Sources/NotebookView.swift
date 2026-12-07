@@ -2674,10 +2674,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.pinchGestureRecognizer?.allowedTouchTypes =
             [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         fingerScrollView.pinchGestureRecognizer?.cancelsTouchesInView = false
-        // V184 (#2): Restore pre-V177 (V175/V176) finger navigation policy — direct touches
-        // are NEVER hijacked as capacitive stylus strokes or rejected as palms.
-        fingerScrollView.shouldTreatDirectTouchAsStylus = nil
-        fingerScrollView.shouldIgnorePalmTouch = nil
+        // V187 (#5): Wire capacitive touch hooks strictly when `stylusInputMode == .otherStylus`
+        // (Apple Pencil explicitly disconnected in Settings -> Eingabestift). When Apple Pencil IS
+        // connected (`.applePencil`), both closures immediately return `false` (exact V184 path).
+        fingerScrollView.shouldTreatDirectTouchAsStylus = { [weak self] touch, event in
+            guard let self,
+                  AppSettingsStore.shared.stylusInputMode == .otherStylus,
+                  !self.isReadOnlyMode, !self.isZoomViewActive else { return false }
+            let role = CapacitiveTouchClassifier.classify(
+                touch,
+                allTouches: event?.allTouches,
+                activeStylusTouch: self.activeCapacitiveStylusTouch
+            )
+            return role == .stylus
+        }
+        fingerScrollView.shouldIgnorePalmTouch = { [weak self] touch, event in
+            guard let self,
+                  AppSettingsStore.shared.stylusInputMode == .otherStylus else { return false }
+            let role = CapacitiveTouchClassifier.classify(
+                touch,
+                allTouches: event?.allTouches,
+                activeStylusTouch: self.activeCapacitiveStylusTouch
+            )
+            return role == .palm
+        }
         fingerScrollView.shouldClaimDirectTouchAtPoint = { [weak self] scrollPoint in
             guard let self else { return false }
             let location = self.fingerScrollView.convert(scrollPoint, to: self)
@@ -3146,7 +3166,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if userInitiated { buttonFeedback(button, wasPencil: button.wasPressedByPencil) }
             return
         }
-        if preparedTool == .text && kind != .text {
+        // V187 (#12): Always commit active text editing when switching to another prepared tool,
+        // even if `preparedTool` was temporarily switched or restored (e.g. Lasso -> double-tap text).
+        if (preparedTool == .text || editingTextStrokeID != nil) && kind != .text {
             commitActiveTextEditing(returnIfUnpinned: false)
         }
         // V92: Switching away from `.text` to any other prepared tool expires the Red Pin!
@@ -5484,8 +5506,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func joinConnectedLines() -> Bool {
         guard page.strokes.count >= 2, let newest = page.strokes.last,
-              newest.tool == .drawShape || newest.tool == .fineliner,
+              newest.tool == .drawShape || newest.tool == .fineliner || newest.tool == .highlighter,
               let current = newest.shape, current.kind.mergesIntoPolyline else { return false }
+        // V187 (#8): Highlighter may only merge into connected polylines when its own
+        // "Formen ausrichten" toggle is ON, and strictly with other Highlighter strokes (`old.tool == newest.tool`).
+        if newest.tool == .highlighter && !penSettings.options(.marker).alignShapes { return false }
         for index in page.strokes.indices.dropLast().reversed() {
             let old = page.strokes[index]
             guard old.tool == newest.tool, old.appearance == newest.appearance,
@@ -5584,7 +5609,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
         }
-        if tool == .fineliner, penSettings.options(.main).alignShapes,
+        if ((tool == .fineliner && penSettings.options(.main).alignShapes) ||
+            (tool == .highlighter && penSettings.options(.marker).alignShapes)),
            let index = page.strokes.indices.last,
            let shape = page.strokes[index].shape, shape.kind.mergesIntoPolyline {
             for _ in 0..<min(64, page.strokes.count) {
@@ -10184,6 +10210,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                     knownPureAppend: true,
                                     skipEqualityCheck: true)
         case .delete:
+            // V187 (#12): Dismiss active text editor & keyboard cleanly when deleting the currently
+            // edited text box via the Lasso selection bar so the orphan cursor/box disappears immediately.
+            if let editID = editingTextStrokeID, selectedIDs.contains(editID) {
+                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+            }
             page.strokes.removeAll { selectedIDs.contains($0.id) ||
                 ($0.noteParent.map { selectedIDs.contains($0) } ?? false) }
             clearSelection()
@@ -10816,10 +10847,29 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    private static func relativeLuminance(of color: UIColor) -> CGFloat {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    private static func shouldUseDarkHandwritingPreview(strokes: [InkStroke],
+                                                        template: PageTemplateDescriptor) -> Bool {
+        if relativeLuminance(of: template.resolvedPaperUIColor) < 0.38 {
+            return true
+        }
+        guard !strokes.isEmpty else { return false }
+        let avgLum = strokes.reduce(CGFloat(0)) { acc, s in
+            acc + relativeLuminance(of: PenPalette.color(s.appearance.color))
+        } / CGFloat(strokes.count)
+        return avgLum > 0.78
+    }
+
     private func renderMainPenStrokesOnPaperBackground(_ strokes: [InkStroke],
                                                        paddedBounds: CGRect,
                                                        maxPixelDimension: CGFloat,
-                                                       asUniformBallpoint: Bool = false) -> UIImage? {
+                                                       asUniformBallpoint: Bool = false,
+                                                       backgroundColor: UIColor = .white) -> UIImage? {
         let aspect = InkGeometry.pageAspect
         let physW = max(1e-4, paddedBounds.width)
         let physH = max(1e-4, paddedBounds.height * aspect)
@@ -10842,7 +10892,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             size: CGSize(width: pixelW, height: pixelH),
             format: format).image { renderer in
             let ctx = renderer.cgContext
-            ctx.setFillColor(UIColor.white.cgColor)
+            ctx.setFillColor((asUniformBallpoint ? UIColor.white : backgroundColor).cgColor)
             ctx.fill(CGRect(x: 0, y: 0, width: pixelW, height: pixelH))
             ctx.setAllowsAntialiasing(true)
             ctx.setShouldAntialias(true)
@@ -10905,8 +10955,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             y: max(0, rawBounds.minY - padY),
             width: min(1, rawBounds.maxX + padX) - max(0, rawBounds.minX - padX),
             height: min(1, rawBounds.maxY + padY) - max(0, rawBounds.minY - padY))
+        // V187 (#6): On dark templates (or very light handwriting like white/pale yellow ink),
+        // render the handwriting preview on a dark charcoal backdrop so strokes are crisp and legible!
+        let usesDarkPreview = Self.shouldUseDarkHandwritingPreview(
+            strokes: convertible, template: page.template)
+        let previewBG: UIColor = usesDarkPreview
+            ? UIColor(red: 0.11, green: 0.11, blue: 0.125, alpha: 1)
+            : .white
         guard let image = renderMainPenStrokesOnPaperBackground(
-            convertible, paddedBounds: renderBounds, maxPixelDimension: 1400) else { return }
+            convertible, paddedBounds: renderBounds, maxPixelDimension: 1400,
+            backgroundColor: previewBG) else { return }
         // V186 (#8): Render a separate uniform-width black ballpoint version for Vision OCR
         // so fountain pen & brush scripts achieve much higher recognition accuracy.
         let recognitionImage = renderMainPenStrokesOnPaperBackground(
@@ -10938,6 +10996,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let input = HandwritingConvertOverlayView.ConversionInput(
             handwritingImage: image,
             recognitionImage: recognitionImage,
+            usesDarkPreviewBackground: usesDarkPreview,
             strokeIDs: convertible.map(\.id),
             normalizedBounds: rawBounds,
             dominantColorHex: dominantHex,
@@ -12035,11 +12094,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func presentMoreTemplatesOverlay(changeCurrentPage: Bool,
-                                             insertPosition: PageInsertPosition = .afterCurrent) {
+                                             insertPosition: PageInsertPosition = .afterCurrent,
+                                             directEditMode: Bool = false) {
         dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
         hideSqueezeRing()
         moreTemplatesOverlay?.removeFromSuperview()
         let overlay = MoreTemplatesOverlayView(initialTemplate: page.template)
+        if directEditMode {
+            overlay.startInDirectEditMode()
+        }
         overlay.hostViewController = hostViewController ?? window?.rootViewController
         overlay.onRequestImportTemplate = { [weak self] source, categoryID in
             self?.startCustomTemplateImport(source: source, categoryID: categoryID)
@@ -15064,6 +15127,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         overlay.onInteraction = { [weak self] view, pencil in
             self?.interactionFeedback(view, pencil: pencil)
         }
+        // V187 (#10): "Vorlagen verwalten" closes Settings immediately and opens
+        // "Mehr Vorlagen" straight in Edit mode (top-left green checkmark dismisses).
+        overlay.onManageTemplates = { [weak self] in
+            guard let self else { return }
+            self.settingsModalOverlay?.removeFromSuperview()
+            self.settingsModalOverlay = nil
+            self.updateFingerScrollViewTouchPolicy()
+            self.presentMoreTemplatesOverlay(changeCurrentPage: false, directEditMode: true)
+        }
         addSubview(overlay)
         bringSubviewToFront(hoverOverlay)
         settingsModalOverlay = overlay
@@ -16492,8 +16564,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                            shape.vertices[0].y - shape.vertices.last!.y) < 0.02)
             }
             if closed {
-                panel.selectionFill = Int(((selectedStrokes.first?.appearance.fillOpacity ?? 0) * 10).rounded())
-                panel.onSelectionFill = { [weak self] step in self?.fillSelection(step) }
+                let allHighlighter = !selectedStrokes.isEmpty &&
+                    selectedStrokes.allSatisfy { $0.tool == .highlighter }
+                if allHighlighter {
+                    // V187 (#8): Highlighter closed-shape fill exposes ONLY an on/off
+                    // "Farbe füllen" switch (no opacity slider).
+                    panel.selectionFillSwitchOnly = (selectedStrokes.first?.appearance.fillOpacity ?? 0) > 0.001
+                    panel.onSelectionFillToggle = { [weak self] isOn in
+                        self?.fillSelection(isOn ? 10 : 0)
+                    }
+                } else {
+                    panel.selectionFill = Int(((selectedStrokes.first?.appearance.fillOpacity ?? 0) * 10).rounded())
+                    panel.onSelectionFill = { [weak self] step in self?.fillSelection(step) }
+                }
             }
         }
         showPenPanel(panel, from: source, forSelection: forSelection)
@@ -16669,6 +16752,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     @objc private func dragFloating(_ hold: DockDragRecognizer) {
+        // V187 (#11): Never let a resting palm/wrist hijack right- or bottom-docked Bar 3
+        // into an unintended dock transition while an Apple Pencil or capacitive stylus stroke
+        // is actively writing on the canvas.
+        if (activePencil != nil || activeCapacitiveStylusTouch != nil) && !draggingFloating {
+            return
+        }
         let point = hold.fingerLocation(in: self)
         switch hold.state {
         case .began:
@@ -19870,6 +19959,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .changed:
             guard ownedNavigationActive else { return }
             if let pinch = ownedPinch, pinch.state == .began || pinch.state == .changed {
+                // V187 (#2): Hide Pull-to-Add-Page overlay immediately if a pinch takes over
+                // so the circle arrow never stays frozen mid-screen!
+                hidePullToAddOverlay(animated: false)
                 ownedPanTouchCount = gesture.numberOfTouches
                 gesture.setTranslation(.zero, in: self)
                 return
@@ -19877,6 +19969,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V163: Lifting or adding a finger shifts UIPanGestureRecognizer's centroid
             // instantaneously by half the finger spread; rebase cleanly so the page never jumps.
             if gesture.numberOfTouches != ownedPanTouchCount {
+                if gesture.numberOfTouches >= 2 {
+                    hidePullToAddOverlay(animated: false)
+                }
                 ownedPanTouchCount = gesture.numberOfTouches
                 gesture.setTranslation(.zero, in: self)
                 ownedRebasePan()
@@ -20216,13 +20311,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             distToLimit < 0.2 && speed < 5
         if done { z = targetZoom; offset = ownedLimits(z, offset) }
         applyOwnedFrame(offset: offset, zoom: z)
-        // V186 (#4): Reveal the Lasso action bar promptly once deceleration has nearly stopped
-        // instead of forcing the user to wait through ~0.6 s of imperceptible exponential creep.
+        // V186 (#4) / V187 (#3): Reveal the Lasso action bar promptly as deceleration slows
+        // so the user never waits through a long imperceptible inertial tail.
         if !done && selectionHiddenForNavigation && fingers.isEmpty &&
            ownedPan?.state != .began && ownedPan?.state != .changed &&
            ownedPinch?.state != .began && ownedPinch?.state != .changed &&
-           abs(z - targetZoom) < 0.004 && abs(ownedZoomVelocity) < 0.08 &&
-           distToLimit < 4.0 && speed < 58 {
+           abs(z - targetZoom) < 0.015 && abs(ownedZoomVelocity) < 0.25 &&
+           distToLimit < 12.0 && speed < 140 {
             setSelectionHiddenForNavigation(false)
         }
         if done {
@@ -24778,9 +24873,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                    [.circle, .ellipse, .rectangle, .polyline].contains(shape.kind),
                    shape.kind != .polyline || hypot(first.x - points.last!.x,
                                                    first.y - points.last!.y) < 12 {
+                    let effFill: CGFloat = stroke.tool == .highlighter
+                        ? min(0.42, max(0.24, CGFloat(appearance.markerOpacity) * 0.48))
+                        : CGFloat(appearance.fillOpacity)
                     ctx.saveGState()
                     ctx.closePath()
-                    ctx.setFillColor(color.withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor)
+                    ctx.setFillColor(color.withAlphaComponent(effFill).cgColor)
                     ctx.fillPath()
                     ctx.restoreGState()
                     ctx.move(to: curvePoints[0])
@@ -24947,11 +25045,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let stroke = page.strokes[index]
             if excludingIDs.contains(stroke.id) { continue }
             let targetFamily = family ?? activePenFamily
-            // Snapping is exclusively supported for Main Pen and Draw Shape
-            // (*-marked shapes: line, curve, polyline). Never snap Highlighter,
-            // Pencil, Tape, circles, ovals, or rectangles.
-            guard targetFamily == .main || targetFamily == .shape,
-                  stroke.tool == .fineliner || stroke.tool == .drawShape else { continue }
+            // V187 (#8): Main Pen & Draw Shape snap strictly to each other; Highlighter
+            // snaps strictly to OTHER Highlighter shapes (never cross-tool).
+            // Never snap Pencil, Tape, circles, ovals, or rectangles.
+            if targetFamily == .marker {
+                guard stroke.tool == .highlighter else { continue }
+            } else if targetFamily == .main || targetFamily == .shape {
+                guard stroke.tool == .fineliner || stroke.tool == .drawShape else { continue }
+            } else {
+                continue
+            }
             if let shape = stroke.shape, shape.kind.supportsShapeSnapping {
                 // V95: If two straight lines are already connected at one endpoint,
                 // never allow snapping to the other endpoint of that same straight line.
@@ -25438,7 +25541,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                              pattern: pattern,
                              kind: effectiveKind,
                              fillOpacity: options.drawAndHold && options.fill ?
-                                Double(options.fillOpacity) / 10 : 0,
+                                (tool == .highlighter ? 1.0 : Double(options.fillOpacity) / 10) : 0,
                              sharpness: subtype.sharpness, pressure: subtype.pressure,
                              rounding: subtype.rounding,
                              speedPressure: subtype.speedPressure,
@@ -25500,10 +25603,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if page.strokes.isEmpty { page.strokes.append(InkStroke(tool: tool, samples: [],
                     appearance: currentAppearance())) }
                 if let template = heldShape {
-                    // Only *-marked shapes (line, curve, polyline) snap, and
-                    // only when Main Pen or Draw Shape has "Formen ausrichten" on.
+                    // Only *-marked shapes (line, curve, polyline) snap, and only when the
+                    // active tool has "Formen ausrichten" enabled (V187 #8: includes Highlighter,
+                    // snapping exclusively to other Highlighter shapes via `nearestShapeAnchor`).
                     let alignEnabled = (tool == .drawShape && penSettings.options(.shape).alignShapes) ||
-                        (tool == .fineliner && penSettings.options(.main).alignShapes)
+                        (tool == .fineliner && penSettings.options(.main).alignShapes) ||
+                        (tool == .highlighter && penSettings.options(.marker).alignShapes)
                     let maySnap = template.kind.supportsShapeSnapping && alignEnabled
                     let connectedLineStart: CGPoint? = template.kind == .line ? template.start : nil
                     var latched: CGPoint? = maySnap ? latchedSnap(to: point, radius: 21) : nil
@@ -25925,42 +26030,35 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             guard max(maxX - minX, maxY - minY) >= 18 else { return }
             var shape: InkShape?
-            if self.page.strokes[index].tool == .highlighter {
-                // Highlighter Draw & Hold exclusively produces straight
-                // editable lines with 90° snapping — never circles, ovals,
-                // rectangles, or polygons.
-                if let first = samples.first?.point, let last = samples.last?.point,
-                   hypot((last.x - first.x) * activeDrawW,
-                         (last.y - first.y) * activeDrawH) > 8 {
-                    shape = self.snappingHighlighterLineToRightAngle(
-                        InkShape(kind: .line, start: first, end: last))
-                } else {
-                    shape = nil
-                }
-            } else {
-                let polygon = ShapeChains.contour(samples.map(\.point),
-                                                  pageWidth: activeDrawW)
-                let fitted = ShapeRecognition.recognize(samples, pageWidth: activeDrawW)
-                // Four vertices including the closing point are a triangle. An
-                // ellipse fit may have a low radial error on a soft triangle; its
-                // strong corners must win. Rectangles retain their dedicated fit.
-                let rawShape: InkShape?
-                if let polygon, polygon.vertices.count == 4,
-                   fitted?.kind != .circle && fitted?.kind != .ellipse {
-                    rawShape = polygon
-                } else { rawShape = fitted ?? polygon }
-                shape = rawShape.map { ShapeRecognition.snapRightAngles($0, thresholdDegrees: 9) }
-                // V95: Normal fineliner strokes never snap on touch-down. Only once
-                // Draw & Hold converts the stroke into a geometric shape do we align
-                // its endpoints with existing shape anchors (respecting connected lines).
-                if var recognizedShape = shape,
-                   self.page.strokes[index].tool == .fineliner,
-                   self.penSettings.options(.main).alignShapes,
-                   recognizedShape.kind.supportsShapeSnapping {
+            // V187 (#8): Highlighter Draw & Hold now recognizes ALL geometric shapes
+            // (lines, curves, polylines/V-arrows, circles, ovals, rectangles, triangles)
+            // identical to Main Pen, snapping strictly to other Highlighter shapes when
+            // `.marker.alignShapes` is ON!
+            let polygon = ShapeChains.contour(samples.map(\.point),
+                                              pageWidth: activeDrawW)
+            let fitted = ShapeRecognition.recognize(samples, pageWidth: activeDrawW)
+            let rawShape: InkShape?
+            if let polygon, polygon.vertices.count == 4,
+               fitted?.kind != .circle && fitted?.kind != .ellipse {
+                rawShape = polygon
+            } else { rawShape = fitted ?? polygon }
+            shape = rawShape.map { ShapeRecognition.snapRightAngles($0, thresholdDegrees: 9) }
+            if var recognizedShape = shape,
+               recognizedShape.kind.supportsShapeSnapping {
+                let strokeTool = self.page.strokes[index].tool
+                let shouldAlign = (strokeTool == .fineliner && self.penSettings.options(.main).alignShapes) ||
+                    (strokeTool == .highlighter && self.penSettings.options(.marker).alignShapes)
+                if shouldAlign {
                     let existingAnchors: [CGPoint] = self.page.strokes.dropLast().flatMap { stroke -> [CGPoint] in
-                        guard stroke.tool == .drawShape || stroke.tool == .fineliner,
-                              let s = stroke.shape, s.kind.supportsShapeSnapping else { return [] }
-                        return s.anchors()
+                        if strokeTool == .highlighter {
+                            guard stroke.tool == .highlighter,
+                                  let s = stroke.shape, s.kind.supportsShapeSnapping else { return [] }
+                            return s.anchors()
+                        } else {
+                            guard stroke.tool == .drawShape || stroke.tool == .fineliner,
+                                  let s = stroke.shape, s.kind.supportsShapeSnapping else { return [] }
+                            return s.anchors()
+                        }
                     }
                     let linePairs = self.existingStraightLinePairs(excludingCurrent: true)
                     recognizedShape = ShapeChains.snappingEndpoints(recognizedShape,
@@ -26398,10 +26496,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else if touch.type == .direct {
                 guard activePencil == nil, activeCapacitiveStylusTouch == nil,
                       !isPencilCanvasLocked, scrubOriginal == nil else { continue }
-                // A second finger cancels a direct shape drag and takes over
-                // navigation rather than getting rejected by transformTouch.
+                // V187 (#23): A second finger during a direct object move/resize keeps the
+                // transform intact (commits rather than reverting the user's move to origin!)
+                // before handing off cleanly to 2-finger navigation.
                 if let first = transformTouch, first.type == .direct {
-                    finishSelectionTransform(cancelled: true)
+                    finishSelectionTransform(cancelled: false)
                     if !selectedIDs.isEmpty { setSelectionHiddenForNavigation(true) }
                     let firstPoint = first.location(in: self)
                     fingers[first] = firstPoint
@@ -26697,23 +26796,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             isZoomAreaDrawing = false
             let finishedDocMaxX = zoomLastStrokeDocMaxX
             zoomLastStrokeDocMaxX = nil
-            // V158 (P2): bake EVERY page intersecting the zoom box RIGHT NOW,
-            // synchronously. Previously the just-finished stroke only reached
-            // the slice via the async `scheduleZoomVectorCrispUp`, so for one
-            // or more frames the slice fell back to its previous state: one
-            // page "blinked empty and came back" and the new line appeared
-            // only afterwards ("erst danach sieht man den Strich"). A
-            // synchronous bake keeps the old image on screen until the new
-            // one is complete — no blank frame, no delayed stroke.
-            for idx in zoomIntersectingPageIdxs(docRect: zoomViewState.zoomRectDoc) {
-                bakeZoomPageNow(forPage: idx)
+            // V187 (#15): When the 120 FPS Metal engine is active, the primary active zoom page
+            // already renders the committed stroke instantaneously on GPU. Synchronously running
+            // `PassivePageRenderer.render` (1600×2262 CPU rasterization) on the main thread after
+            // EVERY pen lift caused the noticeable post-lift stutter/delay in Zoom View!
+            // Keep synchronous bake strictly for non-primary neighboring pages (where Metal isn't
+            // mounted) and when running the non-Metal fallback.
+            let primaryZoomIdx = activePageIndex
+            let intersecting = zoomIntersectingPageIdxs(docRect: zoomViewState.zoomRectDoc)
+            for idx in intersecting {
+                if !isMetalEngineActive || idx != primaryZoomIdx {
+                    bakeZoomPageNow(forPage: idx)
+                }
             }
-            // V154 (P2): EVERY finished stroke refreshes the committed slice —
-            // not just eraser/structural edits. On a non-primary page the
-            // slice is the ONLY surface showing committed ink (the Metal
-            // canvas covers the primary page only), so without this the just
-            // written stroke stayed invisible there until the box moved.
-            syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
+            if !isMetalEngineActive || endedTool == .eraser || intersecting.count > 1 || intersecting.first != primaryZoomIdx {
+                syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
+            } else {
+                // Keep Metal primary zoom page crisp immediately; schedule deferred slice cache refresh
+                // only when idle so rapid handwriting never stalls between strokes.
+                zoomViewPanel.refreshLiveOverlay()
+            }
             if isMetalEngineActive { zoomViewPanel.liveOverlay.isHidden = true }
             zoomViewPanel.refreshLiveOverlay()
             // V107 (#4): Track the RIGHTMOST written ink across the current writing line
@@ -29750,8 +29852,15 @@ extension NotebookView: UITextViewDelegate {
         textEditorView.backgroundColor = .clear
         textEditorView.isScrollEnabled = false
         textEditorView.delegate = self
+        textEditorView.contentInsetAdjustmentBehavior = .never
+        textEditorView.contentInset = .zero
+        textEditorView.scrollIndicatorInsets = .zero
+        textEditorView.contentOffset = .zero
         textEditorView.textContainer.lineFragmentPadding = 0
         textEditorView.textContainerInset = .zero
+        // V187 (#4): Force TextKit 1 and disable extra font leading so live UITextView glyphs
+        // align pixel-for-pixel with `TextBoxGeometry.measureHeightRef` & `TextBoxGeometry.draw`.
+        textEditorView.layoutManager.usesFontLeading = false
         textEditorView.autocorrectionType = .default
         textEditorView.spellCheckingType = .default
         textEditorView.tintColor = AppTheme.selected
@@ -30186,8 +30295,20 @@ extension NotebookView: UITextViewDelegate {
                     page.strokes[idx].textData = data
                 }
                 let scale = max(0.25, pageFrame.width / TextBoxGeometry.referenceWidth)
+                let multi: Bool = {
+                    if let editID = editingTextStrokeID,
+                       let idx = page.strokes.firstIndex(where: { $0.id == editID }),
+                       let d = page.strokes[idx].textData {
+                        let refBox = TextBoxGeometry.referenceBox(of: page.strokes[idx])
+                        let insetRef = TextBoxGeometry.uniformInsetRef(for: d.formatting)
+                        let innerW = max(2, refBox.widthRef - insetRef * 2)
+                        return !d.text.isEmpty && TextBoxGeometry.isMultiLine(data: d, innerWidthRef: innerW)
+                    }
+                    return false
+                }()
                 textEditorView.typingAttributes = TextToolPreferences.attributes(
-                    for: activeTypingFormatting, scale: scale)
+                    for: activeTypingFormatting, scale: scale, applyLineSpacing: multi)
+                textEditorView.contentOffset = .zero
             }
             activeTextFormatting.isBold = activeTypingFormatting.isBold
             activeTextFormatting.isItalic = activeTypingFormatting.isItalic
@@ -31983,14 +32104,20 @@ extension NotebookView: UITextViewDelegate {
         return documentLayout.pageGap / docW
     }
 
-    /// V116 (#7): Template-owned automatic line spacing normalized to document width,
-    /// or `nil` when the current template has no automatic spacing.
+    /// V116 (#7) / V187 (#16): Template-owned automatic line spacing normalized to document width,
+    /// matching `PageTemplatesFeature.draw(template:in:frame:)` 1:1 (which never scales row pitch
+    /// by `lineWidthMultiplier` — only stroke thickness!).
     private var zoomAutomaticLineStepNorm: CGFloat? {
-        let pattern = pages.indices.contains(activePageIndex)
-            ? pages[activePageIndex].template.pattern : page.template.pattern
-        guard let stepMM = pattern.automaticLineStepMillimeters else { return nil }
+        let activeTemplate = pages.indices.contains(activePageIndex)
+            ? pages[activePageIndex].template : page.template
+        guard let stepMM = activeTemplate.pattern.automaticLineStepMillimeters else { return nil }
+        let pRect = activeZoomPageDocRect
+        let heightMM: CGFloat = max(10, CGFloat(activeTemplate.effectiveHeightMM))
+        if pRect.height > 1e-4 {
+            return stepMM * (pRect.height / heightMM)
+        }
         let widthMM = max(10, zoomDocWidthMM)
-        return (stepMM * CGFloat(max(0.1, min(2.0, page.template.lineWidthMultiplier)))) / widthMM
+        return stepMM / widthMM
     }
 
     private var zoomDocHeightNorm: CGFloat {
@@ -35050,8 +35177,13 @@ extension NotebookView: UITextViewDelegate {
             activeTypingFormatting = nextTyping
             activeTextFormatting.colorHex = nextTyping.colorHex
             let scale = max(0.25, pageFrame.width / TextBoxGeometry.referenceWidth)
+            let refBox = TextBoxGeometry.referenceBox(of: page.strokes[idx])
+            let insetRef = TextBoxGeometry.uniformInsetRef(for: data.formatting)
+            let innerW = max(2, refBox.widthRef - insetRef * 2)
+            let multi = !data.text.isEmpty && TextBoxGeometry.isMultiLine(data: data, innerWidthRef: innerW)
             textEditorView.typingAttributes = TextToolPreferences.attributes(
-                for: activeTypingFormatting, scale: scale)
+                for: activeTypingFormatting, scale: scale, applyLineSpacing: multi)
+            textEditorView.contentOffset = .zero
             refreshTextDock()
         } else {
             let colors = data.colorHexes(in: sel)
@@ -36112,9 +36244,7 @@ private final class PullToAddPageCircleView: UIView {
     private let ringProgress = CAShapeLayer()
     private let ringFillMask = CALayer()
     private let arrowContainer = UIView()
-    private let arrowShaftRect = CALayer()
-    private let arrowLeftWingRect = CALayer()
-    private let arrowRightWingRect = CALayer()
+    private let arrowPolygonLayer = CAShapeLayer()
     private let addPageIconView = UIImageView()
     private let hintLabel = UILabel()
     private let fillView = UIView()
@@ -36142,19 +36272,14 @@ private final class PullToAddPageCircleView: UIView {
         ringFillMask.backgroundColor = UIColor.white.cgColor
         ringProgress.mask = ringFillMask
 
-        // Sharp, unrounded upward block arrow built strictly from 3 opaque rectangles
-        // rendered as ONE offscreen rasterized group so overlapping regions have uniform
-        // transparency (zero double-opacity dark spot!).
+        // V187 (#2): Single closed mitered polygon arrow — mathematical 90° apex, zero internal
+        // seams, zero overlapping alpha spots, razor-sharp crisp edges at every display scale.
         arrowContainer.isUserInteractionEnabled = false
         arrowContainer.backgroundColor = .clear
-        arrowContainer.layer.allowsGroupOpacity = true
-        arrowContainer.layer.shouldRasterize = true
-        arrowContainer.layer.rasterizationScale = max(2.0, UIScreen.main.scale)
-        for rectLayer in [arrowShaftRect, arrowLeftWingRect, arrowRightWingRect] {
-            rectLayer.cornerRadius = 0
-            rectLayer.allowsEdgeAntialiasing = true
-            arrowContainer.layer.addSublayer(rectLayer)
-        }
+        arrowPolygonLayer.fillRule = .nonZero
+        arrowPolygonLayer.lineWidth = 0
+        arrowPolygonLayer.allowsEdgeAntialiasing = true
+        arrowContainer.layer.addSublayer(arrowPolygonLayer)
         addSubview(arrowContainer)
 
         // Same icon artwork as Bar 2's Add Page button (`B01AddPageBlack`), tinted subtly.
@@ -36189,37 +36314,38 @@ private final class PullToAddPageCircleView: UIView {
         super.layoutSubviews()
         let cx = bounds.midX
 
-        // Taller sharp 3-rectangle block arrow centered above the circle.
+        // V187 (#2): Single closed upward block arrow polygon centered above the circle.
         let arrowW: CGFloat = 26
         let arrowH: CGFloat = 28
         arrowContainer.frame = CGRect(x: round(cx - arrowW * 0.5), y: 2, width: arrowW, height: arrowH)
 
-        let barThick: CGFloat = 3.5
-        let wingLen: CGFloat = 13.0
+        let t: CGFloat = 3.5       // uniform stroke thickness for shaft & both 45° wings
+        let halfT = t * 0.5
+        let wingReach: CGFloat = 9.2
         let acx = arrowW * 0.5
         let tipY: CGFloat = 1.5
-        let invSqrt2: CGFloat = 0.70710678
-        let shaftTopY = tipY + barThick * invSqrt2
-        let shaftH: CGFloat = 22.5
+        let botY: CGFloat = 26.5
+        let diagOffset = t * 1.41421356 // vertical thickness of a 45° wing (`t * sqrt(2)`)
+        let innerDropY = tipY + diagOffset + halfT
+        let outerWingY = tipY + wingReach
+        let wingCut = t * 0.70710678
+        let arrowPath = UIBezierPath()
+        // Clockwise starting at exact 90° top apex
+        arrowPath.move(to: CGPoint(x: acx, y: tipY))
+        arrowPath.addLine(to: CGPoint(x: acx + wingReach, y: outerWingY))
+        arrowPath.addLine(to: CGPoint(x: acx + wingReach - wingCut, y: outerWingY + wingCut))
+        arrowPath.addLine(to: CGPoint(x: acx + halfT, y: innerDropY))
+        arrowPath.addLine(to: CGPoint(x: acx + halfT, y: botY))
+        arrowPath.addLine(to: CGPoint(x: acx - halfT, y: botY))
+        arrowPath.addLine(to: CGPoint(x: acx - halfT, y: innerDropY))
+        arrowPath.addLine(to: CGPoint(x: acx - wingReach + wingCut, y: outerWingY + wingCut))
+        arrowPath.addLine(to: CGPoint(x: acx - wingReach, y: outerWingY))
+        arrowPath.close()
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        // V186 (#3): Exact 90° mitered apex — both 45° wing rectangles share the single sharp
-        // top vertex `(acx, tipY)` and the vertical shaft starts cleanly tucked inside the wedge.
-        arrowShaftRect.transform = CATransform3DIdentity
-        arrowShaftRect.frame = CGRect(x: acx - barThick * 0.5, y: shaftTopY, width: barThick, height: shaftH)
-
-        let wingDX = (wingLen - barThick) * 0.5 * invSqrt2
-        let wingDY = (wingLen + barThick) * 0.5 * invSqrt2
-        arrowLeftWingRect.transform = CATransform3DIdentity
-        arrowLeftWingRect.bounds = CGRect(x: 0, y: 0, width: barThick, height: wingLen)
-        arrowLeftWingRect.position = CGPoint(x: acx - wingDX, y: tipY + wingDY)
-        arrowLeftWingRect.transform = CATransform3DMakeRotation(.pi / 4, 0, 0, 1)
-
-        arrowRightWingRect.transform = CATransform3DIdentity
-        arrowRightWingRect.bounds = CGRect(x: 0, y: 0, width: barThick, height: wingLen)
-        arrowRightWingRect.position = CGPoint(x: acx + wingDX, y: tipY + wingDY)
-        arrowRightWingRect.transform = CATransform3DMakeRotation(-.pi / 4, 0, 0, 1)
+        arrowPolygonLayer.frame = arrowContainer.bounds
+        arrowPolygonLayer.path = arrowPath.cgPath
         CATransaction.commit()
 
         let circleY: CGFloat = 38
@@ -36274,9 +36400,7 @@ private final class PullToAddPageCircleView: UIView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        arrowShaftRect.backgroundColor = solidArrowColor.cgColor
-        arrowLeftWingRect.backgroundColor = solidArrowColor.cgColor
-        arrowRightWingRect.backgroundColor = solidArrowColor.cgColor
+        arrowPolygonLayer.fillColor = solidArrowColor.cgColor
         arrowContainer.alpha = arrowAlpha
         ringTrack.strokeColor = (dark
             ? UIColor.white.withAlphaComponent(0.18)

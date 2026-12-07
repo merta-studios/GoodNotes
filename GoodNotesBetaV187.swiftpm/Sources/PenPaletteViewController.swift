@@ -32,6 +32,14 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         }
     } }
     var onSelectionFill: ((Int) -> Void)?
+    /// V187 (#8): When ONLY closed Highlighter shapes are selected in Lasso, show a simple
+    /// On/Off `Ausfüllen` switch instead of an opacity slider.
+    var selectionFillSwitchOnly: Bool? { didSet {
+        if let on = selectionFillSwitchOnly, isViewLoaded {
+            formsFillSwitch.isOn = on
+        }
+    } }
+    var onSelectionFillToggle: ((Bool) -> Void)?
     /// V96 (#12): Optional Forms-tool Fill toggle + opacity slider at the bottom of the color popover.
     var formsFillEnabled: Bool? { didSet { if isViewLoaded { syncFormsFillControls() } } }
     var formsFillOpacityStep: Int = 0 { didSet { if isViewLoaded { syncFormsFillControls() } } }
@@ -192,8 +200,9 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         optionsButton.frame = back.frame
         tabs.frame = CGRect(x: 8, y: 63, width: w - 16, height: 34)
         let hasFormsFill = formsFillEnabled != nil && !settingPage
-        let hasSelectionFill = selectionFill != nil && !settingPage && !hasFormsFill
-        let fillHeight: CGFloat = hasFormsFill ? 116 : (hasSelectionFill ? 66 : 0)
+        let hasSwitchOnlyFill = selectionFillSwitchOnly != nil && !settingPage && !hasFormsFill
+        let hasSelectionFill = selectionFill != nil && !settingPage && !hasFormsFill && !hasSwitchOnlyFill
+        let fillHeight: CGFloat = hasFormsFill ? 116 : (hasSwitchOnlyFill ? 54 : (hasSelectionFill ? 66 : 0))
         pageWindow.frame = CGRect(x: 8, y: addingFromDock ? 60 : 102,
                                   width: w - 16,
                                   height: max(0, view.bounds.height - (addingFromDock ? 68 : 110) - fillHeight))
@@ -204,6 +213,11 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
             formsFillSwitch.frame = CGRect(x: w - 70, y: blockTop + 10, width: 58, height: 34)
             fillLabel.frame = CGRect(x: 12, y: blockTop + 47, width: w - 24, height: 24)
             fillSlider.frame = CGRect(x: 12, y: blockTop + 71, width: w - 24, height: 30)
+        } else if hasSwitchOnlyFill {
+            let blockTop = view.bounds.height - 54
+            fillDivider.frame = CGRect(x: 12, y: blockTop + 2, width: w - 24, height: 1)
+            formsFillTitleLabel.frame = CGRect(x: 12, y: blockTop + 10, width: w - 90, height: 34)
+            formsFillSwitch.frame = CGRect(x: w - 70, y: blockTop + 10, width: 58, height: 34)
         } else {
             fillLabel.frame = CGRect(x: 12, y: view.bounds.height - 74,
                                      width: w - 24, height: 26)
@@ -261,14 +275,17 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         addPreset.isEnabled = store.options(family).presets.count < 24
         addPreset.alpha = addPreset.isEnabled ? 1 : 0.45
         let hasFormsFill = formsFillEnabled != nil && !settingPage
-        let hasSelectionFill = selectionFill != nil && !settingPage && !hasFormsFill
-        fillDivider.isHidden = !hasFormsFill
-        formsFillTitleLabel.isHidden = !hasFormsFill
-        formsFillSwitch.isHidden = !hasFormsFill
+        let hasSwitchOnlyFill = selectionFillSwitchOnly != nil && !settingPage && !hasFormsFill
+        let hasSelectionFill = selectionFill != nil && !settingPage && !hasFormsFill && !hasSwitchOnlyFill
+        fillDivider.isHidden = !(hasFormsFill || hasSwitchOnlyFill)
+        formsFillTitleLabel.isHidden = !(hasFormsFill || hasSwitchOnlyFill)
+        formsFillSwitch.isHidden = !(hasFormsFill || hasSwitchOnlyFill)
         fillLabel.isHidden = !(hasSelectionFill || hasFormsFill)
         fillSlider.isHidden = fillLabel.isHidden
         if hasFormsFill {
             syncFormsFillControls()
+        } else if let switchOn = selectionFillSwitchOnly, hasSwitchOnlyFill {
+            formsFillSwitch.isOn = switchOn
         } else {
             fillLabel.alpha = 1
             fillSlider.isEnabled = true
@@ -284,7 +301,7 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         // The custom picker ends at 395pt inside its page window.
         let presetHeight = (addingFromDock ? 76 : 116) + CGFloat(min(3, rows)) * 48 + extraClearRow
         let settingsHeight: CGFloat = singleResetTitle != nil ? 196 : 374
-        let extraFillHeight: CGFloat = hasFormsFill ? 116 : (hasSelectionFill ? 66 : 0)
+        let extraFillHeight: CGFloat = hasFormsFill ? 116 : (hasSwitchOnlyFill ? 54 : (hasSelectionFill ? 66 : 0))
         preferredContentSize = CGSize(width: 345, height: settingPage ? settingsHeight :
             (custom.isHidden ? presetHeight : 515) + extraFillHeight)
         onBubbleSizeChange?()
@@ -306,6 +323,12 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     }
     @objc private func toggleFormsFill(_ sender: PencilSwitch) {
         let on = sender.isOn
+        if selectionFillSwitchOnly != nil && formsFillEnabled == nil {
+            selectionFillSwitchOnly = on
+            onInteraction?(sender, sender.wasPressedByPencil)
+            onSelectionFillToggle?(on)
+            return
+        }
         formsFillEnabled = on
         if on {
             if formsFillOpacityStep == 0 { formsFillOpacityStep = 1 }

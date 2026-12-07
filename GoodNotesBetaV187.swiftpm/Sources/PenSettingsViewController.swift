@@ -330,7 +330,7 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             }
             else if range.upperBound == 100 { measurement = "\(Int(value))%" }
             else { measurement = String(format: "%.2f mm", value) }
-            caption.text = label == "Stärke des Stiftes" ? label : label + "  " + measurement
+            caption.text = label + "  " + measurement
         }
         updateCaption(value)
         caption.font = AppTheme.futuraDemi(14)
@@ -344,6 +344,15 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             thickness.minimumValue = Float(range.lowerBound)
             thickness.maximumValue = Float(range.upperBound)
             thickness.value = Float(value)
+            // V187 (#20): Show mm beside "Stärke des Stiftes" at rest; hide mm while dragging.
+            thickness.onDraggingChanged = { [weak thickness] isDragging in
+                guard let thickness else { return }
+                if isDragging {
+                    caption.text = label
+                } else {
+                    caption.text = String(format: "%@  %.2f mm", label, Double(thickness.value))
+                }
+            }
             control = thickness
             currentValue = { thickness.value }
         } else {
@@ -421,7 +430,11 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             lastValue = result
             self?.adjustingSlider = true
             action(result)
-            updateCaption(result)
+            if let thickness = control as? PenThicknessSlider, thickness.isDraggingThumb {
+                caption.text = label
+            } else {
+                updateCaption(result)
+            }
             self?.sliderRefreshTask?.cancel()
             let task = DispatchWorkItem { [weak self] in
                 guard let self else { return }
@@ -778,6 +791,19 @@ final class PenSettingsViewController: UIViewController, BubbleHostedPanel {
             toggle("Zeichnen und Halten", value: options.drawAndHold) { [weak self] on in
                 self?.edit { $0.setHold(on) }
             }
+            // V187 (#8): Highlighter supports all Draw & Hold shapes + simple Ausfüllen On/Off switch
+            // (snapping/merging strictly only with other highlighter strokes).
+            toggle("An anderen Textmarkern ausrichten", enabled: options.drawAndHold,
+                   value: options.alignShapes) { [weak self] on in
+                self?.edit { $0.alignShapes = on }
+            }
+            toggle("Ausfüllen", enabled: options.drawAndHold,
+                   value: options.fill) { [weak self] on in
+                self?.edit {
+                    $0.fill = on
+                    if on && $0.fillOpacity <= 0 { $0.fillOpacity = 100 }
+                }
+            }
             resetRow()
         } else if family == .pencil {
             title("Apple Pencil Features")
@@ -1114,6 +1140,9 @@ final class PenThicknessSlider: UIControl {
     var minimumValue: Float = 0.1 { didSet { setNeedsDisplay(); layoutThumb() } }
     var maximumValue: Float = 2 { didSet { setNeedsDisplay(); layoutThumb() } }
     var value: Float = 0.9 { didSet { setNeedsDisplay(); layoutThumb() } }
+    /// V187 (#20): Fired whenever active drag starts/ends so headers hide `mm` while dragging.
+    var onDraggingChanged: ((Bool) -> Void)?
+    var isDraggingThumb: Bool { dragging }
     private let thumb = UIView()
     private let caption = UILabel()
     private let inkDot = UIView()
@@ -1122,6 +1151,9 @@ final class PenThicknessSlider: UIControl {
         didSet {
             caption.isHidden = false
             layoutThumb(animated: true)
+            if oldValue != dragging {
+                onDraggingChanged?(dragging)
+            }
         }
     }
     override init(frame: CGRect) {
@@ -1223,5 +1255,242 @@ final class PenThicknessSlider: UIControl {
         track.close()
         UIColor.systemGray3.setFill()
         track.fill()
+    }
+}
+
+/// V187 (#18): Custom Corner Rounding ("Abrundung") slider matching `PenThicknessSlider`,
+/// featuring a uniform-height grey bar background, strict 10% elastic step snapping (0%–100%,
+/// no values in between), and a constant-size inner square whose corner radius tracks the
+/// selected rounding (far left = sharp square, far right = full rounding / circle).
+final class CornerRoundingSlider: UIControl {
+    /// Strict integer step in `0...10` representing `0%, 10%, ..., 100%`.
+    var step: Int = 0 {
+        didSet {
+            let clamped = max(0, min(10, step))
+            if clamped != step { step = clamped; return }
+            if oldValue != clamped {
+                layoutThumb(animated: !isDraggingThumb ? false : true, springSnap: isDraggingThumb)
+            } else {
+                layoutThumb(animated: false)
+            }
+        }
+    }
+    var percent: Int {
+        get { step * 10 }
+        set { step = max(0, min(10, (newValue + 5) / 10)) }
+    }
+    var onDraggingChanged: ((Bool) -> Void)?
+    private(set) var wasPressedByPencil = false
+    var isDraggingThumb: Bool { dragging }
+
+    private let thumb = UIView()
+    private let caption = UILabel()
+    private let shapeGlyph = UIView()
+    private var elasticOffsetX: CGFloat = 0
+    private var dragging = false {
+        didSet {
+            caption.isHidden = false
+            layoutThumb(animated: true, springSnap: true)
+            if oldValue != dragging {
+                onDraggingChanged?(dragging)
+            }
+        }
+    }
+    private var canvasFeedbackStorage: UIFeedbackGenerator?
+    @available(iOS 17.5, *)
+    private var canvasFeedback: UICanvasFeedbackGenerator {
+        if let cached = canvasFeedbackStorage as? UICanvasFeedbackGenerator { return cached }
+        let gen = UICanvasFeedbackGenerator(view: self)
+        canvasFeedbackStorage = gen
+        return gen
+    }
+    private lazy var selectionFeedback: UISelectionFeedbackGenerator = {
+        if #available(iOS 17.5, *) { return UISelectionFeedbackGenerator(view: self) }
+        return UISelectionFeedbackGenerator()
+    }()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isAccessibilityElement = true
+        accessibilityTraits = [.adjustable]
+        backgroundColor = .clear
+        clipsToBounds = false
+
+        thumb.backgroundColor = .white
+        thumb.layer.borderWidth = 1
+        thumb.layer.borderColor = UIColor.systemGray2.cgColor
+        thumb.layer.shadowColor = UIColor.black.cgColor
+        thumb.layer.shadowOpacity = 0.26
+        thumb.layer.shadowRadius = 4
+        thumb.layer.shadowOffset = CGSize(width: 0, height: 2)
+        thumb.isUserInteractionEnabled = false
+        addSubview(thumb)
+
+        caption.font = AppTheme.futuraDemi(11)
+        caption.textColor = .black
+        caption.textAlignment = .center
+        caption.adjustsFontSizeToFitWidth = true
+        caption.minimumScaleFactor = 0.7
+        caption.alpha = 0
+        thumb.addSubview(caption)
+
+        shapeGlyph.backgroundColor = .black
+        shapeGlyph.layer.cornerCurve = .continuous
+        shapeGlyph.isUserInteractionEnabled = false
+        thumb.addSubview(shapeGlyph)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    func setStep(_ newStep: Int, animated: Bool) {
+        let clamped = max(0, min(10, newStep))
+        step = clamped
+        elasticOffsetX = 0
+        layoutThumb(animated: animated, springSnap: animated)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutThumb(animated: false)
+    }
+
+    private func layoutThumb(animated: Bool = false, springSnap: Bool = false) {
+        let inset: CGFloat = 21
+        let span = max(1, bounds.width - inset * 2)
+        let frac = CGFloat(step) / 10.0
+        let x = inset + frac * span + (dragging ? elasticOffsetX : 0)
+
+        let width: CGFloat = dragging ? 82 : 42
+        let height: CGFloat = dragging ? 110 : 42
+        let bottom = bounds.midY + (dragging ? 25 : 21)
+        let target = CGRect(x: x - width / 2, y: bottom - height, width: width, height: height)
+        caption.text = "\(step * 10)%"
+        accessibilityValue = "\(step * 10)%"
+
+        // Constant-size square whose corner radius adapts from 0 (sharp square) to side/2 (round).
+        let side: CGFloat = 17
+        let cornerRadius = frac * (side * 0.5)
+        let changes = {
+            self.thumb.frame = target
+            self.thumb.layer.cornerRadius = width / 2
+            self.caption.frame = CGRect(x: 2, y: self.dragging ? 24 : 8,
+                                        width: width - 4, height: 20)
+            self.caption.alpha = self.dragging ? 1 : 0
+            self.shapeGlyph.frame = CGRect(
+                x: (width - side) / 2,
+                y: height * (self.dragging ? 0.73 : 0.5) - side / 2,
+                width: side,
+                height: side
+            )
+            self.shapeGlyph.layer.cornerRadius = cornerRadius
+        }
+        if animated {
+            if springSnap {
+                UIView.animate(withDuration: 0.24, delay: 0,
+                               usingSpringWithDamping: 0.64, initialSpringVelocity: 0.35,
+                               options: [.beginFromCurrentState, .allowUserInteraction],
+                               animations: changes)
+            } else {
+                UIView.animate(withDuration: 0.16, delay: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction],
+                               animations: changes)
+            }
+        } else {
+            changes()
+        }
+    }
+
+    private func update(from touch: UITouch, isInitial: Bool = false) {
+        let inset: CGFloat = 21
+        let span = max(1, bounds.width - inset * 2)
+        let rawLoc = touch.location(in: self).x
+        let rawFrac = max(0, min(1, (rawLoc - inset) / span))
+        let scaled = rawFrac * 10.0
+        let nearest = max(0, min(10, Int(scaled.rounded())))
+        let stepWidth = span / 10.0
+        // Subtle elastic tug (±22% of a step) inside the current detent before snapping cleanly.
+        let deltaSteps = scaled - CGFloat(nearest)
+        elasticOffsetX = deltaSteps * stepWidth * 0.22
+
+        if nearest != step {
+            step = nearest
+            if wasPressedByPencil, #available(iOS 17.5, *) {
+                canvasFeedback.alignmentOccurred(at: touch.location(in: self))
+                canvasFeedback.prepare()
+            } else {
+                selectionFeedback.selectionChanged()
+                selectionFeedback.prepare()
+            }
+            sendActions(for: .valueChanged)
+        } else if !isInitial {
+            layoutThumb(animated: false)
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard isEnabled, let first = touches.first else { return }
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        if wasPressedByPencil, #available(iOS 17.5, *) {
+            canvasFeedback.prepare()
+        } else {
+            selectionFeedback.prepare()
+        }
+        sendActions(for: .touchDown)
+        update(from: first, isInitial: true)
+        dragging = true
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard isEnabled, dragging, let first = touches.first else { return }
+        update(from: first)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard dragging else { return }
+        if let first = touches.first { update(from: first) }
+        elasticOffsetX = 0
+        dragging = false
+        sendActions(for: .touchUpInside)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard dragging else { return }
+        elasticOffsetX = 0
+        dragging = false
+        sendActions(for: .touchCancel)
+    }
+
+    override func accessibilityIncrement() {
+        guard step < 10 else { return }
+        step += 1
+        sendActions(for: .valueChanged)
+    }
+
+    override func accessibilityDecrement() {
+        guard step > 0 else { return }
+        step -= 1
+        sendActions(for: .valueChanged)
+    }
+
+    override func draw(_ rect: CGRect) {
+        let inset: CGFloat = 16
+        let barH: CGFloat = 24
+        let barRect = CGRect(x: inset, y: bounds.midY - barH * 0.5,
+                             width: max(4, bounds.width - inset * 2), height: barH)
+        // Uniform-height grey rounded bar (not tapered).
+        let track = UIBezierPath(roundedRect: barRect, cornerRadius: barH * 0.5)
+        UIColor.systemGray3.setFill()
+        track.fill()
+
+        // Subtle detent dots at each exact 10% step (10%–90%).
+        let thumbInset: CGFloat = 21
+        let span = max(1, bounds.width - thumbInset * 2)
+        UIColor.systemGray2.withAlphaComponent(0.75).setFill()
+        for i in 1...9 {
+            let dotX = thumbInset + (CGFloat(i) / 10.0) * span
+            let dotR: CGFloat = 1.6
+            UIBezierPath(ovalIn: CGRect(x: dotX - dotR, y: bounds.midY - dotR,
+                                        width: dotR * 2, height: dotR * 2)).fill()
+        }
     }
 }

@@ -1250,12 +1250,14 @@ enum DynamicCurveGeometry {
         guard points.count >= 2,
               startStyle != .none || endStyle != .none else { return }
 
-        let headLen = max(9.0, lineWidth * 3.8)
-        let headHalfW = max(5.2, lineWidth * 2.2)
+        // V187 (#22): Slightly smaller arrowheads overall and remove the 9.0 pt clamp
+        // so arrowheads scale down faithfully below 0.25 mm on curves and elbows.
+        let headLen = max(1.6, lineWidth * 3.15)
+        let headHalfW = max(0.95, lineWidth * 1.78)
 
         func tipDirection(fromEnd: Bool) -> (tip: CGPoint, dir: CGPoint)? {
             let tip = fromEnd ? points[points.count - 1] : points[0]
-            let lookbackTarget = max(6.0, headLen * 0.75)
+            let lookbackTarget = max(1.2, headLen * 0.75)
             var ref = fromEnd ? points[points.count - 2] : points[1]
             var acc: CGFloat = 0
             if fromEnd {
@@ -1297,7 +1299,7 @@ enum DynamicCurveGeometry {
                 break
             case .open:
                 ctx.setStrokeColor(color.cgColor)
-                ctx.setLineWidth(max(1.2, lineWidth))
+                ctx.setLineWidth(max(0.35, lineWidth))
                 ctx.move(to: wing1)
                 ctx.addLine(to: tip)
                 ctx.addLine(to: wing2)
@@ -1305,7 +1307,7 @@ enum DynamicCurveGeometry {
             case .filled:
                 ctx.setFillColor(color.cgColor)
                 ctx.setStrokeColor(color.cgColor)
-                ctx.setLineWidth(max(1.0, lineWidth * 0.45))
+                ctx.setLineWidth(max(0.25, lineWidth * 0.40))
                 ctx.move(to: tip)
                 ctx.addLine(to: wing1)
                 ctx.addLine(to: wing2)

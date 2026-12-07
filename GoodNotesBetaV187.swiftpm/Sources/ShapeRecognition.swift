@@ -902,8 +902,67 @@ enum ShapeRecognition {
             }
         }
         let fit = quadratic(points)
-        let sharpSingleCorner = hasSharpTurn && simplified.count <= 4 &&
-            fit.error > 3 / pageWidth
+        // V187 (#21): Recognize sharp 2-segment V-shapes / hand-drawn arrowheads (`>`, `<`, `^`, `V`, `L`)
+        // before quadratic Bézier fallback so small/crisp arrowheads never turn into curves.
+        if points.count >= 5 {
+            let pStart = points[0], pEnd = points[points.count - 1]
+            var bestIdx = -1
+            var bestDev: CGFloat = 0
+            let cdx = pEnd.x - pStart.x, cdy = pEnd.y - pStart.y
+            let chordLen = hypot(cdx, cdy)
+            for i in 1..<(points.count - 1) {
+                let d: CGFloat
+                if chordLen > 1e-5 {
+                    d = abs((points[i].x - pStart.x) * cdy - (points[i].y - pStart.y) * cdx) / chordLen
+                } else {
+                    d = distance(points[i], pStart)
+                }
+                if d > bestDev { bestDev = d; bestIdx = i }
+            }
+            if bestIdx > 0 && bestIdx < points.count - 1 {
+                let apex = points[bestIdx]
+                let leg1 = distance(pStart, apex)
+                let leg2 = distance(apex, pEnd)
+                if min(leg1, leg2) >= max(4.0 / pageWidth, size * 0.16) &&
+                   bestDev >= max(3.5 / pageWidth, size * 0.14) {
+                    let ax = apex.x - pStart.x, ay = apex.y - pStart.y
+                    let bx = pEnd.x - apex.x, by = pEnd.y - apex.y
+                    let turn = abs(atan2(ax * by - ay * bx, ax * bx + ay * by))
+                    if turn >= 34 * .pi / 180 {
+                        // Compute mean & max perpendicular distance to the 2-leg polyline [pStart, apex, pEnd].
+                        func segDist(_ p: CGPoint, _ u: CGPoint, _ v: CGPoint) -> CGFloat {
+                            let sx = v.x - u.x, sy = v.y - u.y
+                            let len2 = sx * sx + sy * sy
+                            guard len2 > 1e-10 else { return distance(p, u) }
+                            let t = max(0, min(1, ((p.x - u.x) * sx + (p.y - u.y) * sy) / len2))
+                            return hypot(p.x - (u.x + t * sx), p.y - (u.y + t * sy))
+                        }
+                        var vSum: CGFloat = 0
+                        var vMax: CGFloat = 0
+                        for i in 0...bestIdx {
+                            let e = segDist(points[i], pStart, apex)
+                            vSum += e; if e > vMax { vMax = e }
+                        }
+                        for i in bestIdx..<points.count {
+                            let e = segDist(points[i], apex, pEnd)
+                            vSum += e; if e > vMax { vMax = e }
+                        }
+                        let vMean = vSum / CGFloat(points.count + 1)
+                        let vMeanCap = max(2.8 / pageWidth, size * 0.052)
+                        let vMaxCap = max(6.5 / pageWidth, size * 0.125)
+                        // Sharp V/arrowhead wins over quadratic curve when two straight legs fit
+                        // meaningfully tighter than a smooth parabola (especially acute/right turns).
+                        let curveMargin: CGFloat = turn >= 72 * .pi / 180 ? 1.02 : 0.80
+                        if vMean < vMeanCap && vMax < vMaxCap && vMean < fit.error * curveMargin {
+                            return InkShape(kind: .polyline, start: start, end: end,
+                                            vertices: [start, pagePoint(apex), end])
+                        }
+                    }
+                }
+            }
+        }
+        let sharpSingleCorner = hasSharpTurn && simplified.count <= 5 &&
+            fit.error > max(1.8 / pageWidth, size * 0.028)
         if !changesDirection && !sharpSingleCorner && simplified.count <= 18 &&
            fit.error < max(5 / pageWidth, size * 0.08) {
             return InkShape(kind: .curve, start: start, end: end, middle: fit.middle)

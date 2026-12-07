@@ -34,14 +34,15 @@ enum StylusSensitivity: String, CaseIterable {
         }
     }
 
-    /// V186 (#7): Capacitive stylus radius thresholds calibrated to real iPadOS quantized
-    /// digitizer radii (~5.09 / 10.17 / 15.26 / 20.34 pt) so affordable ~10 EUR active,
-    /// disc-tip, and rubber-tip capacitive styli are recognized when Apple Pencil is disconnected.
+    /// V186 (#7) / V187 (#5): Capacitive stylus radius thresholds calibrated to real iPadOS
+    /// quantized digitizer radii (~5.09 / 10.17 / 15.26 / 20.35 / 25.43 pt).
+    /// Affordable ~10 EUR rubber-, mesh-, and disc-tip styli frequently report 15–22 pt
+    /// (sometimes 25.4 pt on firm tilt), while resting palms exceed 30+ pt.
     var maxCapacitiveStylusRadius: CGFloat {
         switch self {
-        case .low: return 11.5
-        case .medium: return 16.5
-        case .high: return 22.5
+        case .low: return 16.5
+        case .medium: return 23.0
+        case .high: return 29.0
         }
     }
 }
@@ -205,7 +206,7 @@ enum CapacitiveTouchClassifier {
     }
     /// Touch radius threshold (in pt) at or above which a `.direct` contact is
     /// treated as a palm / heel of hand and rejected from both drawing and panning.
-    static let minPalmRadius: CGFloat = 26.0
+    static let minPalmRadius: CGFloat = 32.0
 
     static func classify(_ touch: UITouch,
                          allTouches: Set<UITouch>? = nil,
@@ -219,7 +220,7 @@ enum CapacitiveTouchClassifier {
         }
         let radius = touch.majorRadius
         let effectiveLowerBound = max(0, radius - touch.majorRadiusTolerance)
-        if radius >= minPalmRadius || effectiveLowerBound >= 22.0 {
+        if radius >= minPalmRadius || effectiveLowerBound >= 28.0 {
             return .palm
         }
         // If a capacitive stylus stroke is already underway, any secondary `.direct`
@@ -231,13 +232,17 @@ enum CapacitiveTouchClassifier {
             t.type == .direct &&
             t.phase != .ended && t.phase != .cancelled &&
             t.majorRadius < minPalmRadius &&
-            max(0, t.majorRadius - t.majorRadiusTolerance) < 22.0
+            max(0, t.majorRadius - t.majorRadiusTolerance) < 28.0
         }.count
         if nonPalmDirectCount >= 2 {
             // Two or more finger-sized touches are a pinch/pan gesture.
             return .finger
         }
-        if radius > 0 && radius <= maxStylusRadius {
+        // V187 (#5): When `stylusInputMode == .otherStylus` (Apple Pencil explicitly disconnected),
+        // also accept `radius == 0` (initial touch packets / active EMR-like cheap styli before
+        // UIKit populates majorRadius) or `effectiveLowerBound <= maxStylusRadius` so a single
+        // ~10 EUR cheap stylus is ALWAYS recognized as a stylus rather than panning as a finger!
+        if radius <= maxStylusRadius || effectiveLowerBound <= maxStylusRadius * 0.88 {
             return .stylus
         }
         return .finger

@@ -1,5 +1,3 @@
-@preconcurrency import CoreText
-import SwiftUI
 import UIKit
 
 // MARK: - V185 / V186 (#11): Redesigned Home Screen ("GoodNotes Advanced")
@@ -34,8 +32,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
     private let headerRightGlow = CAGradientLayer()
     private let headerDivider = UIView()
 
-    /// Genuine iOS 26 Liquid Glass cursive title (`.glassEffect(_:in:)` via SwiftUI hosting).
-    private let titleHost = HomeLiquidGlassTitleHostView()
+    /// V187 (#7): Real-time 120 FPS Metal 3D SDF Liquid Glass continuous cursive title.
+    private let titleHost = HomeLiquidGlassTitleView()
     private let subtitleLabel = UILabel()
     private let documentsHeadingLabel = UILabel()
 
@@ -492,6 +490,15 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
     /// Resets the title before Home fades in so the animation reveals cleanly.
     func prepareForTitleWriteAnimation() {
         titleHost.prepareBlankForAnimation()
+    }
+
+    /// V187 (#28): Resets the active document filter pill back to "Alle" when returning to Home.
+    func resetFilterToDefault() {
+        guard selectedFilter != .all else { return }
+        selectedFilter = .all
+        filterButton.setTitle(HomeDocumentFilter.all.rawValue)
+        filterButton.accessibilityLabel = "Filter: \(HomeDocumentFilter.all.rawValue)"
+        setNeedsLayout()
     }
 
     /// Dismisses any open Filter or Neu speech-bubble popover.
@@ -1132,315 +1139,6 @@ private final class HomeNewGridTileButton: UIControl {
         iconView.bounds = CGRect(x: 0, y: 0, width: iconSide, height: iconSide)
         iconView.center = CGPoint(x: bounds.midX, y: 10 + iconSide * 0.5)
         label.frame = CGRect(x: 3, y: 10 + iconSide + 5, width: max(12, bounds.width - 6), height: 18)
-    }
-}
-
-// MARK: - V186 (#11): Genuine iOS 26 Liquid Glass Cursive Title (SwiftUI `.glassEffect(_:in:)`)
-
-/// CoreText cursive glyph geometry helper (Sendable value outputs, non-zero winding).
-private enum HomeLiquidGlassGlyphBuilder {
-    static let fullText = "GoodNotes Advanced"
-    static let preferredFontNames = [
-        "SnellRoundhand-Black",
-        "SnellRoundhand-Bold",
-        "SignPainter-HouseScript",
-        "AppleChancery",
-        "SnellRoundhand",
-        "Georgia-BoldItalic"
-    ]
-
-    static func resolveFontName() -> String {
-        for name in preferredFontNames where UIFont(name: name, size: 48) != nil {
-            return name
-        }
-        return UIFont.italicSystemFont(ofSize: 48).fontName
-    }
-
-    static func fittedFontSize(for rect: CGRect, fontName: String, text: String) -> CGFloat {
-        guard rect.width > 20, rect.height > 16 else { return 48 }
-        let refSize: CGFloat = 64
-        let refFont = UIFont(name: fontName, size: refSize) ?? UIFont.italicSystemFont(ofSize: refSize)
-        let refPath = rawCombinedPath(text: text, ctFont: refFont as CTFont, maxVisibleGlyphs: nil)
-        let refBounds = refPath.boundingBoxOfPath
-        guard refBounds.width > 1, refBounds.height > 1 else { return 48 }
-        let scaleW = (rect.width * 0.94) / refBounds.width
-        let scaleH = (rect.height * 0.84) / refBounds.height
-        return max(24, min(78, refSize * min(scaleW, scaleH)))
-    }
-
-    static func totalVisibleGlyphCount(text: String, fontName: String) -> Int {
-        let font = UIFont(name: fontName, size: 48) ?? UIFont.italicSystemFont(ofSize: 48)
-        let ctFont = font as CTFont
-        let attr = NSAttributedString(string: text, attributes: [.font: font])
-        let line = CTLineCreateWithAttributedString(attr)
-        guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { return text.count }
-        var total = 0
-        for run in runs {
-            let count = CTRunGetGlyphCount(run)
-            guard count > 0 else { continue }
-            var glyphs = [CGGlyph](repeating: 0, count: count)
-            CTRunGetGlyphs(run, CFRange(location: 0, length: count), &glyphs)
-            for g in glyphs where CTFontCreatePathForGlyph(ctFont, g, nil) != nil {
-                total += 1
-            }
-        }
-        return max(1, total)
-    }
-
-    static func rawCombinedPath(text: String, ctFont: CTFont, maxVisibleGlyphs: Int?) -> CGPath {
-        let attr = NSAttributedString(string: text, attributes: [
-            NSAttributedString.Key(kCTFontAttributeName as String): ctFont
-        ])
-        let line = CTLineCreateWithAttributedString(attr)
-        let combined = CGMutablePath()
-        guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { return combined }
-        var emitted = 0
-        for run in runs {
-            let count = CTRunGetGlyphCount(run)
-            guard count > 0 else { continue }
-            var glyphs = [CGGlyph](repeating: 0, count: count)
-            var positions = [CGPoint](repeating: .zero, count: count)
-            let range = CFRange(location: 0, length: count)
-            CTRunGetGlyphs(run, range, &glyphs)
-            CTRunGetPositions(run, range, &positions)
-            for i in 0..<count {
-                guard let glyphPath = CTFontCreatePathForGlyph(ctFont, glyphs[i], nil) else { continue }
-                if let limit = maxVisibleGlyphs, emitted >= limit {
-                    return combined
-                }
-                let t = CGAffineTransform(translationX: positions[i].x, y: positions[i].y)
-                combined.addPath(glyphPath, transform: t)
-                emitted += 1
-            }
-        }
-        return combined
-    }
-
-    /// Produces a SwiftUI `Path` flipped into top-left coordinates and anchored to the FULL
-    /// phrase bounds so previously revealed letters stay completely stationary as new glyphs appear.
-    static func swiftUIPath(in rect: CGRect,
-                            text: String,
-                            fontName: String,
-                            visibleGlyphs: Int?) -> Path {
-        guard rect.width > 10, rect.height > 10 else { return Path() }
-        if let limit = visibleGlyphs, limit <= 0 { return Path() }
-        let size = fittedFontSize(for: rect, fontName: fontName, text: text)
-        let uiFont = UIFont(name: fontName, size: size) ?? UIFont.italicSystemFont(ofSize: size)
-        let ctFont = uiFont as CTFont
-        let fullCG = rawCombinedPath(text: text, ctFont: ctFont, maxVisibleGlyphs: nil)
-        let fullFlipped = Path(fullCG).applying(CGAffineTransform(scaleX: 1, y: -1))
-        let fullBounds = fullFlipped.boundingRect
-        guard fullBounds.width > 1, fullBounds.height > 1 else { return Path() }
-        let dx = rect.midX - fullBounds.midX
-        let dy = rect.midY - fullBounds.midY
-
-        let targetCG: CGPath
-        if let visibleGlyphs {
-            targetCG = rawCombinedPath(text: text, ctFont: ctFont, maxVisibleGlyphs: visibleGlyphs)
-        } else {
-            targetCG = fullCG
-        }
-        return Path(targetCG)
-            .applying(CGAffineTransform(scaleX: 1, y: -1))
-            .applying(CGAffineTransform(translationX: dx, y: dy))
-    }
-}
-
-private struct HomeGlassTextShape: Shape {
-    let text: String
-    let fontName: String
-    let visibleGlyphs: Int?
-
-    func path(in rect: CGRect) -> Path {
-        HomeLiquidGlassGlyphBuilder.swiftUIPath(
-            in: rect,
-            text: text,
-            fontName: fontName,
-            visibleGlyphs: visibleGlyphs
-        )
-    }
-}
-
-@MainActor
-private final class HomeLiquidGlassTitleState: ObservableObject {
-    @Published var isDark: Bool = false
-    @Published var revealedGlyphs: Int = 0
-    @Published var ambientPhase: Bool = false
-    @Published var titleOpacity: Double = 1.0
-    @Published var titleScale: CGFloat = 1.0
-
-    let fontName: String
-    let totalGlyphs: Int
-    nonisolated(unsafe) private var revealTimer: Timer?
-
-    init() {
-        let name = HomeLiquidGlassGlyphBuilder.resolveFontName()
-        self.fontName = name
-        self.totalGlyphs = HomeLiquidGlassGlyphBuilder.totalVisibleGlyphCount(
-            text: HomeLiquidGlassGlyphBuilder.fullText,
-            fontName: name
-        )
-        self.revealedGlyphs = self.totalGlyphs
-    }
-
-    func prepareBlank() {
-        revealTimer?.invalidate()
-        revealTimer = nil
-        revealedGlyphs = 0
-        titleOpacity = 0.0
-        titleScale = 0.97
-    }
-
-    func replayAnimation() {
-        revealTimer?.invalidate()
-        revealTimer = nil
-
-        if UIAccessibility.isReduceMotionEnabled {
-            revealedGlyphs = totalGlyphs
-            titleOpacity = 1.0
-            titleScale = 1.0
-            return
-        }
-
-        revealedGlyphs = 0
-        titleOpacity = 1.0
-        titleScale = 0.985
-        withAnimation(.easeOut(duration: 0.72)) {
-            titleScale = 1.0
-        }
-
-        let stepInterval: TimeInterval = 0.056
-        let total = totalGlyphs
-        revealTimer = Timer.scheduledTimer(withTimeInterval: stepInterval, repeats: true) { [weak self] timer in
-            Task { @MainActor [weak self] in
-                guard let self else { timer.invalidate(); return }
-                if self.revealedGlyphs < total {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        self.revealedGlyphs += 1
-                    }
-                } else {
-                    timer.invalidate()
-                    self.revealTimer = nil
-                }
-            }
-        }
-    }
-
-    deinit {
-        revealTimer?.invalidate()
-    }
-}
-
-private struct HomeLiquidGlassTitleSwiftUIView: View {
-    @ObservedObject var state: HomeLiquidGlassTitleState
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    var body: some View {
-        let shape = HomeGlassTextShape(
-            text: HomeLiquidGlassGlyphBuilder.fullText,
-            fontName: state.fontName,
-            visibleGlyphs: state.revealedGlyphs >= state.totalGlyphs ? nil : state.revealedGlyphs
-        )
-        ZStack {
-            if reduceTransparency {
-                shape
-                    .fill(state.isDark ? Color.white.opacity(0.92) : Color(white: 0.12).opacity(0.92))
-            } else {
-                glassGlyphBody(shape: shape)
-            }
-        }
-        .opacity(state.titleOpacity)
-        .scaleEffect(state.titleScale)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.clear)
-        .accessibilityLabel(HomeLiquidGlassGlyphBuilder.fullText)
-    }
-
-    @ViewBuilder
-    private func glassGlyphBody(shape: HomeGlassTextShape) -> some View {
-        #if compiler(>=6.0)
-        if #available(iOS 26.0, *) {
-            // Genuine iOS 26 Apple Liquid Glass material fitted directly to the CoreText
-            // glyph contours — real optical edge lensing, backdrop refraction, dynamic
-            // hardware specular highlights, and interactive touch shimmer.
-            let tintColor = state.isDark
-                ? Color(red: 0.80, green: 0.96, blue: 0.88).opacity(0.14)
-                : Color(red: 0.12, green: 0.36, blue: 0.22).opacity(0.11)
-            ZStack {
-                // Soft detached optical drop shadow so clear refractive glass lifts off the header.
-                shape
-                    .fill(state.isDark ? Color.black.opacity(0.32) : Color.black.opacity(0.11))
-                    .blur(radius: state.isDark ? 9 : 7)
-                    .offset(y: 4)
-                    .allowsHitTesting(false)
-
-                Color.clear
-                    .glassEffect(.clear.tint(tintColor).interactive(), in: shape)
-            }
-        } else {
-            legacyMaterialGlyphBody(shape: shape)
-        }
-        #else
-        legacyMaterialGlyphBody(shape: shape)
-        #endif
-    }
-
-    @ViewBuilder
-    private func legacyMaterialGlyphBody(shape: HomeGlassTextShape) -> some View {
-        ZStack {
-            shape
-                .fill(.ultraThinMaterial)
-                .shadow(color: Color.black.opacity(state.isDark ? 0.40 : 0.16), radius: 8, y: 4)
-            shape
-                .stroke(
-                    LinearGradient(
-                        colors: state.isDark
-                            ? [Color.white.opacity(0.65), Color.white.opacity(0.18)]
-                            : [Color.white.opacity(0.95), Color.black.opacity(0.18)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1.0
-                )
-        }
-    }
-}
-
-/// UIKit container hosting `HomeLiquidGlassTitleSwiftUIView` cleanly with transparent background.
-private final class HomeLiquidGlassTitleHostView: UIView {
-    private let state = HomeLiquidGlassTitleState()
-    private let hostingController: UIHostingController<HomeLiquidGlassTitleSwiftUIView>
-
-    override init(frame: CGRect) {
-        let root = HomeLiquidGlassTitleSwiftUIView(state: state)
-        self.hostingController = UIHostingController(rootView: root)
-        super.init(frame: frame)
-        backgroundColor = .clear
-        clipsToBounds = false
-
-        hostingController.view.backgroundColor = .clear
-        hostingController.view.isOpaque = false
-        hostingController.view.clipsToBounds = false
-        addSubview(hostingController.view)
-    }
-
-    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        hostingController.view.frame = bounds
-    }
-
-    func updateTheme(isDark: Bool) {
-        state.isDark = isDark
-    }
-
-    func prepareBlankForAnimation() {
-        state.prepareBlank()
-    }
-
-    func replayWriteAnimation() {
-        state.replayAnimation()
     }
 }
 
