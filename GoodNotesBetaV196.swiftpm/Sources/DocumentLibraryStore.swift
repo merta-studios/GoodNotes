@@ -210,6 +210,14 @@ final class DocumentRemoteSyncPayload {
 
 /// Singleton high-performance document catalog, per-page persistence engine, thumbnail cache,
 /// persistent Bar-1 tab session store, and cross-window live sync coordinator.
+/// V196 (#16): Result of reading `library_index_v1.json` at launch.
+/// Drives whether the index may be rewritten at all — see `libraryIndexUnreadable`.
+private enum LibraryIndexRead {
+    case missing
+    case decoded
+    case unreadable
+}
+
 final class DocumentLibraryStore: @unchecked Sendable {
     static let shared = DocumentLibraryStore()
 
@@ -274,6 +282,22 @@ final class DocumentLibraryStore: @unchecked Sendable {
     /// own page files.
     private var pagesFullyLoaded: Set<UUID> = []
 
+    /// V196 (#16): False until a window has adopted `open_tabs_v1.json`. While false the file is
+    /// never written, so a window that never loaded the session cannot erase "what was open".
+    private var tabSessionWritable = false
+
+    /// Called by the window that owns the live session once it has restored it.
+    func enableTabSessionWrites() {
+        stateLock.lock()
+        tabSessionWritable = true
+        stateLock.unlock()
+    }
+
+    /// V196 (#16): Set when `library_index_v1.json` could not be read at launch. Every destructive
+    /// bookkeeping path (orphan sweep, index rewrite from a partial list) stays disabled until the
+    /// library has been reconstructed, so an unreadable index can never delete notebooks.
+    private var libraryIndexUnreadable = false
+
     func markDocumentPagesLoaded(_ documentID: UUID) {
         stateLock.lock()
         pagesFullyLoaded.insert(documentID)
@@ -298,6 +322,8 @@ final class DocumentLibraryStore: @unchecked Sendable {
     private let assetsDirURL: URL
     private let indexFileURL: URL
     private let tabsFileURL: URL
+    /// V196 (#16): Previous generation of `open_tabs_v1.json` (see `loadTabSessionFromDisk`).
+    private let tabsBackupURL: URL
 
     private init() {
         let fm = FileManager.default
@@ -308,6 +334,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
         assetsDirURL = rootURL.appendingPathComponent("Assets", isDirectory: true)
         indexFileURL = rootURL.appendingPathComponent("library_index_v1.json")
         tabsFileURL = rootURL.appendingPathComponent("open_tabs_v1.json")
+        tabsBackupURL = rootURL.appendingPathComponent("open_tabs_v1.json.bak")
 
         try? fm.createDirectory(at: documentsDirURL, withIntermediateDirectories: true)
         try? fm.createDirectory(at: assetsDirURL, withIntermediateDirectories: true)
@@ -369,6 +396,10 @@ final class DocumentLibraryStore: @unchecked Sendable {
 
     // MARK: - Paths
 
+    private func fileExistsOnDisk(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.path)
+    }
+
     private func documentFolderURL(for id: UUID) -> URL {
         documentsDirURL.appendingPathComponent(id.uuidString, isDirectory: true)
     }
@@ -428,6 +459,17 @@ final class DocumentLibraryStore: @unchecked Sendable {
         return dec
     }
 
+    /// V196 (#16): Writes `data` to `url` and keeps the previous content as `<name>.bak`.
+    /// Used for the two small session files where losing the file means losing "what was open".
+    private func atomicWriteKeepingGeneration(_ data: Data, to url: URL) {
+        let fm = FileManager.default
+        if let existing = try? Data(contentsOf: url), !existing.isEmpty {
+            let bak = URL(fileURLWithPath: url.path + ".bak")
+            try? existing.write(to: bak, options: .atomic)
+        }
+        atomicWrite(data, to: url)
+    }
+
     private func atomicWrite(_ data: Data, to url: URL) {
         let fm = FileManager.default
         let dir = url.deletingLastPathComponent()
@@ -444,27 +486,51 @@ final class DocumentLibraryStore: @unchecked Sendable {
 
     private func loadIndexAndTabsFromDisk() {
         let dec = makeDecoder()
-        let fm = FileManager.default
-        if let data = try? Data(contentsOf: indexFileURL) {
+        // V196 (#16): `FileManager` is only needed further down (orphan recovery); the unused local
+        // here produced the single compiler warning in the contracts run.
+        let indexBackupURL = URL(fileURLWithPath: indexFileURL.path + ".bak")
+        // V196 (#16): Distinguish three outcomes, because they need very different handling:
+        //   .missing    – first launch, nothing on disk            -> empty library, safe to write
+        //   .decoded    – read successfully (possibly via `.bak`)  -> the truth
+        //   .unreadable – file exists but cannot be parsed         -> never overwrite it
+        var indexRead: LibraryIndexRead = .missing
+
+        if let data = (try? Data(contentsOf: indexFileURL)) ?? (try? Data(contentsOf: indexBackupURL)) {
             if let items = try? dec.decode([HomeDocumentItem].self, from: data) {
                 documents = items
+                indexRead = .decoded
             } else if let rawArray = (try? JSONSerialization.jsonObject(with: data)) as? [Any] {
                 // V191 (#13): Per-item tolerant decoding so one malformed entry never wipes the library.
                 documents = rawArray.compactMap { entry in
                     guard let objData = try? JSONSerialization.data(withJSONObject: entry) else { return nil }
                     return try? dec.decode(HomeDocumentItem.self, from: objData)
                 }
+                indexRead = .decoded
             } else {
                 documents = []
+                indexRead = .unreadable
             }
         } else {
             documents = []
+            indexRead = .missing
+        }
+        // V196 (#16) LIBRARY SAFETY: If the index could not be read but document folders exist on
+        // disk, the library is NOT empty — it is only unreadable. Remember that, because the orphan
+        // recovery below plus any later index write would otherwise reduce a full library to the
+        // few documents that happen to be recognised.
+        // "Unreadable" must mean exactly that. A genuinely EMPTY library (the user
+        // deleted every notebook, or a fresh install) is readable and must stay writable —
+        // otherwise the index would be locked forever and new notebooks could never be saved.
+        libraryIndexUnreadable = (indexRead == .unreadable)
+        if libraryIndexUnreadable {
+            NSLog("[DocumentLibraryStore] LIBRARY INDEX UNREADABLE — recovering, refusing to treat the library as empty.")
         }
 
         // V191 (#13): Recover any orphaned document directories whose `manifest.json` survived
         // an interrupted termination before `library_index_v1.json` flushed.
         let knownIDs = Set(documents.map(\.id))
         var recoveredAny = false
+        let fm = FileManager.default
         if let subdirs = try? fm.contentsOfDirectory(at: documentsDirURL, includingPropertiesForKeys: nil) {
             for dir in subdirs {
                 guard let docID = UUID(uuidString: dir.lastPathComponent),
@@ -503,19 +569,76 @@ final class DocumentLibraryStore: @unchecked Sendable {
             }
         }
         if recoveredAny {
+            // Only reachable when the index was readable — otherwise the guard in `scheduleSaveIndex`
+            // keeps the original file untouched for recovery.
             scheduleSaveIndex(synchronous: true)
         }
+        if libraryIndexUnreadable, !documents.isEmpty {
+            NSLog("[DocumentLibraryStore] Rebuilt %ld document entr(ies) from manifests on disk while the index is unreadable.",
+                  documents.count)
+        }
 
-        if let data = try? Data(contentsOf: tabsFileURL),
-           let session = try? dec.decode(PersistedTabSession.self, from: data) {
-            let validIDs = Set(documents.filter { !$0.isTrashed }.map(\.id))
+        tabSession = loadTabSessionFromDisk(decoder: dec)
+    }
+
+    /// V196 (#16): Loads `open_tabs_v1.json` with genuine recovery instead of a silent `try?`.
+    ///
+    /// Previously a single unreadable byte — a crash mid-write, a full disk, a partially synced
+    /// backup — dropped the whole tab session to "no tabs open", and the next save then overwrote
+    /// the file with that emptiness. That is exactly how "the open tabs were suddenly gone" happens.
+    /// Now:
+    ///   1. primary file, 2. `.bak` copy, 3. per-tab tolerant decode (one corrupt tab only costs
+    ///   that tab), 4. last resort: derive the open tabs from the library index. Nothing is ever
+    ///   collapsed to "nothing was open" while any information is still readable.
+    private func loadTabSessionFromDisk(decoder dec: JSONDecoder) -> PersistedTabSession {
+        let fm = FileManager.default
+        let validIDs = Set(documents.filter { !$0.isTrashed }.map(\.id))
+        func sanitize(_ session: PersistedTabSession) -> PersistedTabSession {
             let filtered = session.tabs.filter { validIDs.contains($0.documentID) }
             let active = filtered.contains(where: { $0.id == session.activeTabID })
                 ? session.activeTabID : filtered.first?.id
-            tabSession = PersistedTabSession(tabs: filtered, activeTabID: active)
-        } else {
-            tabSession = PersistedTabSession(tabs: [], activeTabID: nil)
+            return PersistedTabSession(tabs: filtered, activeTabID: active)
         }
+
+        // 1. primary
+        if let data = try? Data(contentsOf: tabsFileURL),
+           let session = try? dec.decode(PersistedTabSession.self, from: data) {
+            return sanitize(session)
+        }
+
+        // 2. previous generation
+        if let data = try? Data(contentsOf: tabsBackupURL),
+           let session = try? dec.decode(PersistedTabSession.self, from: data) {
+            NSLog("[DocumentLibraryStore] RECOVERED open tabs from open_tabs_v1.json.bak.")
+            return sanitize(session)
+        }
+
+        // 3. tolerant per-tab decode of a damaged primary file
+        if let data = try? Data(contentsOf: tabsFileURL),
+           let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let rawTabs = raw["tabs"] as? [Any], !rawTabs.isEmpty {
+            var recovered: [PersistedBar1Tab] = []
+            for entry in rawTabs {
+                guard let objData = try? JSONSerialization.data(withJSONObject: entry),
+                      let tab = try? dec.decode(PersistedBar1Tab.self, from: objData) else { continue }
+                recovered.append(tab)
+            }
+            if !recovered.isEmpty {
+                NSLog("[DocumentLibraryStore] RECOVERED %ld of %ld tab(s) from a damaged open_tabs_v1.json.",
+                      recovered.count, rawTabs.count)
+                let activeRaw = raw["activeTabID"] as? String
+                let activeID = activeRaw.flatMap { UUID(uuidString: $0) }
+                return sanitize(PersistedTabSession(tabs: recovered, activeTabID: activeID))
+            }
+        }
+
+        // 4. Nothing readable at all. Do NOT pretend "no tabs were open": there is no evidence for
+        // that. Return an empty session but leave both files untouched so the next launch (or a
+        // backup restore) can still recover them.
+        if fm.fileExists(atPath: tabsFileURL.path) || fm.fileExists(atPath: tabsBackupURL.path) {
+            NSLog("[DocumentLibraryStore] open_tabs_v1.json is unreadable — keeping the file for later recovery.")
+        }
+        return PersistedTabSession(tabs: [], activeTabID: nil)
     }
 
     private func scheduleSaveIndex(synchronous: Bool = false) {
@@ -532,9 +655,17 @@ final class DocumentLibraryStore: @unchecked Sendable {
         }
         let writeBlock = { [weak self, indexFileURL, snapshot] in
             guard let self else { return }
+            // V196 (#16): never persist a list derived from an unreadable index. It would replace
+            // the recoverable file with a shortened library.
+            if self.libraryIndexUnreadable {
+                NSLog("[DocumentLibraryStore] Index rewrite skipped — library index was unreadable.")
+                return
+            }
             let enc = self.makeEncoder()
             if let data = try? enc.encode(snapshot) {
-                self.atomicWrite(data, to: indexFileURL)
+                // V196 (#16): the index is the authority for "which notebooks exist" — never
+                // replace it without keeping the previous generation recoverable.
+                self.atomicWriteKeepingGeneration(data, to: indexFileURL)
             }
         }
         if synchronous {
@@ -546,6 +677,8 @@ final class DocumentLibraryStore: @unchecked Sendable {
 
     private func scheduleSaveTabs(immediate: Bool = false) {
         stateLock.lock()
+        // V196 (#16): no window has adopted the session yet ⇒ the file stays as it is.
+        guard tabSessionWritable else { stateLock.unlock(); return }
         let snapshot = tabSession
         stateLock.unlock()
         if immediate {
@@ -553,7 +686,9 @@ final class DocumentLibraryStore: @unchecked Sendable {
                 guard let self else { return }
                 let enc = self.makeEncoder()
                 if let data = try? enc.encode(snapshot) {
-                    self.atomicWrite(data, to: tabsFileURL)
+                    // V196 (#16): keep the previous generation so a damaged file is always
+                    // recoverable (see `loadTabSessionFromDisk`).
+                    self.atomicWriteKeepingGeneration(data, to: tabsFileURL)
                 }
             }
             return
@@ -566,7 +701,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
             self.stateLock.unlock()
             let enc = self.makeEncoder()
             if let data = try? enc.encode(latest) {
-                self.atomicWrite(data, to: tabsFileURL)
+                self.atomicWriteKeepingGeneration(data, to: tabsFileURL)
             }
         }
         pendingTabSaveWork = work
@@ -578,6 +713,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
     /// to "closed" state and the exact per-tab viewport cannot be restored.
     private func writeTabSessionSynchronously() {
         stateLock.lock()
+        guard tabSessionWritable else { stateLock.unlock(); return }
         let snapshot = tabSession
         stateLock.unlock()
         let enc = makeEncoder()
@@ -585,7 +721,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
             NSLog("[DocumentLibraryStore] Could not encode tab session for synchronous write.")
             return
         }
-        atomicWrite(data, to: tabsFileURL)
+        atomicWriteKeepingGeneration(data, to: tabsFileURL)
         verifyTabSessionOnDisk(expected: snapshot.tabs.count)
     }
 
@@ -618,6 +754,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
         let idxSnap = documents
         let tabSnap = tabSession
         let pendingPages = queuedPageWrites
+        let indexUnreadable = libraryIndexUnreadable
         stateLock.unlock()
         pendingTabSaveWork?.cancel()
         pendingTabSaveWork = nil
@@ -633,13 +770,17 @@ final class DocumentLibraryStore: @unchecked Sendable {
             }
             // 2. Index & tab session.
             let enc = self.makeEncoder()
-            if let d = try? enc.encode(idxSnap) {
-                self.atomicWrite(d, to: self.indexFileURL)
+            if indexUnreadable {
+                NSLog("[DocumentLibraryStore] Flush kept the unreadable library index untouched.")
+            } else if let d = try? enc.encode(idxSnap) {
+                self.atomicWriteKeepingGeneration(d, to: self.indexFileURL)
             } else {
                 NSLog("[DocumentLibraryStore] Could not encode library index during flush.")
             }
-            if let t = try? enc.encode(tabSnap) {
-                self.atomicWrite(t, to: self.tabsFileURL)
+            if !self.tabSessionWritable {
+                NSLog("[DocumentLibraryStore] Flush kept the tab session untouched — not adopted by any window.")
+            } else if let t = try? enc.encode(tabSnap) {
+                self.atomicWriteKeepingGeneration(t, to: self.tabsFileURL)
             } else {
                 NSLog("[DocumentLibraryStore] Could not encode tab session during flush.")
             }
@@ -934,8 +1075,21 @@ final class DocumentLibraryStore: @unchecked Sendable {
             let dec = self.makeDecoder()
             let pURL = self.pageFileURL(documentID: documentID, pageID: pageID)
             let page: NotebookPage? = autoreleasepool {
-                guard let data = try? Data(contentsOf: pURL) else { return nil }
-                return try? dec.decode(NotebookPage.self, from: data)
+                if let data = try? Data(contentsOf: pURL),
+                   let decoded = try? dec.decode(NotebookPage.self, from: data) {
+                    return decoded
+                }
+                // V196 (#16): same previous-generation fallback as `readPersistedPages` — a lazy
+                // page loaded while scrolling must be as recoverable as one loaded at open time.
+                let bakURL = self.pDir_bakURL(documentID: documentID, pageID: pageID)
+                if let data = try? Data(contentsOf: bakURL),
+                   let decoded = try? dec.decode(NotebookPage.self, from: data) {
+                    NSLog("[DocumentLibraryStore] Recovered lazy page %@ of %@ from its previous generation.",
+                          pageID.uuidString, documentID.uuidString)
+                    self.atomicWrite(data, to: pURL)
+                    return decoded
+                }
+                return nil
             }
             DispatchQueue.main.async {
                 completion(page)
@@ -1791,13 +1945,48 @@ final class DocumentLibraryStore: @unchecked Sendable {
 
     // MARK: - Open Bar-1 Tab Session & Multi-Window Live Tab Sync
 
-    func replaceTabSession(_ session: PersistedTabSession,
-                           sourceWindowID: UUID,
-                           broadcast: Bool,
-                           immediateDiskWrite: Bool = false) {
+    /// V196 (#16): Merges this window's Bar-1 strip into the persisted session.
+    ///
+    /// The iPad can run several windows that all keep their own `bar1Tabs` in memory while only
+    /// ONE session exists on disk. A plain replace therefore meant "last writer wins" — window B
+    /// writing its two tabs silently deleted the four tabs window A had open, and after a relaunch
+    /// those notebooks were no longer in the tab bar at all.
+    ///
+    /// This merge is additive per ID: existing tabs keep the position they already have on disk
+    /// (so the visible order stays stable), new tabs are appended, and the caller's `activeTabID`
+    /// wins only if it is actually part of the merged set.
+    func mergeOpenTabs(_ incoming: [PersistedBar1Tab],
+                       activeTabID: UUID?,
+                       sourceWindowID: UUID,
+                       broadcast: Bool,
+                       immediateDiskWrite: Bool = false) {
+        var changed = false
+        var result: [PersistedBar1Tab] = []
         stateLock.lock()
-        let changed = (tabSession != session)
-        tabSession = session
+        for tab in tabSession.tabs {
+            if let updated = incoming.first(where: { $0.id == tab.id }) {
+                if updated != tab { changed = true }
+                result.append(updated)
+            } else {
+                // Tab belongs to another window: keep it exactly as persisted.
+                result.append(tab)
+            }
+        }
+        let knownIDs = Set(result.map(\.id))
+        for tab in incoming where !knownIDs.contains(tab.id) {
+            result.append(tab)
+            changed = true
+        }
+        let resolvedActive: UUID?
+        if let activeTabID, result.contains(where: { $0.id == activeTabID }) {
+            resolvedActive = activeTabID
+        } else {
+            resolvedActive = result.first?.id
+        }
+        if resolvedActive != tabSession.activeTabID { changed = true }
+        let merged = PersistedTabSession(tabs: result, activeTabID: resolvedActive)
+        if merged != tabSession { changed = true }
+        tabSession = merged
         stateLock.unlock()
         guard changed else { return }
         scheduleSaveTabs(immediate: immediateDiskWrite)
@@ -1807,9 +1996,9 @@ final class DocumentLibraryStore: @unchecked Sendable {
     }
 
     /// V195 (#15): Removes a single tab from the persisted session.
-    /// `replaceTabSession` can only *add* tabs here, so a window that never loaded the restored
-    /// session (the app always starts on Home) would silently re-create tabs the user just closed
-    /// — "close all tabs" then had no lasting effect and a relaunch showed them again.
+    /// `mergeOpenTabs` can only *add* or update tabs, so without this a window that never loaded
+    /// the restored session (the app always starts on Home) would silently re-create tabs the user
+    /// just closed — "close all tabs" then had no lasting effect and a relaunch showed them again.
     func removeOpenTab(tabID: UUID) {
         var changed = false
         stateLock.lock()

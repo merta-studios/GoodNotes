@@ -383,6 +383,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var pendingRemoteSyncPayload: DocumentRemoteSyncPayload?
     private var isApplyingRemoteSync = false
     private var isApplyingTabRestore = false
+    /// V196 (#16): True once this window has adopted `open_tabs_v1.json` (or legitimately owns an
+    /// empty session because the user closed every tab). Until then it has no authority over the
+    /// persisted tab strip and must never write it.
+    private var hasLoadedPersistedTabSession = false
     private var externalExportPages: [NotebookPage]?
     /// V190 (#14): Pinned viewport saved right before backgrounding so snapshot/trait cycles
     /// never shift scroll position or zoom when returning to the app.
@@ -36112,7 +36116,13 @@ extension NotebookView: UITextViewDelegate {
         // loaded lazily from `DocumentLibraryStore` (zero page preloading at startup!).
         let session = DocumentLibraryStore.shared.currentTabSession()
         guard !session.tabs.isEmpty else {
+            // V196 (#16): An empty session is the legitimate state after "close all tabs"
+            // (`closeBar1Tab` empties the store before this point). No tabs to restore — and this
+            // window now owns the (empty) session, so later writes are allowed again.
             bar1Tabs = []
+            hasLoadedPersistedTabSession = true
+            // An empty session is the truth here (the user closed every tab), so this window owns it.
+            DocumentLibraryStore.shared.enableTabSessionWrites()
             return
         }
         var restored: [Bar1TabItem] = []
@@ -36121,6 +36131,9 @@ extension NotebookView: UITextViewDelegate {
             restored.append(makeBar1TabItem(from: pt))
         }
         bar1Tabs = restored
+        // V196 (#16): From here on this window speaks for the persisted session and may write it.
+        hasLoadedPersistedTabSession = true
+        DocumentLibraryStore.shared.enableTabSessionWrites()
         for tab in restored {
             DocumentLibraryStore.shared.markDocumentPagesNotLoaded(tab.documentID)
         }
@@ -36559,11 +36572,23 @@ extension NotebookView: UITextViewDelegate {
     }
 
     private func persistTabSessionToStore(broadcast: Bool, immediate: Bool) {
+        // V196 (#16) SESSION GUARD: This window may never have restored the session (the app always
+        // starts on Home, and `initializeBar1TabsIfNeeded()` only runs once the editor is built).
+        // `bar1Tabs` is then EMPTY while the disk still records the tabs that were open, and any
+        // write in that state deleted them — so after a relaunch no tabs came back at all.
+        // A window that has not adopted the persisted session must never write it.
+        guard hasLoadedPersistedTabSession else {
+            NSLog("[NotebookView] Tab session not loaded in this window yet — refusing to persist.")
+            return
+        }
         let persisted = bar1Tabs.map { makePersistedTab(from: $0) }
         let activeID = bar1Tabs.contains(where: { $0.id == activeBar1TabID })
             ? activeBar1TabID : bar1Tabs.first?.id
-        DocumentLibraryStore.shared.replaceTabSession(
-            PersistedTabSession(tabs: persisted, activeTabID: activeID),
+        // V196 (#16): Merge instead of replace — another window's tabs must never be deleted just
+        // because this window wrote last. See `DocumentLibraryStore.mergeOpenTabs`.
+        DocumentLibraryStore.shared.mergeOpenTabs(
+            persisted,
+            activeTabID: activeID,
             sourceWindowID: windowInstanceID,
             broadcast: broadcast,
             immediateDiskWrite: immediate
@@ -37152,6 +37177,9 @@ extension NotebookView: UITextViewDelegate {
             documentID: closedItem.documentID,
             pageIndex: wasActive ? activePageIndex : closedItem.activePageIndex
         )
+        // V196 (#16): Closing a tab is a session edit — make sure this window has adopted the
+        // session first, otherwise the store would refuse the write and the tab would come back.
+        initializeBar1TabsIfNeeded()
         // V195 (#15): Remove it from the persisted SESSION too. Otherwise a window that never
         // loaded the session at launch (the app starts on Home) kept a stale copy and re-added the
         // tab on the next `persistTabSessionToStore`, so "closed tabs" came back after relaunch.
