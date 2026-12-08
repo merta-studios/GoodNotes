@@ -16335,7 +16335,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         DocumentLibraryStore.shared.appendPages(
             moving,
             toDocumentID: targetDocID,
-            sourceWindowID: windowSceneID ?? UUID()
+            sourceWindowID: UUID()
         ) { [weak self] _, _ in
             guard let self else { return }
             if let tabIdx = self.bar1Tabs.firstIndex(where: { $0.documentID == targetDocID }) {
