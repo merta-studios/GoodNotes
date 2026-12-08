@@ -949,7 +949,11 @@ final class DocumentLibraryStore: @unchecked Sendable {
                                   revision: revCopy,
                                   updatedAt: now)
         }
-        scheduleSaveIndex()
+        if dirtyPageIDs == nil {
+            scheduleSaveIndex(synchronous: true)
+        } else {
+            scheduleSaveIndex()
+        }
 
         if !hasCover && page0IsDirty && !unloadedPageIDs.contains(page0Snapshot.id) {
             regeneratePage0Thumbnail(documentID: documentID, page0: page0Snapshot, revision: newRevision)
@@ -1030,8 +1034,11 @@ final class DocumentLibraryStore: @unchecked Sendable {
                     }
                 }
                 autoreleasepool {
-                    if let data = try? enc.encode(page) {
+                    do {
+                        let data = try enc.encode(page)
                         self.atomicWrite(data, to: fileURL)
+                    } catch {
+                        NSLog("[DocumentLibraryStore] Failed to encode page %@: %@", page.id.uuidString, String(describing: error))
                     }
                 }
             }
@@ -1065,8 +1072,11 @@ final class DocumentLibraryStore: @unchecked Sendable {
             contentRevision: revision,
             updatedAt: updatedAt
         )
-        if let mData = try? enc.encode(manifest) {
+        do {
+            let mData = try enc.encode(manifest)
             atomicWrite(mData, to: manifestURL(for: documentID))
+        } catch {
+            NSLog("[DocumentLibraryStore] Failed to encode manifest for %@: %@", documentID.uuidString, String(describing: error))
         }
     }
 
