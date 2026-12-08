@@ -351,12 +351,13 @@ final class HomeMoveModalOverlay: UIView {
     private func appendChildren(of parentID: UUID?, depth: Int, includeDocs: Bool, into nodes: inout [TreeNode]) {
         let childFolders = HomeFolderStore.shared.folders(in: parentID, sortedBy: .alphabet)
         let childDocs = includeDocs
-            ? DocumentLibraryStore.shared.documents(in: parentID, sortedBy: .alphabet)
+            ? DocumentLibraryStore.shared.activeDocuments(in: parentID)
+                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             : []
 
         for folder in childFolders {
             let subFolders = HomeFolderStore.shared.folders(in: folder.id, sortedBy: .alphabet)
-            let subDocs = includeDocs ? DocumentLibraryStore.shared.documents(in: folder.id, sortedBy: .alphabet) : []
+            let subDocs = includeDocs ? DocumentLibraryStore.shared.activeDocuments(in: folder.id) : []
             let hasKids = !subFolders.isEmpty || !subDocs.isEmpty
             let expanded = hasKids && expandedFolderIDs.contains(folder.id)
             let check = canSelectFolder(folder.id)

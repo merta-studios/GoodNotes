@@ -1056,9 +1056,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
     private func presentCreateNotebookModal() {
         dismissPopovers(animated: false)
         activeNotebookModal?.removeFromSuperview()
-        let modal = HomeCreateNotebookModalOverlay(
-            initialTemplate: DocumentLibraryStore.shared.lastUsedNotebookTemplate
-        )
+        let modal = HomeCreateNotebookModalOverlay()
         modal.hostViewController = hostViewController ?? findNearestViewController()
         modal.onClose = { [weak self, weak modal] in
             if self?.activeNotebookModal === modal { self?.activeNotebookModal = nil }

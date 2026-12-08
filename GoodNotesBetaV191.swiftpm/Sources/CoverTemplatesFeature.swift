@@ -2320,7 +2320,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
     private func layoutImportPreview(width: CGFloat, height: CGFloat) {
         let pad: CGFloat = 24
         let dims = importDraft.map { $0.paperSize.dimensions(for: $0.orientation) } ?? (148, 210)
-        let aspect = max(0.35, min(2.4, CGFloat(dims.height / max(1, dims.width))))
+        let aspect = max(0.35, min(2.4, CGFloat(dims.1 / max(1, dims.0))))
         let maxW = min(220, width - pad * 2)
         let maxH: CGFloat = 250
         var fw = maxW, fh = fw * aspect
