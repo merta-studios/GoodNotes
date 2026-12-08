@@ -1,0 +1,21 @@
+name: runner probe (temporary)
+
+on:
+  push:
+    paths:
+      - '.github/workflows/runner-probe.yml'
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [macos-15, macos-14, macos-13]
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 12
+    steps:
+      - name: report
+        run: |
+          echo "PROBE label=${{ matrix.label }} host=$(hostname) start=$(date -u +%H:%M:%S)"
+          xcodebuild -version | head -1
+          echo "PROBE done ${{ matrix.label }} end=$(date -u +%H:%M:%S)"
