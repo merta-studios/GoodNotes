@@ -33,7 +33,10 @@ jobs:
     # macos-15 (Apple Silicon M1 3-core) is the fastest & lowest-cost standard
     # GitHub-hosted macOS runner for native iphoneos Release compilation.
     runs-on: macos-15
-    timeout-minutes: 15
+    # V193: A full -O Release build of the ~118k-line app plus IPA packaging does
+    # NOT fit into 15 minutes on the 3-core macos-15 runner. The V193 build was
+    # killed at 15m33s exactly at the old limit (run 48139200441, step 4 cancelled).
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
