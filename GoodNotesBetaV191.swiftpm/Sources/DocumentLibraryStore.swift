@@ -831,15 +831,27 @@ final class DocumentLibraryStore: @unchecked Sendable {
 
     private func readPagesFromDisk(for documentID: UUID) -> [NotebookPage] {
         let dec = makeDecoder()
+        let fm = FileManager.default
         let mURL = manifestURL(for: documentID)
-        guard let mData = try? Data(contentsOf: mURL),
-              let manifest = try? dec.decode(DocumentPageManifest.self, from: mData),
-              !manifest.pageIDs.isEmpty else {
+        var orderedIDs: [UUID] = []
+        if let mData = try? Data(contentsOf: mURL),
+           let manifest = try? dec.decode(DocumentPageManifest.self, from: mData),
+           !manifest.pageIDs.isEmpty {
+            orderedIDs = manifest.pageIDs
+        } else {
+            // Recovery: if manifest.json was lost or corrupted, recover any persisted page files.
+            let pDir = pagesFolderURL(for: documentID)
+            if let files = try? fm.contentsOfDirectory(at: pDir, includingPropertiesForKeys: [.contentModificationDateKey]) {
+                let jsonFiles = files.filter { $0.pathExtension == "json" }
+                orderedIDs = jsonFiles.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) }
+            }
+        }
+        guard !orderedIDs.isEmpty else {
             return [NotebookPage(strokes: [], template: .defaultBlankA5)]
         }
         var pages: [NotebookPage] = []
-        pages.reserveCapacity(manifest.pageIDs.count)
-        for pid in manifest.pageIDs {
+        pages.reserveCapacity(orderedIDs.count)
+        for pid in orderedIDs {
             let pURL = pageFileURL(documentID: documentID, pageID: pid)
             if let pData = try? Data(contentsOf: pURL),
                let page = try? dec.decode(NotebookPage.self, from: pData) {

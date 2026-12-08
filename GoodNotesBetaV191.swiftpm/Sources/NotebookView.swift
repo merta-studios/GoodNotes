@@ -36678,6 +36678,7 @@ extension NotebookView: UITextViewDelegate {
             persistTabSessionToStore(broadcast: false, immediate: true)
         }
         flushAutoSaveNow()
+        DocumentLibraryStore.shared.flushSynchronously()
     }
 
     @objc private func handleAppDidEnterBackground() {
