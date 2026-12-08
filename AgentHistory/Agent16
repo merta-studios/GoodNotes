@@ -1,0 +1,31 @@
+Agent16 — V194: IPA-Auslieferung und Runner-Diagnose
+
+1. Was in dieser Runde passiert ist
+   - V194 (Korrektur des V193-Schreibschutzes) gemergt: PR #285 -> e62f6cc.
+   - IPA-Rebuild ausgeloest: PR #286 (nur .github/ipa-build-trigger.txt) -> d502958.
+   - IPA erfolgreich gebaut: Run 48159601161, Artefakt "GoodNotesBetaV194-ipa", 6.893.125 Bytes.
+
+2. Die eigentliche Ursache der haengenden IPA-Builds (bewiesen, nicht geraten)
+   - GitHub hat fuer runs-on: macos-15 teils GAR KEINEN Runner zugewiesen.
+   - Beweis aus der Job-Annotation (Run 48152043241):
+       "The job was not acquired by Runner of type hosted even after multiple attempts"
+       "Due to capacity constraints, jobs targeting macOS arm64 runners may experience
+        longer queue times."
+   - Erkennungsmerkmal: steps=[] und runner_name="" bei gleichzeitig gesetzter started_at.
+   - Es war also weder ein Timeout (40 min stehen laengst) noch ein Codefehler.
+   - Messung per temporaerer Probe (Run 48157510245, Matrix):
+       macos-15 -> success, sofort (Runner 20:46:07)
+       macos-14 -> cancelled, 0 Schritte
+       macos-13 -> kein Runner, dauerhaft queued
+     => macos-15 ist der richtige Label und hat Kapazitaet, sobald sie frei ist.
+     => Ein reiner Neu-Trigger genuegt; kein Labelwechsel, keine Selbstbau-Runner.
+   - Die Probe-Workflow-Datei wurde nach der Messung wieder entfernt (Commit c5ad33a).
+
+3. Zeitwerte (Referenz fuer kuenftige Runden)
+   - Erfolgreicher IPA-Job: 20:57:11 -> 21:04:54 = 7m43s (6 Schritte, alle success).
+   - Erfolgreicher interaction-contracts-Job (V194, Run 48157527078): 2m53s, 14 Schritte.
+
+4. Was NICHT verifiziert ist
+   - Kein iPad-Laufzeittest. Die Persistenz-Verbesserung ist weiterhin nur am Code bewiesen.
+   - Der Artefakt-Download ist aus der Agenten-Sandbox nicht moeglich (Blob-Host gesperrt, EOF).
+     Download ueber die GitHub-UI: Actions -> Run 48159601161 -> Artifacts.
