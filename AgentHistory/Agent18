@@ -1,0 +1,61 @@
+Agent18 — V196: Tab-Sitzung verlaesslich speichern, Bibliothek/Cache geprueft
+
+Nutzeranforderung: offene Tabs muessen den Neustart ueberleben (5 offene Fächer -> nach Neustart
+wieder alle 5 da), Speichersystem komplett pruefen, Start darf nicht alle Dokumente laden.
+
+1. GEFUNDENE DEFEKTE (alle im Code belegt)
+   a) SITZUNGS-EIGENTUM FEHLTE
+      NotebookView wird erst gebaut, wenn der Editor zum ersten Mal geoeffnet wird
+      (NotebookHostViewController.loadView). Die App startet aber auf Home, also war
+      `bar1Tabs` leer, waehrend open_tabs_v1.json fuenf Tabs enthielt. Jeder
+      persistTabSessionToStore-Aufruf in diesem Zustand schrieb eine LEERE Leiste auf die
+      Platte -> nach dem Neustart keine Tabs mehr.
+      FIX: hasLoadedPersistedTabSession (View) + tabSessionWritable (Store). Ein Fenster darf
+      die Sitzung erst schreiben, nachdem initializeBar1TabsIfNeeded() sie uebernommen hat
+      (oder bewusst eine leere Sitzung besitzt, weil alle Tabs geschlossen wurden).
+   b) replaceTabSession = "letzter Schreiber gewinnt"
+      Zwei Fenster mit eigenen Tab-Leisten loeschten sich gegenseitig die Tabs.
+      FIX: mergeOpenTabs — additiv pro Tab-ID, bestehende Reihenfolge bleibt stabil.
+      replaceTabSession entfernt (0 Referenzen).
+   c) WIEDERHERSTELLUNG WAR EIN try?
+      Ein unlesbarer Byte setzte die Sitzung auf "keine Tabs offen", der naechste Save
+      schrieb diese Leere fest.
+      FIX: loadTabSessionFromDisk in vier Stufen: primaer -> .bak -> tolerantes
+      Einzel-Tab-Dekodieren -> Datei unangetastet lassen.
+   d) KEINE GENERATIONEN fuer die beiden Session-Dateien.
+      FIX: atomicWriteKeepingGeneration haelt open_tabs_v1.json.bak und
+      library_index_v1.json.bak.
+
+2. BIBLIOTHEK-SCHUTZ
+   libraryIndexUnreadable: Ist der Index unlesbar, wird er weder ueberschrieben
+   (scheduleSaveIndex + flushSynchronously) noch als "Bibliothek ist leer" behandelt.
+   Wichtig: eine ABSICHTLICH leere Bibliothek bleibt beschreibbar — dafuer wurde
+   LibraryIndexRead (missing/decoded/unreadable) eingefuehrt. Mein erster Entwurf hatte hier
+   einen Logikfehler (leere Bibliothek galt als unlesbar und haette den Index dauerhaft
+   gesperrt); vor dem Push korrigiert.
+
+3. SEITEN
+   - .bak-Rettung jetzt auch in loadSinglePage (lazy nachgeladene Seiten), nicht nur im
+     Voll-Read.
+   - Platzhalter-Snapshots koennen weiterhin nicht geschrieben werden (V195-Guard).
+
+4. CACHE / LASTEVERHALTEN GEPRUEFT (keine Aenderung noetig)
+   - Start: nur library_index_v1.json + open_tabs_v1.json, keine Seiten, keine Bilder.
+   - Thumbnails: NSCache 140 / 48 MB, In-Flight-Deduplizierung, pro Dokument nur Seite 0
+     (readSingleFirstPageFromDisk), Ergebnis als thumb_page0.jpg gecacht.
+   - Seiten: loadDocumentPages liest einzeln; loadDocumentPageSkeletons (Manifest + Fenster)
+     existiert, wird aber aktuell NICHT aufgerufen — dokumentiert, nicht umgebaut.
+   - PageRenderCache(maxEntries: 18); Cover-Caches 48 MB / 32 MB; Memory-Warning leert die
+     Render-Caches (handleNotebookMemoryWarning).
+   - Assets werden nie geloescht (kein Asset-Sweep vorhanden).
+
+5. CI-NACHWEIS
+   - interaction-contracts auf a1d1ed9: 0 error(s), 1 warning (ungenutzte fm-Variable,
+     danach entfernt).
+   - IPA Run 48176232213: success, 6/6 Schritte, 22:25:40 -> 22:30:26, 6.908.098 Bytes.
+
+6. OFFEN / EHRLICH
+   - Kein iPad-Laufzeittest.
+   - Szenarien zum Pruefen: (a) 5 Tabs offen + Neustart + eines der Fächer oeffnen ->
+     alle 5 Tabs wieder da; (b) alle Tabs zu + Neustart -> Leiste leer, Inhalt auf letzter
+     Seite rausgezoomt; (c) Gliederung setzen + Neustart.
