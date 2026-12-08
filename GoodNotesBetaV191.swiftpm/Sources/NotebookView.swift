@@ -4552,7 +4552,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pagesSidebar.onCopySelectedPages = { [weak self] indices in
             self?.copyPages(at: indices)
         }
-        pagesSidebar.onMoveSelectedPages = { [weak self] indices in
+        pagesSidebar.onMoveSelectedPages = { [weak self] indices, _ in
             self?.presentMovePagesModal(indices: indices)
         }
         pagesSidebar.onRotateSelectedPages = { [weak self] indices in
@@ -11980,36 +11980,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                              menuFor configuration: UIEditMenuConfiguration,
                              suggestedActions: [UIMenuElement]) -> UIMenu? {
         if !selectedIDs.isEmpty { return selectionActionsMenu() }
-        let canPaste = !clipboard.isEmpty || UIPasteboard.general.hasStrings || UIPasteboard.general.hasImages
         let paste = UIAction(title: "Einsetzen", image: UIImage(systemName: "doc.on.clipboard"),
-                             attributes: canPaste ? [] : [.disabled]) { [weak self] _ in
-            guard let self else { return }
+                             attributes: clipboard.isEmpty ? [.disabled] : []) { [weak self] _ in
+            guard let self, !self.clipboard.isEmpty else { return }
             self.pasteMenuVisible = false
-            if !self.clipboard.isEmpty {
-                self.select(.lasso)
-                self.performSelectionAction(.paste)
-            } else if let str = UIPasteboard.general.string, !str.isEmpty {
-                self.pasteSystemStringAsTextBox(str)
-            }
+            self.select(.lasso)
+            self.performSelectionAction(.paste)
         }
         return UIMenu(children: [paste])
-    }
-
-    private func pasteSystemStringAsTextBox(_ text: String) {
-        let before = captureUndoState()
-        let center = CGPoint(x: 0.5, y: 0.4)
-        var stroke = InkStroke.makeText(
-            at: center,
-            width: 0.45,
-            text: text,
-            formatting: TextToolPreferences.shared.formatting
-        )
-        stroke.pageIndex = activePageIndex
-        page.strokes.append(stroke)
-        commitSelectionMutation(before)
-        select(.lasso)
-        selectedIDs = [stroke.id]
-        updateSelectionOverlay()
     }
 
     func editMenuInteraction(_ interaction: UIEditMenuInteraction,
@@ -16331,7 +16309,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func presentMovePagesModal(indices: [Int]) {
         let valid = indices.filter { pages.indices.contains($0) }.sorted()
         guard !valid.isEmpty, let srcDocID = activeDocumentID else { return }
-        let preview = pages[valid[0]].template.previewImage(size: CGSize(width: 80, height: 104))
+        let preview = PageTemplateRenderer.previewImage(for: pages[valid[0]].template, size: CGSize(width: 80, height: 104))
         let modal = HomeMoveModalOverlay(mode: .pages(sourceDocumentID: srcDocID, pageCount: valid.count, previewImage: preview))
         modal.frame = bounds
         modal.onConfirmMovePages = { [weak self, weak modal] targetDocID in
@@ -16351,7 +16329,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let valid = indices.filter { pages.indices.contains($0) }.sorted()
         guard !valid.isEmpty else { return }
         let moving = valid.map { pages[$0] }
-        DocumentLibraryStore.shared.appendPages(moving, toDocument: targetDocID)
+        DocumentLibraryStore.shared.appendPages(moving, toDocumentID: targetDocID)
         if valid.count < pages.count {
             deletePages(at: valid)
         }

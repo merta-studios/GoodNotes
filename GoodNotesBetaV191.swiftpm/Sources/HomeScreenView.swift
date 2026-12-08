@@ -1057,12 +1057,13 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         dismissPopovers(animated: false)
         activeNotebookModal?.removeFromSuperview()
         let modal = HomeCreateNotebookModalOverlay()
+        modal.frame = bounds
         modal.hostViewController = hostViewController ?? findNearestViewController()
-        modal.onClose = { [weak self, weak modal] in
+        modal.onDismiss = { [weak self, weak modal] in
             if self?.activeNotebookModal === modal { self?.activeNotebookModal = nil }
-            modal?.dismissAnimated()
+            modal?.dismissAnimated {}
         }
-        modal.onCreate = { [weak self, weak modal] name, template, cover in
+        modal.onCreateNotebook = { [weak self, weak modal] name, template, cover in
             guard let self else { return }
             if self.activeNotebookModal === modal { self.activeNotebookModal = nil }
             let targetParent = self.currentFolderID
@@ -1080,8 +1081,9 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
                 self?.onOpenDocument?(created.id, sourceCard)
             }
         }
+        addSubview(modal)
         activeNotebookModal = modal
-        modal.presentAnimated(in: self)
+        modal.presentAnimated()
     }
 
     private func presentNotebookActionMenu(for doc: HomeDocumentItem, anchorView: UIView) {
