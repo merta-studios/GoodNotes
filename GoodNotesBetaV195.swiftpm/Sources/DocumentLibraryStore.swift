@@ -258,29 +258,39 @@ final class DocumentLibraryStore: @unchecked Sendable {
     }
     private var queuedPageWrites: [UUID: QueuedPageWrite] = [:]
 
-    /// V193 (#15): Document IDs whose pages are known NOT to be fully represented by an
-    /// in-memory `[NotebookPage]` (restored-but-not-yet-loaded tab, or a document that has
-    /// page files on disk without a manifest). No write for such a document may ever reach
-    /// `writePagesToDisk` with a structural (`dirtyPageIDs == nil`) dirty set, because that
-    /// write replaces the manifest and sweeps away the real page files.
-    private var pagesNotFullyLoaded: Set<UUID> = []
+    /// V195 (#15): POSITIVE load latch. A document's in-memory page array may only be treated
+    /// as the complete truth about that document once its real pages were read from disk.
+    ///
+    /// V193/V194 used the INVERSE ("not fully loaded" set), which silently defaulted every
+    /// unknown document to "fully loaded". Exactly that default caused the bug this version fixes:
+    /// after a relaunch every Bar-1 tab is restored lazily with NO pages, `saveActiveBar1TabState()`
+    /// then wrote the working placeholder array into the tab and flipped `hasLoadedPages = true`,
+    /// so `openDocument` short-circuited on the fast path and the editor showed one empty A5 sheet
+    /// instead of loading the notebook — while a document without open tabs always took the
+    /// loading path and was fine.
+    ///
+    /// The latch is now opt-in and is set by the store itself right after a genuinely complete
+    /// read, so a restored-but-never-loaded document can never be written structurally over its
+    /// own page files.
+    private var pagesFullyLoaded: Set<UUID> = []
 
-    func markPagesNotFullyLoaded(_ documentID: UUID) {
+    func markDocumentPagesLoaded(_ documentID: UUID) {
         stateLock.lock()
-        pagesNotFullyLoaded.insert(documentID)
+        pagesFullyLoaded.insert(documentID)
         stateLock.unlock()
     }
 
-    func markPagesFullyLoaded(_ documentID: UUID) {
+    func markDocumentPagesNotLoaded(_ documentID: UUID) {
         stateLock.lock()
-        pagesNotFullyLoaded.remove(documentID)
+        pagesFullyLoaded.remove(documentID)
         stateLock.unlock()
     }
 
+    /// `true` only after this document's complete page set was read from disk in THIS process.
     func arePagesFullyLoaded(_ documentID: UUID) -> Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
-        return !pagesNotFullyLoaded.contains(documentID)
+        return pagesFullyLoaded.contains(documentID)
     }
 
     private let rootURL: URL
@@ -373,6 +383,11 @@ final class DocumentLibraryStore: @unchecked Sendable {
 
     private func pageFileURL(documentID: UUID, pageID: UUID) -> URL {
         pagesFolderURL(for: documentID).appendingPathComponent("\(pageID.uuidString).json")
+    }
+
+    /// V195 (#15): Previous generation of a page file, written by `backupExistingPageFiles`.
+    private func pDir_bakURL(documentID: UUID, pageID: UUID) -> URL {
+        pagesFolderURL(for: documentID).appendingPathComponent("\(pageID.uuidString).json.bak")
     }
 
     private func coverFileURL(for id: UUID) -> URL {
@@ -507,7 +522,15 @@ final class DocumentLibraryStore: @unchecked Sendable {
         stateLock.lock()
         let snapshot = documents
         stateLock.unlock()
-        let writeBlock = { [weak self, indexFileURL] in
+        if synchronous {
+            // V195 (#15): The library index is the authority that decides which tabs survive the
+            // next launch (`loadIndexAndTabsFromDisk` filters `open_tabs_v1.json` against it). A
+            // newly created notebook is registered here BEFORE its authoring view persists the tab
+            // that points at it, so the tab used to be dropped on relaunch. Writing the session
+            // first makes the on-disk pair consistent in every ordering.
+            writeTabSessionSynchronously()
+        }
+        let writeBlock = { [weak self, indexFileURL, snapshot] in
             guard let self else { return }
             let enc = self.makeEncoder()
             if let data = try? enc.encode(snapshot) {
@@ -548,6 +571,41 @@ final class DocumentLibraryStore: @unchecked Sendable {
         }
         pendingTabSaveWork = work
         ioQueue.asyncAfter(deadline: .now() + 0.14, execute: work)
+    }
+
+    /// V195 (#15): Writes `open_tabs_v1.json` synchronously and verifies it. The tab session is
+    /// the only record that a notebook is currently OPEN — if it is lost, the notebook falls back
+    /// to "closed" state and the exact per-tab viewport cannot be restored.
+    private func writeTabSessionSynchronously() {
+        stateLock.lock()
+        let snapshot = tabSession
+        stateLock.unlock()
+        let enc = makeEncoder()
+        guard let data = try? enc.encode(snapshot) else {
+            NSLog("[DocumentLibraryStore] Could not encode tab session for synchronous write.")
+            return
+        }
+        atomicWrite(data, to: tabsFileURL)
+        verifyTabSessionOnDisk(expected: snapshot.tabs.count)
+    }
+
+    /// Cheap post-write check: the session file must exist, decode, and list the same tab count.
+    /// A failure is only logged — it must never block the user's work — but it makes silent
+    /// persistence loss visible in the device log instead of hiding behind `try?`.
+    private func verifyTabSessionOnDisk(expected count: Int) {
+        let dec = makeDecoder()
+        guard let data = try? Data(contentsOf: tabsFileURL) else {
+            NSLog("[DocumentLibraryStore] VERIFY FAILED: open_tabs_v1.json is missing after write.")
+            return
+        }
+        guard let session = try? dec.decode(PersistedTabSession.self, from: data) else {
+            NSLog("[DocumentLibraryStore] VERIFY FAILED: open_tabs_v1.json does not decode after write.")
+            return
+        }
+        if session.tabs.count != count {
+            NSLog("[DocumentLibraryStore] VERIFY: open_tabs_v1.json holds %ld of %ld tab(s).",
+                  session.tabs.count, count)
+        }
     }
 
     /// Blocks briefly until all queued background writes finish (called when entering background).
@@ -740,6 +798,9 @@ final class DocumentLibraryStore: @unchecked Sendable {
             }
         }
         scheduleSaveIndex(synchronous: true)
+        // V195 (#15): A brand-new notebook's initial page list IS the complete truth (this
+        // process just created it), so unlock structural writes before the first manifest write.
+        markDocumentPagesLoaded(docID)
         ioQueue.async {
             for (aid, img) in initialAssets {
                 self.writeAssetIfMissing(img, id: aid)
@@ -912,6 +973,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
                 at: pDir,
                 includingPropertiesForKeys: [.contentModificationDateKey]
             ) {
+                // `.bak` copies have the extension "bak" and are therefore never listed here.
                 let jsonFiles = files.filter { $0.pathExtension == "json" }.sorted { a, b in
                     let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]))?
                         .contentModificationDate ?? .distantPast
@@ -934,14 +996,27 @@ final class DocumentLibraryStore: @unchecked Sendable {
         var unreadable = 0
         for pid in orderedIDs {
             let pURL = pageFileURL(documentID: documentID, pageID: pid)
-            guard let pData = try? Data(contentsOf: pURL) else { unreadable += 1; continue }
-            guard let page = try? dec.decode(NotebookPage.self, from: pData) else {
-                unreadable += 1
-                NSLog("[DocumentLibraryStore] Could not decode page %@ of %@.",
-                      pid.uuidString, documentID.uuidString)
+            if let pData = try? Data(contentsOf: pURL),
+               let page = try? dec.decode(NotebookPage.self, from: pData) {
+                pages.append(page)
                 continue
             }
-            pages.append(page)
+            // V195 (#15): The live page file is missing or undecodable. Fall back to the previous
+            // generation (`<pageID>.json.bak`) that `backupExistingPageFiles` keeps, so a failed or
+            // interrupted write costs the last edit instead of the whole page.
+            let bakURL = pDir_bakURL(documentID: documentID, pageID: pid)
+            if let bakData = try? Data(contentsOf: bakURL),
+               let page = try? dec.decode(NotebookPage.self, from: bakData) {
+                NSLog("[DocumentLibraryStore] Recovered page %@ of %@ from its previous generation.",
+                      pid.uuidString, documentID.uuidString)
+                // Promote the recovered copy so the document is whole again on disk.
+                atomicWrite(bakData, to: pURL)
+                pages.append(page)
+                continue
+            }
+            unreadable += 1
+            NSLog("[DocumentLibraryStore] Could not decode page %@ of %@.",
+                  pid.uuidString, documentID.uuidString)
         }
         if unreadable > 0 {
             NSLog("[DocumentLibraryStore] %ld of %ld page file(s) of %@ were missing/unreadable.",
@@ -949,11 +1024,45 @@ final class DocumentLibraryStore: @unchecked Sendable {
         }
         // A document with known page IDs but zero readable files is an ERROR, not a blank
         // notebook. Returning `nil` here keeps every other page file on disk untouched.
-        return pages.isEmpty ? nil : pages
+        guard !pages.isEmpty else {
+            markDocumentPagesNotLoaded(documentID)
+            return nil
+        }
+        // V195 (#15): Only a COMPLETE read unlocks structural writes for this document. If even
+        // one page file was missing or unreadable the in-memory array is not the whole truth and
+        // must never replace `manifest.json`.
+        if unreadable == 0 {
+            markDocumentPagesLoaded(documentID)
+        } else {
+            markDocumentPagesNotLoaded(documentID)
+        }
+        return pages
     }
 
     private func readPagesFromDisk(for documentID: UUID) -> [NotebookPage] {
-        readPersistedPages(for: documentID) ?? [NotebookPage(strokes: [], template: .defaultBlankA5)]
+        if let loaded = readPersistedPages(for: documentID) { return loaded }
+        // V195 (#15): No readable page could be produced. For a genuinely new notebook that is
+        // fine (one blank sheet), but for a document that already HAS files on disk this is a
+        // read error — the blank sheet must never be saved over the real content, so the load
+        // latch stays closed and every structural write for it is refused.
+        if documentHasPersistedContent(documentID) {
+            NSLog("[DocumentLibraryStore] Document %@ has content on disk but nothing was readable — refusing to treat it as blank.",
+                  documentID.uuidString)
+        } else {
+            markDocumentPagesLoaded(documentID)
+        }
+        return [NotebookPage(strokes: [], template: .defaultBlankA5)]
+    }
+
+    /// True when the document folder already holds a manifest or at least one page file.
+    private func documentHasPersistedContent(_ documentID: UUID) -> Bool {
+        let fm = FileManager.default
+        if let d = try? Data(contentsOf: manifestURL(for: documentID)), !d.isEmpty { return true }
+        if let files = try? fm.contentsOfDirectory(at: pagesFolderURL(for: documentID),
+                                                   includingPropertiesForKeys: nil) {
+            return files.contains { $0.pathExtension == "json" }
+        }
+        return false
     }
 
     // MARK: - Incremental Per-Page Auto-Save & Cross-Window Live Sync
@@ -968,13 +1077,31 @@ final class DocumentLibraryStore: @unchecked Sendable {
                              refreshPage0Thumbnail: Bool = false,
                              sourceWindowID: UUID) {
         guard !pages.isEmpty else { return }
-        // V193 (#15) DATA-LOSS GUARD: never persist a snapshot for a document whose pages are
-        // known to be incompletely loaded. Structural saves would rewrite the manifest and delete
-        // every page file that this snapshot does not contain.
-        if dirtyPageIDs == nil, !arePagesFullyLoaded(documentID) {
-            NSLog("[DocumentLibraryStore] BLOCKED structural save for %@ — pages are not fully loaded.",
+        // V195 (#15) DATA-LOSS GUARD: a structural save rewrites `manifest.json` and sweeps away
+        // every page file the snapshot does not contain. It is therefore only allowed for a
+        // document whose COMPLETE page set was read from disk in this process.
+        //
+        // Note the deliberate downgrade instead of a hard refusal: when the pages are not known
+        // to be loaded we still persist the pages we DO have, but only as individual page files
+        // (`dirty  = all visible ids`), never as a new manifest and never with an orphan sweep.
+        // That keeps newly drawn ink safe without ever risking a manifest/delete on a document
+        // whose full page list this process has not seen.
+        // V195 (#15): If this document already HAS content on disk but its pages were never read
+        // into this process, the in-memory array is not the document — it is the placeholder sheet
+        // shown while loading. Writing it would create a bogus page file and could confuse the
+        // next load, so the save is refused (there is nothing real to persist at this point).
+        if !arePagesFullyLoaded(documentID), documentHasPersistedContent(documentID) {
+            NSLog("[DocumentLibraryStore] REFUSED save for %@ — pages not loaded, placeholder snapshot.",
                   documentID.uuidString)
             return
+        }
+        let effectiveDirty: Set<UUID>?
+        if dirtyPageIDs == nil, !arePagesFullyLoaded(documentID) {
+            NSLog("[DocumentLibraryStore] Structural save for %@ downgraded to per-page save — full page set not loaded in this process.",
+                  documentID.uuidString)
+            effectiveDirty = Set(pages.map(\.id))
+        } else {
+            effectiveDirty = dirtyPageIDs
         }
         let now = Date()
         let firstAspect = max(0.45, min(2.2, pages[0].template.aspectRatio))
@@ -987,27 +1114,36 @@ final class DocumentLibraryStore: @unchecked Sendable {
             documents[idx].updatedAt = now
             let oldCount = documents[idx].pageCount
             let oldAspect = documents[idx].firstPageAspectRatio
-            documents[idx].pageCount = pages.count
-            documents[idx].firstPageAspectRatio = firstAspect
+            // V195 (#15): page count & first-page aspect describe the WHOLE document. A partial
+            // snapshot (structural save downgraded above) must never overwrite them — otherwise a
+            // 13-page notebook would advertise 1 page in the library and `lastClosedPageIndex`
+            // would be clamped onto the placeholder.
+            if effectiveDirty == nil {
+                documents[idx].pageCount = pages.count
+                documents[idx].firstPageAspectRatio = firstAspect
+            }
             documents[idx].contentRevision &+= 1
             if documents[idx].contentRevision == 0 { documents[idx].contentRevision = 1 }
             newRevision = documents[idx].contentRevision
             hasCover = documents[idx].hasCover
-            shouldNotifyLibrary = (oldCount != pages.count) || abs(oldAspect - firstAspect) > 0.01
+            shouldNotifyLibrary = effectiveDirty == nil &&
+                ((oldCount != pages.count) || abs(oldAspect - firstAspect) > 0.01)
         } else {
             stateLock.unlock()
+            // V195 (#15): Loud instead of silent — a save that lands here would vanish.
+            NSLog("[DocumentLibraryStore] Save for unknown document %@ ignored.", documentID.uuidString)
             return
         }
         stateLock.unlock()
 
         let page0Snapshot = pages[0]
-        let page0IsDirty = refreshPage0Thumbnail || dirtyPageIDs == nil ||
-            (dirtyPageIDs?.contains(page0Snapshot.id) ?? false)
+        let page0IsDirty = refreshPage0Thumbnail || effectiveDirty == nil ||
+            (effectiveDirty?.contains(page0Snapshot.id) ?? false)
 
         // Capture snapshot of referenced images that are currently in memory so the background
         // queue can flush any newly-added assets to disk without touching UIKit off-thread.
         let pagesToInspect: [NotebookPage]
-        if let dirty = dirtyPageIDs {
+        if let dirty = effectiveDirty {
             pagesToInspect = pages.filter { dirty.contains($0.id) }
         } else {
             pagesToInspect = pages
@@ -1043,7 +1179,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
         stateLock.lock()
         queuedPageWrites[documentID] = QueuedPageWrite(
             pages: pages,
-            dirtyPageIDs: dirtyPageIDs,
+            dirtyPageIDs: effectiveDirty,
             unloadedPageIDs: unloadedPageIDs,
             revision: revCopy,
             updatedAt: now
@@ -1054,7 +1190,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
                 self.writeAssetIfMissing(image, id: assetID)
             }
             self.writePagesToDisk(pages,
-                                  dirtyPageIDs: dirtyPageIDs,
+                                  dirtyPageIDs: effectiveDirty,
                                   unloadedPageIDs: unloadedPageIDs,
                                   documentID: documentID,
                                   revision: revCopy,
@@ -1063,7 +1199,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
             self.queuedPageWrites.removeValue(forKey: documentID)
             self.stateLock.unlock()
         }
-        if dirtyPageIDs == nil {
+        if effectiveDirty == nil {
             scheduleSaveIndex(synchronous: true)
         } else {
             scheduleSaveIndex()
@@ -1079,7 +1215,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
             documentID: documentID,
             revision: newRevision,
             pages: pages,
-            dirtyPageIDs: dirtyPageIDs
+            dirtyPageIDs: effectiveDirty
         )
         DispatchQueue.main.async {
             NotificationCenter.default.post(
@@ -1114,11 +1250,18 @@ final class DocumentLibraryStore: @unchecked Sendable {
         let pDir = pagesFolderURL(for: documentID)
         try? fm.createDirectory(at: pDir, withIntermediateDirectories: true)
         let enc = makeEncoder()
+        // V195 (#15): A page file is only ever replaced after the NEW content has been written
+        // successfully, and the previous file is kept as `<pageID>.json.bak` until then. A full
+        // disk, a kill during the write, or a bad encode can therefore no longer destroy the last
+        // good copy of a page the user has drawn on.
+        backupExistingPageFiles(in: pDir, for: pages, dirtyPageIDs: dirtyPageIDs)
 
-        // V193 (#15): The destructive-write protection lives in `saveDocumentContent`
-        // (see the `pagesNotFullyLoaded` guard there). It is driven by the real load state of the
-        // document — NOT by the shape of the snapshot — because "page count dropped to 1 blank
-        // sheet" is also the legitimate result of the user deleting pages.
+        // V195 (#15): The manifest is the authority over which page files exist, and the orphan
+        // sweep below deletes everything it does not list. Therefore BOTH are gated on the single
+        // trustworthy fact we have: whether this process has read the document's complete page set
+        // from disk. Page FILES are still written regardless — new ink is never at risk — but a
+        // partially known page list can never redefine the document.
+        let completePageSet = arePagesFullyLoaded(documentID)
         let keepIDs = Set(pages.map(\.id))
         for page in pages {
             let fileURL = pDir.appendingPathComponent("\(page.id.uuidString).json")
@@ -1163,16 +1306,30 @@ final class DocumentLibraryStore: @unchecked Sendable {
         }
 
         // Remove orphaned page files when pages were deleted.
-        if dirtyPageIDs == nil,
+        if dirtyPageIDs == nil, completePageSet,
            let contents = try? fm.contentsOfDirectory(at: pDir, includingPropertiesForKeys: nil) {
             for url in contents where url.pathExtension == "json" {
                 let stem = url.deletingPathExtension().lastPathComponent
                 if let uuid = UUID(uuidString: stem), !keepIDs.contains(uuid) {
                     try? fm.removeItem(at: url)
+                    // V195 (#15): the previous generation of a truly deleted page goes too.
+                    try? fm.removeItem(at: pDir_bakURL(documentID: documentID, pageID: uuid))
                 }
             }
         }
 
+        guard completePageSet else {
+            // V195 (#15): A partial page set must not redefine the document, but bookmarks and
+            // outline titles of the pages we just wrote DO have to reach the manifest — that is
+            // what the lazy page skeletons read while off-screen pages are still unloaded.
+            patchManifestDimensions(for: documentID,
+                                    with: dims,
+                                    revision: revision,
+                                    updatedAt: updatedAt)
+            NSLog("[DocumentLibraryStore] Manifest for %@ patched per page — complete page set not loaded in this process.",
+                  documentID.uuidString)
+            return
+        }
         let dims = pages.map { pg in
             PersistedPageDimension(
                 id: pg.id,
@@ -1195,6 +1352,68 @@ final class DocumentLibraryStore: @unchecked Sendable {
             atomicWrite(mData, to: manifestURL(for: documentID))
         } catch {
             NSLog("[DocumentLibraryStore] Failed to encode manifest for %@: %@", documentID.uuidString, String(describing: error))
+        }
+    }
+
+    /// V195 (#15): Copies every page file that is about to be overwritten to `<pageID>.json.bak`
+    /// before the new content is encoded. Cheap (same folder, only dirty pages), and it turns a
+    /// failed or interrupted write into a recoverable situation instead of data loss.
+    private func backupExistingPageFiles(in pDir: URL,
+                                        for pages: [NotebookPage],
+                                        dirtyPageIDs: Set<UUID>?) {
+        let fm = FileManager.default
+        let candidates: [NotebookPage]
+        if let dirty = dirtyPageIDs {
+            candidates = pages.filter { dirty.contains($0.id) }
+        } else {
+            candidates = pages
+        }
+        for page in candidates {
+            let fileURL = pDir.appendingPathComponent("\(page.id.uuidString).json")
+            guard fm.fileExists(atPath: fileURL.path) else { continue }
+            let bakURL = pDir.appendingPathComponent("\(page.id.uuidString).json.bak")
+            // Only keep ONE generation: the previous content of the page being replaced.
+            try? fm.removeItem(at: bakURL)
+            try? fm.copyItem(at: fileURL, to: bakURL)
+        }
+    }
+
+    /// V195 (#15): Merges per-page metadata (bookmark flag, outline title, page size) into the
+    /// existing `manifest.json` WITHOUT touching the page order or the page count. This keeps the
+    /// outline and bookmark list correct for lazily restored documents, where a full manifest
+    /// rewrite would be destructive.
+    private func patchManifestDimensions(for documentID: UUID,
+                                         with dims: [PersistedPageDimension],
+                                         revision: UInt64,
+                                         updatedAt: Date) {
+        let dec = makeDecoder()
+        guard let mData = try? Data(contentsOf: manifestURL(for: documentID)),
+              var manifest = try? dec.decode(DocumentPageManifest.self, from: mData) else {
+            return
+        }
+        // Only patch pages that already belong to the document — never add or reorder.
+        let knownIDs = Set(manifest.pageIDs)
+        let patch = dims.filter { knownIDs.contains($0.id) }
+        guard !patch.isEmpty else { return }
+        var byID: [UUID: PersistedPageDimension] = [:]
+        for d in patch { byID[d.id] = d }
+        var dims2 = manifest.pageDimensions ?? []
+        var seen = Set<UUID>()
+        for i in dims2.indices {
+            if let updated = byID[dims2[i].id] {
+                dims2[i] = updated
+                seen.insert(dims2[i].id)
+            }
+        }
+        for d in patch where !seen.contains(d.id) {
+            dims2.append(d)
+        }
+        manifest.pageDimensions = dims2
+        manifest.contentRevision = revision
+        manifest.updatedAt = updatedAt
+        let enc = makeEncoder()
+        if let data = try? enc.encode(manifest) {
+            atomicWrite(data, to: manifestURL(for: documentID))
         }
     }
 
@@ -1505,7 +1724,9 @@ final class DocumentLibraryStore: @unchecked Sendable {
             changed = true
         }
         stateLock.unlock()
-        if changed { scheduleSaveIndex() }
+        // V195 (#15): Synchronously — the user may close the last tab and immediately kill the app.
+        // A dropped index write would lose the "reopen on this page" position.
+        if changed { scheduleSaveIndex(synchronous: true) }
     }
 
     /// Duplicates a notebook (all pages, manifest, optional cover & thumbnail) into `targetParentID`.
@@ -1583,6 +1804,25 @@ final class DocumentLibraryStore: @unchecked Sendable {
         if broadcast {
             postTabsChanged(sourceWindowID: sourceWindowID)
         }
+    }
+
+    /// V195 (#15): Removes a single tab from the persisted session.
+    /// `replaceTabSession` can only *add* tabs here, so a window that never loaded the restored
+    /// session (the app always starts on Home) would silently re-create tabs the user just closed
+    /// — "close all tabs" then had no lasting effect and a relaunch showed them again.
+    func removeOpenTab(tabID: UUID) {
+        var changed = false
+        stateLock.lock()
+        if tabSession.tabs.contains(where: { $0.id == tabID }) {
+            tabSession.tabs.removeAll { $0.id == tabID }
+            if tabSession.activeTabID == tabID {
+                tabSession.activeTabID = tabSession.tabs.first?.id
+            }
+            changed = true
+        }
+        stateLock.unlock()
+        guard changed else { return }
+        scheduleSaveTabs(immediate: true)
     }
 
     /// Updates viewport / UI flags of a single open tab without causing heavy tab-strip broadcasts.
