@@ -3,7 +3,7 @@ import PackageDescription
 import AppleProductTypes
 
 let package = Package(
-    name: "GoodNotesBetaV191",
+    name: "GoodNotesBetaV192",
     platforms: [.iOS("17.0")],
     products: [
         .iOSApplication(
