@@ -486,7 +486,8 @@ final class DocumentLibraryStore: @unchecked Sendable {
 
     private func loadIndexAndTabsFromDisk() {
         let dec = makeDecoder()
-        let fm = FileManager.default
+        // V196 (#16): `FileManager` is only needed further down (orphan recovery); the unused local
+        // here produced the single compiler warning in the contracts run.
         let indexBackupURL = URL(fileURLWithPath: indexFileURL.path + ".bak")
         // V196 (#16): Distinguish three outcomes, because they need very different handling:
         //   .missing    – first launch, nothing on disk            -> empty library, safe to write
@@ -529,6 +530,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
         // an interrupted termination before `library_index_v1.json` flushed.
         let knownIDs = Set(documents.map(\.id))
         var recoveredAny = false
+        let fm = FileManager.default
         if let subdirs = try? fm.contentsOfDirectory(at: documentsDirURL, includingPropertiesForKeys: nil) {
             for dir in subdirs {
                 guard let docID = UUID(uuidString: dir.lastPathComponent),
