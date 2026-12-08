@@ -1,0 +1,3278 @@
+import UIKit
+
+// MARK: - V185–V189 (#2, #10, #16–#19, #22): Home Screen ("GoodNotes Advanced") + Persistent Folder System
+
+/// Filter options presented in the Home Screen filter bubble popover.
+/// Functional in V189 (#22); always resets back to `.all` when returning to Home.
+enum HomeDocumentFilter: String, CaseIterable {
+    case all = "Alle"
+    case favorites = "Favoriten"
+    case documents = "Dokumente"
+    case folders = "Ordner"
+}
+
+/// Start screen shown at app launch and when returning from the Editor.
+/// Keeps the Editor and all open tabs resident in memory while Home is visible.
+/// V191: Plain white/dark rounded lower sheet over lightly green fog/waves header,
+/// top-right larger Einstellungen button, responsive toolbar (Suchen UI-only, functional Auswählen,
+/// Filter, Neu), multi-drag batch move, square tree "Bewegen" modal, and full Dark Mode.
+final class HomeScreenView: UIView, UIScrollViewDelegate {
+    var onOpenDocument: ((UUID, UIView?) -> Void)?
+    var onExportDocument: ((HomeDocumentItem) -> Void)?
+    var onTapSettings: (() -> Void)?
+    weak var hostViewController: UIViewController?
+
+    private enum HomeGridEntry {
+        case folder(HomeFolderItem)
+        case document(HomeDocumentItem)
+
+        var id: UUID {
+            switch self {
+            case .folder(let f): return f.id
+            case .document(let d): return d.id
+            }
+        }
+        var name: String {
+            switch self {
+            case .folder(let f): return f.name
+            case .document(let d): return d.name
+            }
+        }
+        var isFavorite: Bool {
+            switch self {
+            case .folder(let f): return f.isFavorite
+            case .document(let d): return d.isFavorite
+            }
+        }
+        var createdAt: Date {
+            switch self {
+            case .folder(let f): return f.createdAt
+            case .document(let d): return d.createdAt
+            }
+        }
+        var updatedAt: Date {
+            switch self {
+            case .folder(let f): return f.updatedAt
+            case .document(let d): return d.updatedAt
+            }
+        }
+        var isFolder: Bool {
+            if case .folder = self { return true }
+            return false
+        }
+    }
+
+    private let scrollView = UIScrollView()
+    private let contentView = UIView()
+
+    /// V189 (#2): Aerial monochrome white-and-gray ocean waves header backdrop + seamless overscroll extension.
+    private let headerExtensionView = HomeOceanWavesBackdropView()
+    private let headerBandView = UIView()
+    private let headerOceanView = HomeOceanWavesBackdropView()
+    private let headerDivider = UIView()
+
+    /// V191 (#7): Plain white (or dark surface in Dark Mode) lower sheet with rounded top corners.
+    private let lowerSheetView = UIView()
+    private let lowerSheetTopHairline = UIView()
+    /// Legacy slime backdrop retained only hidden for binary compatibility.
+    private let slimeBackdropView = HomeSlimeBackdropView()
+
+    /// V189 (#2) / V191 (#12): True optical monochrome Liquid Glass "Hello" script title (2 lines when narrow).
+    private let titleHost = HomeLiquidGlassTitleView()
+    private let subtitleLabel = UILabel()
+
+    /// V191 (#12): Larger standalone Liquid Glass `Einstellungen` button pinned to very top right.
+    private let settingsPillContainer = UIView()
+    private var settingsGlassView: UIVisualEffectView?
+    private let settingsButton = HomeSquareIconButton(assetName: "G15SettingsGreen", tintWithInk: false, iconSide: 25)
+
+    /// Normal toolbar host ("Dokumente" + horizontally scrollable responsive pills).
+    private let normalToolbarHost = UIView()
+    private let documentsHeadingLabel = UILabel()
+    private let toolbarScrollView = UIScrollView()
+
+    /// V191 (#12): Search pill (UI only — no search logic wired yet).
+    private let searchPillContainer = UIView()
+    private var searchGlassView: UIVisualEffectView?
+    private let searchIconView = UIImageView()
+    private let searchField = UITextField()
+    private let searchCompactButton = HomeSquareIconButton(assetName: "B04SearchGreen", tintWithInk: false, iconSide: 19)
+
+    /// V191 (#12): Functional `Auswählen` pill.
+    private let selectPillContainer = UIView()
+    private var selectGlassView: UIVisualEffectView?
+    private let selectButton = HomeLabeledIconButton(assetName: "B04SelectGreen", title: "Auswählen")
+
+    private let filterPillContainer = UIView()
+    private var filterGlassView: UIVisualEffectView?
+    private let filterButton = HomeLabeledIconButton(assetName: "B03FilterGreen", title: HomeDocumentFilter.all.rawValue)
+
+    private let newPillContainer = UIView()
+    private var newGlassView: UIVisualEffectView?
+    private let newButton = HomeLabeledIconButton(assetName: "B03PlusGreen", title: "Neu")
+
+    /// V191 (#12): Crossfaded `Auswählen` mode toolbar spanning from `Dokumente` to the right edge.
+    private let selectionToolbarHost = UIView()
+    private let selectAllPillContainer = UIView()
+    private var selectAllGlassView: UIVisualEffectView?
+    private let selectAllButton = HomeLabeledIconButton(assetName: "", title: "Alle", systemSymbol: "checkmark.circle")
+    private let selectionCountLabel = UILabel()
+    private let selectionActionsScroll = UIScrollView()
+    private let selCopyPillContainer = UIView()
+    private var selCopyGlassView: UIVisualEffectView?
+    private let selCopyButton = HomeLabeledIconButton(assetName: "B01Copy", title: "Kopieren")
+    private let selMovePillContainer = UIView()
+    private var selMoveGlassView: UIVisualEffectView?
+    private let selMoveButton = HomeLabeledIconButton(assetName: "B04MoveBookGreen", title: "Bewegen")
+    private let selDeletePillContainer = UIView()
+    private var selDeleteGlassView: UIVisualEffectView?
+    private let selDeleteButton = HomeLabeledIconButton(assetName: "B01Delete", title: "Papierkorb", isDestructive: true)
+    private let selDonePillContainer = UIView()
+    private var selDoneGlassView: UIVisualEffectView?
+    private let selDoneButton = HomeSquareIconButton(assetName: "", tintWithInk: false, iconSide: 19, systemSymbol: "checkmark", symbolWeight: .bold, symbolColor: .white)
+
+    /// V191 (#12): Selection state + batch copy clipboard.
+    private var isSelectionMode = false
+    private var selectedFolderIDs: Set<UUID> = []
+    private var selectedDocumentIDs: Set<UUID> = []
+    private var copiedBatchFolderIDs: [UUID] = []
+    private var copiedBatchDocumentIDs: [UUID] = []
+    private var isCompactToolbarIcons = false
+
+    /// V189 (#18): Folder stage below the "Dokumente" toolbar with calm transitions & unclipped GlassBackButton.
+    private let folderClipView = UIView()
+    private let folderStageView = UIView()
+    private let subfolderHeaderView = UIView()
+    private let backButton = GlassBackButton(frame: .zero)
+    private let breadcrumbScrollView = UIScrollView()
+    private var breadcrumbViews: [UIView] = []
+    private var isNavigatingFolder = false
+
+    private let emptyStateLabel = UILabel()
+    private var gridCells: [UIView] = []
+    private var cellByID: [UUID: HomeFolderCellView] = [:]
+    private var docCellByID: [UUID: HomeNotebookCellView] = [:]
+
+    /// Subtle transient feedback toast (e.g. copy/paste confirmation).
+    private let toastLabel = UILabel()
+    private var toastWorkItem: DispatchWorkItem?
+
+    private var currentFolderID: UUID? = nil
+    private var selectedFilter: HomeDocumentFilter = .all
+    private var selectedSort: HomeDocumentSort = HomeDocumentSort.persisted
+
+    /// V189–V190 (#22/#13): Session-frozen ordering per folder level (`nil` key = root via sentinel UUID).
+    /// Populated lazily from `selectedSort` ONLY when opening the Home Screen — edits never re-sort live!
+    private static let rootOrderKey = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+    private var displayedOrderByParent: [UUID: [UUID]] = [:]
+
+    private weak var activeFilterPopover: HomeFilterPopoverOverlay?
+    private weak var activeNewPopover: HomeNewItemPopoverOverlay?
+    private weak var activeFolderMenu: HomeFolderActionMenuOverlay?
+    private weak var activeFolderMenuAnchor: UIView?
+    private weak var activeNotebookMenu: HomeNotebookActionMenuOverlay?
+    private weak var activeNotebookMenuAnchor: UIView?
+    private weak var activeFolderModal: HomeFolderEditorModalOverlay?
+    private weak var activeNotebookModal: HomeCreateNotebookModalOverlay?
+    private weak var activeMoveModal: HomeMoveModalOverlay?
+    private weak var activeDocumentEditModal: DocumentEditModalOverlayView?
+
+    private var isSearchExpandedInCompact = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isMultipleTouchEnabled = true
+
+        scrollView.alwaysBounceVertical = true
+        scrollView.showsVerticalScrollIndicator = true
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.delegate = self
+        scrollView.backgroundColor = .clear
+        addSubview(scrollView)
+
+        contentView.backgroundColor = .clear
+        scrollView.addSubview(contentView)
+
+        // Seamless pull-down ocean waves extension above y = 0.
+        contentView.addSubview(headerExtensionView)
+
+        headerBandView.backgroundColor = .clear
+        headerBandView.clipsToBounds = true
+        contentView.addSubview(headerBandView)
+
+        headerBandView.addSubview(headerOceanView)
+        headerBandView.addSubview(titleHost)
+
+        subtitleLabel.text = "Alles kostenlos. Erweiterte Funktionen."
+        subtitleLabel.font = AppTheme.futuraMedium(14.5)
+        subtitleLabel.textAlignment = .center
+        subtitleLabel.isUserInteractionEnabled = false
+        subtitleLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
+        subtitleLabel.layer.shadowRadius = 4
+        headerBandView.addSubview(subtitleLabel)
+
+        // V191 (#7): Replace legacy slime backdrop with a clean white/dark sheet with rounded top corners.
+        slimeBackdropView.isHidden = true
+        headerDivider.isHidden = true
+
+        lowerSheetView.layer.cornerRadius = 28
+        lowerSheetView.layer.cornerCurve = .continuous
+        lowerSheetView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        lowerSheetView.layer.shadowColor = UIColor.black.cgColor
+        lowerSheetView.layer.shadowRadius = 18
+        lowerSheetView.layer.shadowOffset = CGSize(width: 0, height: -4)
+        lowerSheetView.isUserInteractionEnabled = false
+        contentView.addSubview(lowerSheetView)
+
+        lowerSheetTopHairline.isUserInteractionEnabled = false
+        lowerSheetTopHairline.layer.cornerRadius = 28
+        lowerSheetTopHairline.layer.cornerCurve = .continuous
+        lowerSheetTopHairline.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        lowerSheetTopHairline.layer.borderWidth = 0.75
+        lowerSheetTopHairline.backgroundColor = .clear
+        lowerSheetView.addSubview(lowerSheetTopHairline)
+
+        // V191 (#12): Larger standalone Liquid Glass `Einstellungen` button at very top right.
+        configureGlassPill(container: settingsPillContainer, storage: &settingsGlassView, cornerRadius: 25)
+        settingsButton.layer.cornerRadius = 25
+        settingsButton.accessibilityLabel = "Einstellungen"
+        settingsButton.addTarget(self, action: #selector(settingsTapped), for: .touchUpInside)
+        settingsPillContainer.addSubview(settingsButton)
+        addSubview(settingsPillContainer)
+
+        // Normal lower toolbar host ("Dokumente" + horizontally scrollable pills).
+        normalToolbarHost.backgroundColor = .clear
+        normalToolbarHost.clipsToBounds = false
+        contentView.addSubview(normalToolbarHost)
+
+        // V191 (#12): No tapping at the top to navigate back a folder — back button only!
+        documentsHeadingLabel.text = "Dokumente"
+        documentsHeadingLabel.font = AppTheme.futuraDemi(26.0)
+        documentsHeadingLabel.isUserInteractionEnabled = false
+        normalToolbarHost.addSubview(documentsHeadingLabel)
+
+        toolbarScrollView.showsHorizontalScrollIndicator = false
+        toolbarScrollView.showsVerticalScrollIndicator = false
+        toolbarScrollView.clipsToBounds = false
+        toolbarScrollView.backgroundColor = .clear
+        normalToolbarHost.addSubview(toolbarScrollView)
+
+        // Search pill (UI only — no search logic per V191 #12).
+        configureGlassPill(container: searchPillContainer, storage: &searchGlassView, cornerRadius: 21)
+        searchIconView.contentMode = .scaleAspectFit
+        searchIconView.isUserInteractionEnabled = false
+        searchPillContainer.addSubview(searchIconView)
+        searchField.font = AppTheme.futuraMedium(14.0)
+        searchField.borderStyle = .none
+        searchField.clearButtonMode = .whileEditing
+        searchField.returnKeyType = .search
+        searchField.autocorrectionType = .no
+        searchField.accessibilityLabel = "Suchen"
+        searchField.addTarget(self, action: #selector(searchFieldDidEnd), for: .editingDidEndOnExit)
+        searchPillContainer.addSubview(searchField)
+        searchCompactButton.accessibilityLabel = "Suchen"
+        searchCompactButton.isHidden = true
+        searchCompactButton.addTarget(self, action: #selector(searchCompactTapped), for: .touchUpInside)
+        searchPillContainer.addSubview(searchCompactButton)
+        toolbarScrollView.addSubview(searchPillContainer)
+
+        // Functional `Auswählen` pill.
+        configureGlassPill(container: selectPillContainer, storage: &selectGlassView, cornerRadius: 21)
+        selectButton.accessibilityLabel = "Auswählen"
+        selectButton.addTarget(self, action: #selector(enterSelectionModeTapped), for: .touchUpInside)
+        selectPillContainer.addSubview(selectButton)
+        toolbarScrollView.addSubview(selectPillContainer)
+
+        configureGlassPill(container: filterPillContainer, storage: &filterGlassView, cornerRadius: 21)
+        filterButton.accessibilityLabel = "Filter: \(selectedFilter.rawValue)"
+        filterButton.addTarget(self, action: #selector(filterTapped), for: .touchUpInside)
+        filterPillContainer.addSubview(filterButton)
+        toolbarScrollView.addSubview(filterPillContainer)
+
+        configureGlassPill(container: newPillContainer, storage: &newGlassView, cornerRadius: 21)
+        newButton.accessibilityLabel = "Neu"
+        newButton.addTarget(self, action: #selector(newTapped), for: .touchUpInside)
+        newPillContainer.addSubview(newButton)
+        toolbarScrollView.addSubview(newPillContainer)
+
+        // V191 (#12): Selection mode toolbar (crossfades cleanly over normalToolbarHost).
+        selectionToolbarHost.backgroundColor = .clear
+        selectionToolbarHost.clipsToBounds = false
+        selectionToolbarHost.alpha = 0
+        selectionToolbarHost.isHidden = true
+        contentView.addSubview(selectionToolbarHost)
+
+        configureGlassPill(container: selectAllPillContainer, storage: &selectAllGlassView, cornerRadius: 21)
+        selectAllButton.accessibilityLabel = "Alle auswählen"
+        selectAllButton.addTarget(self, action: #selector(toggleSelectAllTapped), for: .touchUpInside)
+        selectAllPillContainer.addSubview(selectAllButton)
+        selectionToolbarHost.addSubview(selectAllPillContainer)
+
+        selectionCountLabel.font = AppTheme.futuraDemi(14.5)
+        selectionCountLabel.textAlignment = .left
+        selectionCountLabel.lineBreakMode = .byTruncatingTail
+        selectionToolbarHost.addSubview(selectionCountLabel)
+
+        selectionActionsScroll.showsHorizontalScrollIndicator = false
+        selectionActionsScroll.showsVerticalScrollIndicator = false
+        selectionActionsScroll.clipsToBounds = false
+        selectionActionsScroll.backgroundColor = .clear
+        selectionToolbarHost.addSubview(selectionActionsScroll)
+
+        configureGlassPill(container: selCopyPillContainer, storage: &selCopyGlassView, cornerRadius: 21)
+        selCopyButton.accessibilityLabel = "Auswahl kopieren"
+        selCopyButton.addTarget(self, action: #selector(copySelectionTapped), for: .touchUpInside)
+        selCopyPillContainer.addSubview(selCopyButton)
+        selectionActionsScroll.addSubview(selCopyPillContainer)
+
+        configureGlassPill(container: selMovePillContainer, storage: &selMoveGlassView, cornerRadius: 21)
+        selMoveButton.accessibilityLabel = "Auswahl bewegen"
+        selMoveButton.addTarget(self, action: #selector(moveSelectionTapped), for: .touchUpInside)
+        selMovePillContainer.addSubview(selMoveButton)
+        selectionActionsScroll.addSubview(selMovePillContainer)
+
+        configureGlassPill(container: selDeletePillContainer, storage: &selDeleteGlassView, cornerRadius: 21)
+        selDeleteButton.accessibilityLabel = "In den Papierkorb"
+        selDeleteButton.addTarget(self, action: #selector(deleteSelectionTapped), for: .touchUpInside)
+        selDeletePillContainer.addSubview(selDeleteButton)
+        selectionActionsScroll.addSubview(selDeletePillContainer)
+
+        configureGlassPill(container: selDonePillContainer, storage: &selDoneGlassView, cornerRadius: 21)
+        selDoneButton.backgroundColor = AppTheme.penSelection
+        selDoneButton.accessibilityLabel = "Auswahl beenden"
+        selDoneButton.addTarget(self, action: #selector(exitSelectionModeTapped), for: .touchUpInside)
+        selDonePillContainer.addSubview(selDoneButton)
+        selectionToolbarHost.addSubview(selDonePillContainer)
+
+        // Folder stage (horizontally clipped only inside generous bounds so GlassBackButton shadow is never cut off!).
+        folderClipView.backgroundColor = .clear
+        folderClipView.clipsToBounds = true
+        contentView.addSubview(folderClipView)
+
+        folderStageView.backgroundColor = .clear
+        folderClipView.addSubview(folderStageView)
+
+        subfolderHeaderView.backgroundColor = .clear
+        subfolderHeaderView.clipsToBounds = false
+        subfolderHeaderView.isHidden = true
+        folderStageView.addSubview(subfolderHeaderView)
+
+        // V189 (#18) / V191 (#12): Liquid Glass back button — ONLY way to go up; NO drag-out drop!
+        backButton.setSymbol(name: "chevron.left", pointSize: 14.0, weight: .semibold)
+        backButton.accessibilityLabel = "Zurück"
+        backButton.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
+        subfolderHeaderView.addSubview(backButton)
+
+        breadcrumbScrollView.showsHorizontalScrollIndicator = false
+        breadcrumbScrollView.showsVerticalScrollIndicator = false
+        breadcrumbScrollView.backgroundColor = .clear
+        breadcrumbScrollView.alwaysBounceHorizontal = false
+        subfolderHeaderView.addSubview(breadcrumbScrollView)
+
+        emptyStateLabel.font = AppTheme.futuraMedium(15.5)
+        emptyStateLabel.textAlignment = .center
+        emptyStateLabel.numberOfLines = 2
+        emptyStateLabel.isUserInteractionEnabled = false
+        folderStageView.addSubview(emptyStateLabel)
+
+        // Transient pill toast for Copy / Paste feedback
+        toastLabel.font = AppTheme.futuraDemi(13.5)
+        toastLabel.textAlignment = .center
+        toastLabel.layer.cornerRadius = 16
+        toastLabel.layer.cornerCurve = .continuous
+        toastLabel.clipsToBounds = true
+        toastLabel.alpha = 0
+        toastLabel.isUserInteractionEnabled = false
+        addSubview(toastLabel)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.refreshTheme()
+        }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleLibraryDidChange(_:)),
+            name: DocumentLibraryStore.libraryDidChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleThumbnailDidUpdate(_:)),
+            name: DocumentLibraryStore.thumbnailDidUpdateNotification,
+            object: nil
+        )
+        refreshTheme()
+        applySortOnHomeOpen()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func handleLibraryDidChange(_ note: Notification) {
+        if Thread.isMainThread {
+            syncFolderCells(animated: true)
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.syncFolderCells(animated: true) }
+        }
+    }
+
+    @objc private func handleThumbnailDidUpdate(_ note: Notification) {
+        guard let docID = note.userInfo?[DocumentLibraryStore.documentIDKey] as? UUID else { return }
+        let refresh = { [weak self] in
+            guard let self,
+                  let cell = self.docCellByID[docID],
+                  let fresh = DocumentLibraryStore.shared.document(withID: docID) else { return }
+            cell.configure(with: fresh)
+            cell.requestThumbnailIfNeeded(force: true)
+        }
+        if Thread.isMainThread { refresh() } else { DispatchQueue.main.async(execute: refresh) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    private func makeAdaptiveGlassEffect() -> UIVisualEffect {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let glass = UIGlassEffect()
+            glass.isInteractive = true
+            return glass
+        }
+        #endif
+        return UIBlurEffect(style: traitCollection.userInterfaceStyle == .dark
+            ? .systemThinMaterialDark
+            : .systemChromeMaterialLight)
+    }
+
+    private func configureGlassPill(container: UIView, storage: inout UIVisualEffectView?, cornerRadius: CGFloat = 21) {
+        container.backgroundColor = .clear
+        container.layer.cornerRadius = cornerRadius
+        container.layer.cornerCurve = .continuous
+        container.layer.shadowColor = UIColor.black.cgColor
+        container.layer.shadowOpacity = 0.11
+        container.layer.shadowRadius = 10
+        container.layer.shadowOffset = CGSize(width: 0, height: 3)
+
+        let glassView = UIVisualEffectView(effect: makeAdaptiveGlassEffect())
+        glassView.layer.cornerRadius = cornerRadius
+        glassView.layer.cornerCurve = .continuous
+        glassView.clipsToBounds = true
+        glassView.isUserInteractionEnabled = false
+        glassView.layer.borderWidth = 0.65
+        container.addSubview(glassView)
+        storage = glassView
+    }
+
+    private func refreshTheme() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        // V191 (#7 & #21): Full Home Screen Dark Mode + crisp plain white / dark rounded lower sheet.
+        backgroundColor = dark
+            ? UIColor(red: 0.086, green: 0.090, blue: 0.098, alpha: 1.0)
+            : UIColor.white
+
+        lowerSheetView.backgroundColor = dark
+            ? UIColor(red: 0.095, green: 0.099, blue: 0.108, alpha: 1.0)
+            : UIColor.white
+        lowerSheetView.layer.shadowOpacity = dark ? 0.36 : 0.09
+        lowerSheetTopHairline.layer.borderColor = (dark ? UIColor.white : UIColor.black)
+            .withAlphaComponent(dark ? 0.12 : 0.055).cgColor
+
+        headerExtensionView.updateTheme(isDark: dark)
+        headerOceanView.updateTheme(isDark: dark)
+        titleHost.updateTheme(isDark: dark)
+
+        subtitleLabel.textColor = dark
+            ? UIColor(white: 0.90, alpha: 0.92)
+            : UIColor(red: 0.11, green: 0.18, blue: 0.14, alpha: 0.84)
+        subtitleLabel.layer.shadowColor = (dark ? UIColor.black : UIColor.white).cgColor
+        subtitleLabel.layer.shadowOpacity = dark ? 0.65 : 0.85
+
+        documentsHeadingLabel.textColor = dark
+            ? UIColor(white: 0.97, alpha: 1.0)
+            : UIColor(white: 0.10, alpha: 1.0)
+        selectionCountLabel.textColor = dark
+            ? UIColor(white: 0.78, alpha: 1.0)
+            : UIColor(white: 0.36, alpha: 1.0)
+
+        let searchAsset = dark ? "B04SearchWhite" : "B04SearchBlack"
+        searchIconView.image = UIImage(named: searchAsset, in: .module, compatibleWith: traitCollection)?
+            .withRenderingMode(.alwaysOriginal)
+            ?? UIImage(systemName: "magnifyingglass")?.withTintColor(dark ? .white : .black, renderingMode: .alwaysOriginal)
+        searchIconView.alpha = dark ? 0.78 : 0.56
+        searchField.textColor = dark ? UIColor(white: 0.96, alpha: 1.0) : UIColor(white: 0.11, alpha: 1.0)
+        searchField.tintColor = AppTheme.penSelection
+        searchField.attributedPlaceholder = NSAttributedString(
+            string: "Suchen",
+            attributes: [
+                .foregroundColor: (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.44 : 0.38),
+                .font: AppTheme.futuraMedium(14.0),
+            ]
+        )
+
+        let style: UIUserInterfaceStyle = dark ? .dark : .light
+        let pillBg = dark
+            ? UIColor(red: 0.155, green: 0.162, blue: 0.174, alpha: 0.84)
+            : UIColor(red: 0.955, green: 0.962, blue: 0.960, alpha: 0.88)
+        let pillBorder = (dark ? UIColor.white : UIColor.black)
+            .withAlphaComponent(dark ? 0.17 : 0.08).cgColor
+        let allGlass: [UIVisualEffectView] = [
+            settingsGlassView, searchGlassView, selectGlassView, filterGlassView, newGlassView,
+            selectAllGlassView, selCopyGlassView, selMoveGlassView, selDeleteGlassView, selDoneGlassView,
+        ].compactMap { $0 }
+        for gv in allGlass {
+            gv.overrideUserInterfaceStyle = style
+            gv.effect = makeAdaptiveGlassEffect()
+            if #available(iOS 26.0, *) {
+                gv.backgroundColor = dark
+                    ? UIColor(white: 0.14, alpha: 0.52)
+                    : UIColor(white: 0.98, alpha: 0.46)
+            } else {
+                gv.backgroundColor = pillBg
+            }
+            gv.layer.borderColor = pillBorder
+        }
+        let allContainers = [
+            settingsPillContainer, searchPillContainer, selectPillContainer, filterPillContainer, newPillContainer,
+            selectAllPillContainer, selCopyPillContainer, selMovePillContainer, selDeletePillContainer, selDonePillContainer,
+        ]
+        for c in allContainers {
+            c.layer.shadowOpacity = dark ? 0.34 : 0.10
+        }
+        selDoneButton.backgroundColor = AppTheme.penSelection
+
+        emptyStateLabel.textColor = dark
+            ? UIColor.white.withAlphaComponent(0.48)
+            : UIColor.black.withAlphaComponent(0.45)
+
+        toastLabel.backgroundColor = dark
+            ? UIColor(white: 0.22, alpha: 0.95)
+            : UIColor(white: 0.14, alpha: 0.90)
+        toastLabel.textColor = .white
+
+        rebuildBreadcrumbs()
+        for cell in cellByID.values { cell.refreshTheme() }
+        for cell in docCellByID.values { cell.refreshTheme() }
+        searchCompactButton.refreshTheme()
+        selectButton.refreshTheme()
+        filterButton.refreshTheme()
+        newButton.refreshTheme()
+        settingsButton.refreshTheme()
+        selectAllButton.refreshTheme()
+        selCopyButton.refreshTheme()
+        selMoveButton.refreshTheme()
+        selDeleteButton.refreshTheme()
+        selDoneButton.refreshTheme()
+        updateSelectionToolbarState()
+    }
+
+    // MARK: - V189 (#22): Open-Only Sorting Snapshot + Functional Filter
+
+    private func orderKey(for parentID: UUID?) -> UUID {
+        parentID ?? Self.rootOrderKey
+    }
+
+    /// Ensures `displayedOrderByParent[key]` exists (seeded once from `selectedSort`)
+    /// and reconciles added/deleted IDs WITHOUT re-sorting existing items live!
+    /// V190 (#13): Combines BOTH folders AND notebooks in one unified grid snapshot.
+    private func sortEntries(_ entries: [HomeGridEntry], by sort: HomeDocumentSort) -> [HomeGridEntry] {
+        switch sort {
+        case .lastModified:
+            return entries.sorted {
+                if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
+                return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+        case .oldest:
+            return entries.sorted {
+                if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
+                return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+        case .alphabet:
+            return entries.sorted {
+                let cmp = $0.name.localizedCaseInsensitiveCompare($1.name)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return $0.createdAt < $1.createdAt
+            }
+        case .kind:
+            // V190 (#9/#13): Folders first (alphabetical), then notebooks (alphabetical).
+            return entries.sorted {
+                if $0.isFolder != $1.isFolder { return $0.isFolder }
+                let cmp = $0.name.localizedCaseInsensitiveCompare($1.name)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return $0.updatedAt > $1.updatedAt
+            }
+        }
+    }
+
+    private func orderedEntries(in parentID: UUID?, appendNewIDs: [UUID] = []) -> [HomeGridEntry] {
+        let foldersInParent = HomeFolderStore.shared.allFolders
+            .filter { $0.parentID == parentID }
+            .map { HomeGridEntry.folder($0) }
+        let docsInParent = DocumentLibraryStore.shared.activeDocuments(in: parentID)
+            .map { HomeGridEntry.document($0) }
+        let allInParent = foldersInParent + docsInParent
+        let byID = Dictionary(uniqueKeysWithValues: allInParent.map { ($0.id, $0) })
+        let key = orderKey(for: parentID)
+
+        if displayedOrderByParent[key] == nil {
+            let sorted = sortEntries(allInParent, by: selectedSort)
+            displayedOrderByParent[key] = sorted.map(\.id)
+        } else {
+            var order = displayedOrderByParent[key]!.filter { byID[$0] != nil }
+            var seen = Set(order)
+            for id in appendNewIDs where byID[id] != nil && !seen.contains(id) {
+                order.append(id)
+                seen.insert(id)
+            }
+            for item in allInParent where !seen.contains(item.id) {
+                order.append(item.id)
+                seen.insert(item.id)
+            }
+            displayedOrderByParent[key] = order
+        }
+
+        let ordered = (displayedOrderByParent[key] ?? []).compactMap { byID[$0] }
+        switch selectedFilter {
+        case .all:
+            return ordered
+        case .folders:
+            return ordered.filter(\.isFolder)
+        case .documents:
+            return ordered.filter { !$0.isFolder }
+        case .favorites:
+            return ordered.filter(\.isFavorite)
+        }
+    }
+
+    private func emptyMessageForCurrentState() -> String {
+        switch selectedFilter {
+        case .favorites:
+            return "Keine Favoriten vorhanden"
+        case .documents:
+            return "Keine Dokumente vorhanden"
+        case .folders:
+            return currentFolderID == nil ? "Noch keine Ordner" : "Keine Unterordner"
+        case .all:
+            return currentFolderID == nil ? "Noch keine Elemente" : "Dieser Ordner ist leer"
+        }
+    }
+
+    // MARK: - Folder Grid Management & Calm Navigation (V189 #18)
+
+    private enum NavigationDirection {
+        case none
+        case push    // calm slide right-to-left (opening a folder)
+        case pop     // calm slide left-to-right (going back to parent / root / breadcrumb)
+    }
+
+    private func navigateToFolder(_ targetID: UUID?, direction: NavigationDirection) {
+        if direction != .none && isNavigatingFolder { return }
+        dismissPopovers(animated: false)
+
+        let resolvedID: UUID? = targetID.flatMap { HomeFolderStore.shared.folder(withID: $0)?.id }
+        if resolvedID == currentFolderID && direction != .none { return }
+
+        let stageW = max(folderClipView.bounds.width, bounds.width)
+        if direction == .none || stageW < 10 {
+            currentFolderID = resolvedID
+            syncFolderCells(animated: false)
+            setNeedsLayout()
+            layoutIfNeeded()
+            return
+        }
+
+        // V189 (#18): Input lock during folder transition prevents rapid back-tap stalls.
+        isNavigatingFolder = true
+        backButton.isUserInteractionEnabled = false
+
+        let outgoingSnapshot = folderStageView.snapshotView(afterScreenUpdates: false)
+        outgoingSnapshot?.frame = folderStageView.frame
+        if let outgoingSnapshot {
+            folderClipView.addSubview(outgoingSnapshot)
+        }
+
+        currentFolderID = resolvedID
+        syncFolderCells(animated: false, forceRecreate: true)
+        setNeedsLayout()
+        layoutIfNeeded()
+
+        // V190 (#9): Full-width horizontal slide all the way across when opening/closing folders.
+        let shift: CGFloat = stageW * (direction == .push ? 1.0 : -1.0)
+        folderStageView.layer.removeAllAnimations()
+        folderStageView.transform = CGAffineTransform(translationX: shift, y: 0)
+        folderStageView.alpha = 1.0
+
+        UIView.animate(withDuration: 0.38, delay: 0,
+                       usingSpringWithDamping: 0.96, initialSpringVelocity: 0.04,
+                       options: [.beginFromCurrentState, .curveEaseInOut]) {
+            self.folderStageView.transform = .identity
+            outgoingSnapshot?.transform = CGAffineTransform(translationX: -shift, y: 0)
+        } completion: { _ in
+            outgoingSnapshot?.removeFromSuperview()
+            self.folderStageView.transform = .identity
+            self.folderStageView.alpha = 1.0
+            self.isNavigatingFolder = false
+            self.backButton.isUserInteractionEnabled = true
+        }
+    }
+
+    /// V189–V190 (#9/#13/#18): Smoothly updates & repositions folder + notebook cells with unhurried spring motion.
+    private func syncFolderCells(animated: Bool, forceRecreate: Bool = false, insertAfterID: UUID? = nil, newlyAddedIDs: [UUID] = []) {
+        if let cid = currentFolderID, HomeFolderStore.shared.folder(withID: cid) == nil {
+            currentFolderID = nil
+        }
+
+        if let cid = currentFolderID, HomeFolderStore.shared.folder(withID: cid) != nil {
+            subfolderHeaderView.isHidden = false
+            rebuildBreadcrumbs()
+        } else {
+            subfolderHeaderView.isHidden = true
+            clearBreadcrumbs()
+        }
+
+        // If unpacking items directly next to their source folder, splice them right after it.
+        if let afterID = insertAfterID, !newlyAddedIDs.isEmpty {
+            let key = orderKey(for: currentFolderID)
+            if var order = displayedOrderByParent[key], let idx = order.firstIndex(of: afterID) {
+                let toInsert = newlyAddedIDs.filter { !order.contains($0) }
+                order.insert(contentsOf: toInsert, at: min(order.count, idx + 1))
+                displayedOrderByParent[key] = order
+            }
+        }
+
+        if forceRecreate {
+            for cell in gridCells { cell.removeFromSuperview() }
+            gridCells.removeAll()
+            cellByID.removeAll()
+            docCellByID.removeAll()
+        }
+
+        let items = orderedEntries(in: currentFolderID, appendNewIDs: newlyAddedIDs)
+        let nextIDs = Set(items.map(\.id))
+
+        // Capture outgoing cells so they fade/scale out smoothly while neighbors slide closed.
+        var outgoing: [UIView] = []
+        for (id, cell) in cellByID where !nextIDs.contains(id) {
+            outgoing.append(cell)
+        }
+        for (id, cell) in docCellByID where !nextIDs.contains(id) {
+            outgoing.append(cell)
+        }
+        for cell in outgoing {
+            if let fc = cell as? HomeFolderCellView {
+                cellByID.removeValue(forKey: fc.folder.id)
+            } else if let dc = cell as? HomeNotebookCellView {
+                docCellByID.removeValue(forKey: dc.document.id)
+            }
+            cell.isUserInteractionEnabled = false
+            if !animated { cell.removeFromSuperview() }
+        }
+
+        var newlyCreated: [UIView] = []
+        var nextCells: [UIView] = []
+        for entry in items {
+            switch entry {
+            case .folder(let folder):
+                if let existing = cellByID[folder.id] {
+                    existing.update(with: folder)
+                    existing.isSelectionMode = isSelectionMode
+                    existing.isMultiSelected = selectedFolderIDs.contains(folder.id)
+                    nextCells.append(existing)
+                } else {
+                    let cell = makeFolderCell(for: folder)
+                    cell.isSelectionMode = isSelectionMode
+                    cell.isMultiSelected = selectedFolderIDs.contains(folder.id)
+                    folderStageView.addSubview(cell)
+                    cellByID[folder.id] = cell
+                    nextCells.append(cell)
+                    newlyCreated.append(cell)
+                }
+            case .document(let doc):
+                if let existing = docCellByID[doc.id] {
+                    existing.configure(with: doc)
+                    existing.isSelectionMode = isSelectionMode
+                    existing.isMultiSelected = selectedDocumentIDs.contains(doc.id)
+                    nextCells.append(existing)
+                } else {
+                    let cell = makeNotebookCell(for: doc)
+                    cell.isSelectionMode = isSelectionMode
+                    cell.isMultiSelected = selectedDocumentIDs.contains(doc.id)
+                    folderStageView.addSubview(cell)
+                    docCellByID[doc.id] = cell
+                    nextCells.append(cell)
+                    newlyCreated.append(cell)
+                }
+            }
+        }
+        gridCells = nextCells
+
+        emptyStateLabel.text = emptyMessageForCurrentState()
+        let showEmpty = items.isEmpty
+
+        if animated {
+            let targetFrames = computeCellFrames(count: gridCells.count, stageWidth: max(1, folderClipView.bounds.width))
+            UIView.performWithoutAnimation {
+                for (i, cell) in gridCells.enumerated() where newlyCreated.contains(where: { $0 === cell }) {
+                    if targetFrames.indices.contains(i) {
+                        cell.frame = targetFrames[i]
+                        cell.layoutIfNeeded()
+                    }
+                    cell.alpha = 0
+                    cell.transform = CGAffineTransform(scaleX: 0.90, y: 0.90)
+                }
+                if showEmpty && emptyStateLabel.isHidden {
+                    emptyStateLabel.alpha = 0
+                    emptyStateLabel.isHidden = false
+                }
+            }
+            setNeedsLayout()
+            // V190 (#9): Deliberately slower, calmer layout animation when reordering/moving/trashing.
+            UIView.animate(withDuration: 0.48, delay: 0,
+                           usingSpringWithDamping: 0.90, initialSpringVelocity: 0.04,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutIfNeeded()
+                for cell in newlyCreated {
+                    cell.alpha = 1
+                    cell.transform = .identity
+                }
+                for cell in outgoing {
+                    cell.alpha = 0
+                    cell.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+                }
+                self.emptyStateLabel.alpha = showEmpty ? 1 : 0
+            } completion: { _ in
+                for cell in outgoing { cell.removeFromSuperview() }
+                self.emptyStateLabel.isHidden = !showEmpty
+            }
+        } else {
+            emptyStateLabel.isHidden = !showEmpty
+            emptyStateLabel.alpha = showEmpty ? 1 : 0
+            setNeedsLayout()
+        }
+    }
+
+    private func makeFolderCell(for item: HomeFolderItem) -> HomeFolderCellView {
+        let cell = HomeFolderCellView(folder: item)
+        cell.onOpen = { [weak self] opened in
+            self?.navigateToFolder(opened.id, direction: .push)
+        }
+        cell.onTapMenu = { [weak self] folder, anchorView in
+            self?.presentFolderActionMenu(for: folder, anchorView: anchorView)
+        }
+        cell.onToggleFavorite = { [weak self] folder in
+            guard let self else { return }
+            _ = HomeFolderStore.shared.toggleFavorite(id: folder.id)
+            // Keep order frozen unless filtered by `.favorites` (where un-favoriting slides it out smoothly).
+            self.syncFolderCells(animated: self.selectedFilter == .favorites)
+        }
+        cell.canAcceptDrop = { draggedID, targetID in
+            HomeFolderStore.shared.canMoveFolder(id: draggedID, into: targetID)
+        }
+        cell.onDropFolder = { [weak self] draggedID, targetID in
+            guard let self else { return }
+            if HomeFolderStore.shared.moveFolder(id: draggedID, into: targetID) {
+                let targetKey = self.orderKey(for: targetID)
+                if var list = self.displayedOrderByParent[targetKey], !list.contains(draggedID) {
+                    list.append(draggedID)
+                    self.displayedOrderByParent[targetKey] = list
+                }
+                self.syncFolderCells(animated: true)
+            }
+        }
+        cell.canAcceptDocumentDrop = { docID, targetID in
+            DocumentLibraryStore.shared.document(withID: docID)?.parentID != targetID
+        }
+        cell.onDropDocument = { [weak self] docID, targetID in
+            guard let self else { return }
+            DocumentLibraryStore.shared.moveDocument(id: docID, toParent: targetID)
+            let targetKey = self.orderKey(for: targetID)
+            if var list = self.displayedOrderByParent[targetKey], !list.contains(docID) {
+                list.append(docID)
+                self.displayedOrderByParent[targetKey] = list
+            }
+            self.syncFolderCells(animated: true)
+        }
+        cell.onToggleSelect = { [weak self] folder in
+            self?.toggleSelection(folderID: folder.id)
+        }
+        cell.makeMultiDragItems = { [weak self] _, _ in
+            self?.buildBatchDragItems(leadingFolderID: item.id, leadingDocID: nil)
+        }
+        cell.onMultiDragSessionChanged = { [weak self] active in
+            self?.setBatchDragDimming(active)
+        }
+        cell.canAcceptBatchDrop = { batch, targetID in
+            if batch.folderIDs.contains(targetID) { return false }
+            let foldersOK = batch.folderIDs.allSatisfy { HomeFolderStore.shared.canMoveFolder(id: $0, into: targetID) }
+            guard foldersOK else { return false }
+            let anyChange = batch.folderIDs.contains { HomeFolderStore.shared.folder(withID: $0)?.parentID != targetID }
+                || batch.documentIDs.contains { DocumentLibraryStore.shared.document(withID: $0)?.parentID != targetID }
+            return anyChange
+        }
+        cell.onDropBatch = { [weak self] batch, targetID in
+            self?.performMove(folderIDs: batch.folderIDs, documentIDs: batch.documentIDs, into: targetID, exitSelection: true)
+        }
+        return cell
+    }
+
+    private func makeNotebookCell(for item: HomeDocumentItem) -> HomeNotebookCellView {
+        let cell = HomeNotebookCellView(document: item)
+        cell.onOpen = { [weak self] doc, sourcePreview in
+            guard let self, !self.isSelectionMode else { return }
+            self.dismissPopovers(animated: false)
+            self.onOpenDocument?(doc.id, sourcePreview)
+        }
+        cell.onTapMenu = { [weak self] doc, anchorView in
+            guard let self, !self.isSelectionMode else { return }
+            self.presentNotebookActionMenu(for: doc, anchorView: anchorView)
+        }
+        cell.onToggleFavorite = { [weak self] doc in
+            guard let self else { return }
+            _ = DocumentLibraryStore.shared.toggleFavorite(id: doc.id)
+            self.syncFolderCells(animated: self.selectedFilter == .favorites)
+        }
+        cell.onToggleSelect = { [weak self] doc in
+            self?.toggleSelection(documentID: doc.id)
+        }
+        cell.makeMultiDragItems = { [weak self] _, _ in
+            self?.buildBatchDragItems(leadingFolderID: nil, leadingDocID: item.id)
+        }
+        cell.onMultiDragSessionChanged = { [weak self] active in
+            self?.setBatchDragDimming(active)
+        }
+        return cell
+    }
+
+    // MARK: - V189 (#18) / V191 (#12): Read-Only Breadcrumb Path (No top-tap back, no drag-out!)
+
+    private func clearBreadcrumbs() {
+        for v in breadcrumbViews { v.removeFromSuperview() }
+        breadcrumbViews.removeAll()
+    }
+
+    private func rebuildBreadcrumbs() {
+        clearBreadcrumbs()
+        guard let cid = currentFolderID else { return }
+        let chain = HomeFolderStore.shared.breadcrumbPath(for: cid)
+        guard !chain.isEmpty else { return }
+        let dark = traitCollection.userInterfaceStyle == .dark
+
+        for (index, item) in chain.enumerated() {
+            let isCurrent = (index == chain.count - 1)
+            let crumb = HomeBreadcrumbButton(folderID: item.id, title: item.name, isCurrent: isCurrent, isDark: dark)
+            // V191 (#12): Display-only breadcrumbs — only the back button navigates up, no drag-out!
+            crumb.isUserInteractionEnabled = false
+            breadcrumbScrollView.addSubview(crumb)
+            breadcrumbViews.append(crumb)
+
+            if !isCurrent {
+                let sepCfg = UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
+                let sep = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: sepCfg)?.withRenderingMode(.alwaysTemplate))
+                sep.contentMode = .scaleAspectFit
+                sep.tintColor = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.36 : 0.32)
+                sep.isUserInteractionEnabled = false
+                breadcrumbScrollView.addSubview(sep)
+                breadcrumbViews.append(sep)
+            }
+        }
+        layoutBreadcrumbs()
+    }
+
+    private func layoutBreadcrumbs() {
+        let h = breadcrumbScrollView.bounds.height
+        guard h > 4 else { return }
+        var x: CGFloat = 0
+        for view in breadcrumbViews {
+            if let crumb = view as? HomeBreadcrumbButton {
+                let w = ceil(crumb.intrinsicContentWidth)
+                let ch: CGFloat = min(h, 32)
+                crumb.frame = CGRect(x: x, y: round((h - ch) * 0.5), width: w, height: ch)
+                x += w + 4
+            } else {
+                let sw: CGFloat = 10
+                let sh: CGFloat = 13
+                view.frame = CGRect(x: x, y: round((h - sh) * 0.5) + 0.5, width: sw, height: sh)
+                x += sw + 4
+            }
+        }
+        let contentW = max(x, breadcrumbScrollView.bounds.width)
+        breadcrumbScrollView.contentSize = CGSize(width: x, height: h)
+        if x > breadcrumbScrollView.bounds.width && contentW > 0 {
+            breadcrumbScrollView.setContentOffset(CGPoint(x: x - breadcrumbScrollView.bounds.width, y: 0), animated: false)
+        } else {
+            breadcrumbScrollView.setContentOffset(.zero, animated: false)
+        }
+    }
+
+    // MARK: - Modals & Action Menu
+
+    private func presentFolderEditor(mode: HomeFolderEditorModalOverlay.Mode) {
+        dismissPopovers(animated: false)
+        activeFolderModal?.removeFromSuperview()
+
+        let modal = HomeFolderEditorModalOverlay(frame: bounds, mode: mode)
+        modal.presenterViewController = hostViewController ?? findNearestViewController()
+        modal.onCancel = { [weak self, weak modal] in
+            if self?.activeFolderModal === modal { self?.activeFolderModal = nil }
+            modal?.dismissAnimated()
+        }
+        modal.onSave = { [weak self, weak modal] name, colorHex, iconName in
+            guard let self else { return }
+            if self.activeFolderModal === modal { self.activeFolderModal = nil }
+            switch mode {
+            case .create:
+                let created = HomeFolderStore.shared.createFolder(
+                    name: name,
+                    colorHex: colorHex,
+                    iconName: iconName,
+                    parentID: self.currentFolderID
+                )
+                // Append to current level's frozen order without re-sorting live.
+                let key = self.orderKey(for: self.currentFolderID)
+                if var list = self.displayedOrderByParent[key], !list.contains(created.id) {
+                    list.append(created.id)
+                    self.displayedOrderByParent[key] = list
+                }
+                modal?.dismissAnimated { [weak self] in
+                    self?.navigateToFolder(created.id, direction: .push)
+                }
+            case .edit(let existing):
+                HomeFolderStore.shared.updateFolder(
+                    id: existing.id,
+                    name: name,
+                    colorHex: colorHex,
+                    iconName: iconName
+                )
+                modal?.dismissAnimated { [weak self] in
+                    self?.syncFolderCells(animated: true)
+                }
+            }
+        }
+        addSubview(modal)
+        activeFolderModal = modal
+        modal.presentAnimated()
+    }
+
+    /// V190 (#13): Opens the full `"Notizbuch erstellen"` modal matching `MoreTemplatesOverlayView` chrome.
+    private func presentCreateNotebookModal() {
+        dismissPopovers(animated: false)
+        activeNotebookModal?.removeFromSuperview()
+        let modal = HomeCreateNotebookModalOverlay(
+            initialTemplate: DocumentLibraryStore.shared.lastUsedNotebookTemplate
+        )
+        modal.hostViewController = hostViewController ?? findNearestViewController()
+        modal.onClose = { [weak self, weak modal] in
+            if self?.activeNotebookModal === modal { self?.activeNotebookModal = nil }
+            modal?.dismissAnimated()
+        }
+        modal.onCreate = { [weak self, weak modal] name, template, cover in
+            guard let self else { return }
+            if self.activeNotebookModal === modal { self.activeNotebookModal = nil }
+            let targetParent = self.currentFolderID
+            let created = DocumentLibraryStore.shared.createNotebook(
+                name: name,
+                template: template,
+                coverImage: cover,
+                parentID: targetParent
+            )
+            self.syncFolderCells(animated: false, newlyAddedIDs: [created.id])
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+            let sourceCard = self.docCellByID[created.id]?.previewShadowHost
+            modal?.dismissAnimated { [weak self] in
+                self?.onOpenDocument?(created.id, sourceCard)
+            }
+        }
+        activeNotebookModal = modal
+        modal.presentAnimated(in: self)
+    }
+
+    private func presentNotebookActionMenu(for doc: HomeDocumentItem, anchorView: UIView) {
+        dismissPopovers(animated: false)
+        let anchor = anchorView.convert(anchorView.bounds, to: self)
+        let hasBatchClipboard = !copiedBatchFolderIDs.isEmpty || !copiedBatchDocumentIDs.isEmpty
+        let canPaste = hasBatchClipboard ||
+            ((DocumentLibraryStore.shared.copiedDocumentID != nil) &&
+             (DocumentLibraryStore.shared.document(withID: DocumentLibraryStore.shared.copiedDocumentID!) != nil))
+        let menu = HomeNotebookActionMenuOverlay(
+            frame: bounds,
+            document: doc,
+            anchorRect: anchor,
+            canPaste: canPaste
+        )
+        menu.onLiveRename = { [weak self] newName in
+            guard let self else { return }
+            DocumentLibraryStore.shared.renameDocument(id: doc.id, to: newName)
+            if let fresh = DocumentLibraryStore.shared.document(withID: doc.id),
+               let cell = self.docCellByID[doc.id] {
+                cell.configure(with: fresh)
+            }
+        }
+        menu.onCustomizeDocument = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeNotebookMenu === menu {
+                self.activeNotebookMenu = nil
+                self.activeNotebookMenuAnchor = nil
+            }
+            menu?.dismissAnimated { [weak self] in
+                self?.presentEmptyDocumentCustomizeModal()
+            }
+        }
+        menu.onExport = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeNotebookMenu === menu {
+                self.activeNotebookMenu = nil
+                self.activeNotebookMenuAnchor = nil
+            }
+            menu?.dismissAnimated { [weak self] in
+                guard let latest = DocumentLibraryStore.shared.document(withID: doc.id) else { return }
+                self?.onExportDocument?(latest)
+            }
+        }
+        menu.onMove = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeNotebookMenu === menu {
+                self.activeNotebookMenu = nil
+                self.activeNotebookMenuAnchor = nil
+            }
+            menu?.dismissAnimated { [weak self] in
+                self?.presentMoveModal(folderIDs: [], documentIDs: [doc.id])
+            }
+        }
+        menu.onCopy = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeNotebookMenu === menu {
+                self.activeNotebookMenu = nil
+                self.activeNotebookMenuAnchor = nil
+            }
+            let latestName = DocumentLibraryStore.shared.document(withID: doc.id)?.name ?? doc.name
+            self.copiedBatchFolderIDs.removeAll()
+            self.copiedBatchDocumentIDs.removeAll()
+            DocumentLibraryStore.shared.copiedDocumentID = doc.id
+            menu?.dismissAnimated { [weak self] in
+                self?.showToast("„\(latestName)“ kopiert")
+            }
+        }
+        menu.onPaste = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeNotebookMenu === menu {
+                self.activeNotebookMenu = nil
+                self.activeNotebookMenuAnchor = nil
+            }
+            let copiedID = DocumentLibraryStore.shared.copiedDocumentID
+            let targetParent = self.currentFolderID
+            menu?.dismissAnimated { [weak self] in
+                guard let self else { return }
+                if !self.copiedBatchFolderIDs.isEmpty || !self.copiedBatchDocumentIDs.isEmpty {
+                    self.pasteBatchClipboard(into: targetParent, insertAfterID: doc.id)
+                    return
+                }
+                guard let copiedID else { return }
+                DocumentLibraryStore.shared.duplicateDocument(id: copiedID, into: targetParent) { [weak self] pasted in
+                    guard let self, let pasted else { return }
+                    self.syncFolderCells(animated: true, insertAfterID: doc.id, newlyAddedIDs: [pasted.id])
+                    self.showToast("„\(pasted.name)“ eingefügt")
+                }
+            }
+        }
+        menu.onDelete = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeNotebookMenu === menu {
+                self.activeNotebookMenu = nil
+                self.activeNotebookMenuAnchor = nil
+            }
+            menu?.dismissAnimated { [weak self] in
+                self?.confirmDeleteDocument(id: doc.id)
+            }
+        }
+        menu.onDismiss = { [weak self, weak menu] in
+            if self?.activeNotebookMenu === menu {
+                self?.activeNotebookMenu = nil
+                self?.activeNotebookMenuAnchor = nil
+            }
+            menu?.dismissAnimated()
+        }
+        addSubview(menu)
+        activeNotebookMenu = menu
+        activeNotebookMenuAnchor = anchorView
+        menu.presentAnimated()
+    }
+
+    private func presentEmptyDocumentCustomizeModal() {
+        activeDocumentEditModal?.removeFromSuperview()
+        let modal = DocumentEditModalOverlayView(frame: bounds)
+        modal.onDismiss = { [weak self, weak modal] in
+            if self?.activeDocumentEditModal === modal { self?.activeDocumentEditModal = nil }
+        }
+        activeDocumentEditModal = modal
+        modal.presentAnimated(in: self)
+    }
+
+    private func confirmDeleteDocument(id: UUID) {
+        guard let item = DocumentLibraryStore.shared.document(withID: id) else { return }
+        let alert = UIAlertController(
+            title: "In den Papierkorb",
+            message: "Möchtest du das Notizbuch „\(item.name)“ wirklich in den Papierkorb verschieben?",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "In den Papierkorb", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            DocumentLibraryStore.shared.moveDocumentToTrash(id: id)
+            self.syncFolderCells(animated: true)
+        })
+        (hostViewController ?? findNearestViewController())?.present(alert, animated: true)
+    }
+
+    private func presentFolderActionMenu(for folder: HomeFolderItem, anchorView: UIView) {
+        dismissPopovers(animated: false)
+        let anchor = anchorView.convert(anchorView.bounds, to: self)
+        let docsInside = DocumentLibraryStore.shared.activeDocuments(in: folder.id)
+        let hasChildren = HomeFolderStore.shared.childCount(of: folder.id) > 0 || !docsInside.isEmpty
+        let hasCopiedDoc = DocumentLibraryStore.shared.copiedDocumentID
+            .flatMap { DocumentLibraryStore.shared.document(withID: $0) } != nil
+        let hasBatchClipboard = !copiedBatchFolderIDs.isEmpty || !copiedBatchDocumentIDs.isEmpty
+        let canPaste = hasBatchClipboard || HomeFolderStore.shared.hasCopiedFolder || hasCopiedDoc
+        let menu = HomeFolderActionMenuOverlay(
+            frame: bounds,
+            folder: folder,
+            anchorRect: anchor,
+            hasChildren: hasChildren,
+            canPaste: canPaste
+        )
+        menu.onLiveRename = { [weak self] newName in
+            guard let self else { return }
+            HomeFolderStore.shared.renameFolder(id: folder.id, to: newName)
+            if let fresh = HomeFolderStore.shared.folder(withID: folder.id),
+               let cell = self.cellByID[folder.id] {
+                cell.update(with: fresh)
+            }
+        }
+        menu.onEdit = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeFolderMenu === menu {
+                self.activeFolderMenu = nil
+                self.activeFolderMenuAnchor = nil
+            }
+            menu?.dismissAnimated { [weak self] in
+                guard let latest = HomeFolderStore.shared.folder(withID: folder.id) else { return }
+                self?.presentFolderEditor(mode: .edit(latest))
+            }
+        }
+        menu.onUnpack = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeFolderMenu === menu {
+                self.activeFolderMenu = nil
+                self.activeFolderMenuAnchor = nil
+            }
+            menu?.dismissAnimated { [weak self] in
+                guard let self else { return }
+                let docIDsBefore = DocumentLibraryStore.shared.activeDocuments(in: folder.id).map(\.id)
+                let movedFolderIDs = HomeFolderStore.shared.unpackFolderContents(id: folder.id)
+                let allMoved = movedFolderIDs + docIDsBefore
+                if !allMoved.isEmpty {
+                    self.syncFolderCells(animated: true, insertAfterID: folder.id, newlyAddedIDs: allMoved)
+                }
+            }
+        }
+        menu.onMove = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeFolderMenu === menu {
+                self.activeFolderMenu = nil
+                self.activeFolderMenuAnchor = nil
+            }
+            menu?.dismissAnimated { [weak self] in
+                self?.presentMoveModal(folderIDs: [folder.id], documentIDs: [])
+            }
+        }
+        menu.onCopy = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeFolderMenu === menu {
+                self.activeFolderMenu = nil
+                self.activeFolderMenuAnchor = nil
+            }
+            let latestName = HomeFolderStore.shared.folder(withID: folder.id)?.name ?? folder.name
+            self.copiedBatchFolderIDs.removeAll()
+            self.copiedBatchDocumentIDs.removeAll()
+            HomeFolderStore.shared.copyFolder(id: folder.id)
+            menu?.dismissAnimated { [weak self] in
+                self?.showToast("„\(latestName)“ kopiert")
+            }
+        }
+        menu.onPaste = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeFolderMenu === menu {
+                self.activeFolderMenu = nil
+                self.activeFolderMenuAnchor = nil
+            }
+            let targetName = HomeFolderStore.shared.folder(withID: folder.id)?.name ?? folder.name
+            menu?.dismissAnimated { [weak self] in
+                guard let self else { return }
+                if !self.copiedBatchFolderIDs.isEmpty || !self.copiedBatchDocumentIDs.isEmpty {
+                    self.pasteBatchClipboard(into: folder.id, insertAfterID: nil, targetName: targetName)
+                    return
+                }
+                if let copiedDocID = DocumentLibraryStore.shared.copiedDocumentID,
+                   DocumentLibraryStore.shared.document(withID: copiedDocID) != nil,
+                   !HomeFolderStore.shared.hasCopiedFolder {
+                    DocumentLibraryStore.shared.duplicateDocument(id: copiedDocID, into: folder.id) { [weak self] pasted in
+                        guard let self, let pasted else { return }
+                        let targetKey = self.orderKey(for: folder.id)
+                        if var list = self.displayedOrderByParent[targetKey], !list.contains(pasted.id) {
+                            list.append(pasted.id)
+                            self.displayedOrderByParent[targetKey] = list
+                        }
+                        self.showToast("In „\(targetName)“ eingefügt")
+                    }
+                } else if let pasted = HomeFolderStore.shared.pasteCopiedFolder(into: folder.id) {
+                    let targetKey = self.orderKey(for: folder.id)
+                    if var list = self.displayedOrderByParent[targetKey], !list.contains(pasted.id) {
+                        list.append(pasted.id)
+                        self.displayedOrderByParent[targetKey] = list
+                    }
+                    self.showToast("In „\(targetName)“ eingefügt")
+                }
+            }
+        }
+        menu.onDelete = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeFolderMenu === menu {
+                self.activeFolderMenu = nil
+                self.activeFolderMenuAnchor = nil
+            }
+            menu?.dismissAnimated { [weak self] in
+                self?.confirmDeleteFolder(id: folder.id)
+            }
+        }
+        menu.onDismiss = { [weak self, weak menu] in
+            if self?.activeFolderMenu === menu {
+                self?.activeFolderMenu = nil
+                self?.activeFolderMenuAnchor = nil
+            }
+            menu?.dismissAnimated()
+        }
+        addSubview(menu)
+        activeFolderMenu = menu
+        activeFolderMenuAnchor = anchorView
+        menu.presentAnimated()
+    }
+
+    private func confirmDeleteFolder(id: UUID) {
+        guard let item = HomeFolderStore.shared.folder(withID: id) else { return }
+        let descendants = HomeFolderStore.shared.totalDescendantCount(of: id)
+        var subtree: Set<UUID> = [id]
+        var growing = true
+        while growing {
+            growing = false
+            for f in HomeFolderStore.shared.allFolders {
+                if let p = f.parentID, subtree.contains(p), !subtree.contains(f.id) {
+                    subtree.insert(f.id)
+                    growing = true
+                }
+            }
+        }
+        let docCount = DocumentLibraryStore.shared.allActiveDocuments()
+            .filter { $0.parentID.map { subtree.contains($0) } ?? false }.count
+        let message: String
+        if descendants == 0 && docCount == 0 {
+            message = "Möchtest du den Ordner „\(item.name)“ wirklich löschen?"
+        } else {
+            var parts: [String] = []
+            if descendants > 0 {
+                parts.append(descendants == 1 ? "1 Unterordner" : "\(descendants) Unterordner")
+            }
+            if docCount > 0 {
+                parts.append(docCount == 1 ? "1 Notizbuch" : "\(docCount) Notizbücher")
+            }
+            message = "„\(item.name)“ enthält \(parts.joined(separator: " und ")). Alles wird in den Papierkorb verschoben."
+        }
+        let alert = UIAlertController(title: "In den Papierkorb", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Löschen", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            HomeFolderStore.shared.deleteFolderRecursively(id: id)
+            self.syncFolderCells(animated: true)
+        })
+        (hostViewController ?? findNearestViewController())?.present(alert, animated: true)
+    }
+
+    private func showToast(_ text: String) {
+        toastWorkItem?.cancel()
+        toastLabel.text = text
+        setNeedsLayout()
+        layoutIfNeeded()
+        toastLabel.layer.removeAllAnimations()
+        toastLabel.transform = CGAffineTransform(translationX: 0, y: 10)
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
+            self.toastLabel.alpha = 1
+            self.toastLabel.transform = .identity
+        }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .curveEaseIn]) {
+                self.toastLabel.alpha = 0
+                self.toastLabel.transform = CGAffineTransform(translationX: 0, y: 6)
+            }
+        }
+        toastWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: item)
+    }
+
+    private func findNearestViewController() -> UIViewController? {
+        var r: UIResponder? = next
+        while let current = r {
+            if let vc = current as? UIViewController { return vc }
+            r = current.next
+        }
+        return window?.rootViewController
+    }
+
+    // MARK: - Layout
+
+    private func computeGridMetrics(for stageWidth: CGFloat) -> (cols: Int, sidePad: CGFloat, colGap: CGFloat, rowGap: CGFloat, cellW: CGFloat, cellH: CGFloat, gridTop: CGFloat) {
+        let sidePad: CGFloat = stageWidth >= 900 ? 46 : (stageWidth >= 660 ? 32 : 20)
+        let innerW = max(120, stageWidth - sidePad * 2)
+        let cols: Int
+        if innerW >= 960 { cols = 6 }
+        else if innerW >= 740 { cols = 5 }
+        else if innerW >= 520 { cols = 4 }
+        else if innerW >= 340 { cols = 3 }
+        else { cols = 2 }
+        let colGap: CGFloat = stageWidth >= 700 ? 22 : 14
+        let rowGap: CGFloat = 22
+        let cellW = floor((innerW - CGFloat(cols - 1) * colGap) / CGFloat(cols))
+        let clampedW = max(108, min(176, cellW))
+        let cellH = round(clampedW * 0.98 + 20)
+        // V190 (#9): Generous top padding inside `subfolderHeaderView` so `GlassBackButton` is NEVER clipped at the top!
+        let gridTop: CGFloat = subfolderHeaderView.isHidden ? 16 : 78
+        return (cols, sidePad, colGap, rowGap, clampedW, cellH, gridTop)
+    }
+
+    private func computeCellFrames(count: Int, stageWidth: CGFloat) -> [CGRect] {
+        guard count > 0 else { return [] }
+        let m = computeGridMetrics(for: stageWidth)
+        let usedW = CGFloat(m.cols) * m.cellW + CGFloat(m.cols - 1) * m.colGap
+        let originX = round((stageWidth - usedW) * 0.5)
+        var frames: [CGRect] = []
+        frames.reserveCapacity(count)
+        for i in 0..<count {
+            let r = i / m.cols
+            let c = i % m.cols
+            frames.append(CGRect(
+                x: originX + CGFloat(c) * (m.cellW + m.colGap),
+                y: m.gridTop + CGFloat(r) * (m.cellH + m.rowGap),
+                width: m.cellW,
+                height: m.cellH
+            ))
+        }
+        return frames
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 1, h > 1 else { return }
+
+        scrollView.frame = bounds
+        let topSafe = safeAreaInsets.top
+        let botSafe = safeAreaInsets.bottom
+
+        // V191 (#12): Wrap "GoodNotes" and "Advanced" onto two lines in narrow multitasking windows.
+        let useTwoLines = w < 610
+        titleHost.prefersTwoLines = useTwoLines
+
+        // Generous upper lightly green waves/fog header band showcasing the Liquid Glass cursive title.
+        let compact = h < 660
+        let baseHeaderH: CGFloat
+        if useTwoLines {
+            baseHeaderH = max(compact ? 275 : 318, min(compact ? 335 : 390, h * 0.39))
+        } else {
+            baseHeaderH = max(compact ? 250 : 296, min(compact ? 310 : 366, h * 0.36))
+        }
+        let headerH = round(baseHeaderH) + topSafe
+        let extH: CGFloat = 620
+        headerExtensionView.frame = CGRect(x: 0, y: -extH, width: w, height: extH)
+        headerExtensionView.waveOriginPt = CGPoint(x: 0, y: -extH)
+
+        headerBandView.frame = CGRect(x: 0, y: 0, width: w, height: headerH + 34)
+        headerOceanView.frame = headerBandView.bounds
+        headerOceanView.waveOriginPt = .zero
+
+        // Title spans cleanly across header width; align its wave refraction coordinates pixel-exact!
+        let sidePad: CGFloat = w >= 900 ? 44 : (w >= 660 ? 30 : 18)
+        let titleMaxW = min(w - 40, useTwoLines ? 520 : 860)
+        let titleH: CGFloat = useTwoLines
+            ? round(max(134, min(204, titleMaxW * 0.43)))
+            : round(max(94, min(172, titleMaxW * 0.21)))
+        let bodyCenterY = topSafe + (headerH - topSafe) * (useTwoLines ? 0.45 : 0.46)
+        titleHost.frame = CGRect(
+            x: round((w - titleMaxW) * 0.5),
+            y: round(bodyCenterY - titleH * 0.5),
+            width: titleMaxW,
+            height: titleH
+        )
+        titleHost.waveOriginInHeader = titleHost.frame.origin
+        subtitleLabel.frame = CGRect(x: 24, y: titleHost.frame.maxY + 4, width: w - 48, height: 22)
+
+        // V191 (#12): Larger standalone `Einstellungen` button pinned to very top right of Home.
+        let settingsSide: CGFloat = 50
+        settingsPillContainer.frame = CGRect(
+            x: w - max(16, sidePad - 6) - settingsSide,
+            y: topSafe + 12,
+            width: settingsSide,
+            height: settingsSide
+        )
+        settingsGlassView?.frame = settingsPillContainer.bounds
+        settingsButton.frame = settingsPillContainer.bounds
+
+        // V191 (#7): Plain white/dark lower sheet with rounded top-left & top-right corners overlapping waves.
+        let sheetOverlap: CGFloat = 24
+        let sheetTop = headerH - sheetOverlap
+        let toolbarY = sheetTop + 22
+        let pillH: CGFloat = 42
+        let pillGap: CGFloat = 9
+
+        normalToolbarHost.frame = CGRect(x: 0, y: toolbarY, width: w, height: pillH)
+        selectionToolbarHost.frame = CGRect(x: 0, y: toolbarY, width: w, height: pillH)
+
+        // Responsive normal toolbar: Dokumente + [Suchen | Auswählen | Filter | Neu]
+        // 1) Full labels + wide search field
+        // 2) Full labels + compact search field
+        // 3) Round icon-only buttons (`42×42`)
+        // 4) Horizontally scrollable strip if still too tight!
+        let headingFitW = ceil(documentsHeadingLabel.sizeThatFits(CGSize(width: 240, height: pillH)).width)
+        let headingW = min(headingFitW + 2, max(112, w * 0.36))
+        documentsHeadingLabel.frame = CGRect(x: sidePad, y: 0, width: headingW, height: pillH)
+
+        let stripX = sidePad + headingW + 14
+        let stripAvailW = max(44, w - sidePad - stripX)
+
+        let fullSelectW = selectButton.fullPreferredWidth
+        let fullFilterW = filterButton.fullPreferredWidth
+        let fullNewW = newButton.fullPreferredWidth
+        let labelsButtonsW = fullSelectW + fullFilterW + fullNewW + pillGap * 3
+
+        let iconOnlyMode: Bool
+        let searchW: CGFloat
+        if isSearchExpandedInCompact {
+            iconOnlyMode = true
+            searchW = min(195, max(128, stripAvailW - (pillH * 3 + pillGap * 3)))
+        } else if labelsButtonsW + 140 <= stripAvailW {
+            iconOnlyMode = false
+            searchW = min(226, max(140, stripAvailW - labelsButtonsW))
+        } else {
+            iconOnlyMode = true
+            searchW = pillH
+        }
+
+        if iconOnlyMode != isCompactToolbarIcons {
+            isCompactToolbarIcons = iconOnlyMode
+        }
+        selectButton.isIconOnly = iconOnlyMode
+        filterButton.isIconOnly = iconOnlyMode
+        newButton.isIconOnly = iconOnlyMode
+
+        let selW: CGFloat = iconOnlyMode ? pillH : fullSelectW
+        let filW: CGFloat = iconOnlyMode ? pillH : fullFilterW
+        let newW: CGFloat = iconOnlyMode ? pillH : fullNewW
+
+        let showSearchInput = !iconOnlyMode || isSearchExpandedInCompact
+        searchIconView.isHidden = !showSearchInput
+        searchField.isHidden = !showSearchInput
+        searchCompactButton.isHidden = showSearchInput
+
+        let totalStripW = searchW + pillGap + selW + pillGap + filW + pillGap + newW
+        toolbarScrollView.frame = CGRect(x: stripX, y: 0, width: stripAvailW, height: pillH)
+        let startOffsetX = max(0, stripAvailW - totalStripW)
+        var cx = startOffsetX
+        searchPillContainer.frame = CGRect(x: cx, y: 0, width: searchW, height: pillH)
+        searchGlassView?.frame = searchPillContainer.bounds
+        searchIconView.frame = CGRect(x: 13, y: round((pillH - 17) * 0.5), width: 17, height: 17)
+        searchField.frame = CGRect(x: 36, y: 0, width: max(20, searchW - 44), height: pillH)
+        searchCompactButton.frame = searchPillContainer.bounds
+        cx += searchW + pillGap
+
+        selectPillContainer.frame = CGRect(x: cx, y: 0, width: selW, height: pillH)
+        selectGlassView?.frame = selectPillContainer.bounds
+        selectButton.frame = selectPillContainer.bounds
+        cx += selW + pillGap
+
+        filterPillContainer.frame = CGRect(x: cx, y: 0, width: filW, height: pillH)
+        filterGlassView?.frame = filterPillContainer.bounds
+        filterButton.frame = filterPillContainer.bounds
+        cx += filW + pillGap
+
+        newPillContainer.frame = CGRect(x: cx, y: 0, width: newW, height: pillH)
+        newGlassView?.frame = newPillContainer.bounds
+        newButton.frame = newPillContainer.bounds
+
+        toolbarScrollView.contentSize = CGSize(width: max(stripAvailW, totalStripW), height: pillH)
+        toolbarScrollView.isScrollEnabled = totalStripW > stripAvailW + 1
+        toolbarScrollView.alwaysBounceHorizontal = totalStripW > stripAvailW + 1
+        toolbarScrollView.clipsToBounds = totalStripW > stripAvailW + 1
+
+        // V191 (#12): Selection mode toolbar layout (left select-all, center count + actions scroll, far right green ✓).
+        let compactSel = w < 690
+        selectAllButton.isIconOnly = w < 450
+        let allW: CGFloat = selectAllButton.isIconOnly ? pillH : selectAllButton.fullPreferredWidth
+        selectAllPillContainer.frame = CGRect(x: sidePad, y: 0, width: allW, height: pillH)
+        selectAllGlassView?.frame = selectAllPillContainer.bounds
+        selectAllButton.frame = selectAllPillContainer.bounds
+
+        selDonePillContainer.frame = CGRect(x: w - sidePad - pillH, y: 0, width: pillH, height: pillH)
+        selDoneGlassView?.frame = selDonePillContainer.bounds
+        selDoneButton.frame = selDonePillContainer.bounds
+
+        let showCountText = w >= 540
+        selectionCountLabel.isHidden = !showCountText
+        let countX = selectAllPillContainer.frame.maxX + 12
+        let countFitW = showCountText
+            ? min(136, ceil(selectionCountLabel.sizeThatFits(CGSize(width: 160, height: pillH)).width) + 4)
+            : 0
+        selectionCountLabel.frame = CGRect(x: countX, y: 0, width: countFitW, height: pillH)
+
+        selCopyButton.isIconOnly = compactSel
+        selMoveButton.isIconOnly = compactSel
+        selDeleteButton.isIconOnly = compactSel
+        let sCopyW: CGFloat = compactSel ? pillH : selCopyButton.fullPreferredWidth
+        let sMoveW: CGFloat = compactSel ? pillH : selMoveButton.fullPreferredWidth
+        let sDelW: CGFloat = compactSel ? pillH : selDeleteButton.fullPreferredWidth
+        let selActTotalW = sCopyW + pillGap + sMoveW + pillGap + sDelW
+
+        let selActX = (showCountText ? selectionCountLabel.frame.maxX : selectAllPillContainer.frame.maxX) + 10
+        let selActAvailW = max(44, selDonePillContainer.frame.minX - 10 - selActX)
+        selectionActionsScroll.frame = CGRect(x: selActX, y: 0, width: selActAvailW, height: pillH)
+        var sx = max(0, selActAvailW - selActTotalW)
+        selCopyPillContainer.frame = CGRect(x: sx, y: 0, width: sCopyW, height: pillH)
+        selCopyGlassView?.frame = selCopyPillContainer.bounds
+        selCopyButton.frame = selCopyPillContainer.bounds
+        sx += sCopyW + pillGap
+        selMovePillContainer.frame = CGRect(x: sx, y: 0, width: sMoveW, height: pillH)
+        selMoveGlassView?.frame = selMovePillContainer.bounds
+        selMoveButton.frame = selMovePillContainer.bounds
+        sx += sMoveW + pillGap
+        selDeletePillContainer.frame = CGRect(x: sx, y: 0, width: sDelW, height: pillH)
+        selDeleteGlassView?.frame = selDeletePillContainer.bounds
+        selDeleteButton.frame = selDeletePillContainer.bounds
+        selectionActionsScroll.contentSize = CGSize(width: max(selActAvailW, selActTotalW), height: pillH)
+        selectionActionsScroll.isScrollEnabled = selActTotalW > selActAvailW + 1
+        selectionActionsScroll.alwaysBounceHorizontal = selActTotalW > selActAvailW + 1
+        selectionActionsScroll.clipsToBounds = selActTotalW > selActAvailW + 1
+
+        // Folder clip & stage below toolbar (extra top buffer keeps `GlassBackButton` & its shadow 100% unclipped!).
+        let stageTop = toolbarY + pillH + 2
+        let cellFrames = computeCellFrames(count: gridCells.count, stageWidth: w)
+        let m = computeGridMetrics(for: w)
+
+        let gridBottom = cellFrames.last?.maxY ?? (m.gridTop + 140)
+        let minStageH = max(280, h - stageTop - botSafe)
+        let stageH = max(minStageH, gridBottom + 60 + botSafe)
+
+        folderClipView.frame = CGRect(x: 0, y: stageTop, width: w, height: stageH)
+        if !isNavigatingFolder {
+            folderStageView.frame = folderClipView.bounds
+        }
+
+        // V190 (#9): 62 pt height starting at y = 10 gives `GlassBackButton` (38×38) a full 22 pt unclipped top margin!
+        let subHeaderH: CGFloat = 62
+        subfolderHeaderView.frame = CGRect(x: sidePad, y: 10, width: max(120, w - sidePad * 2), height: subHeaderH)
+        let backSide: CGFloat = 38
+        backButton.frame = CGRect(x: 0, y: round((subHeaderH - backSide) * 0.5), width: backSide, height: backSide)
+        backButton.isEnabled = !isSelectionMode
+        backButton.alpha = isSelectionMode ? 0.36 : 1.0
+        let crumbX = backButton.frame.maxX + 14
+        breadcrumbScrollView.frame = CGRect(
+            x: crumbX,
+            y: round((subHeaderH - 40) * 0.5),
+            width: max(40, subfolderHeaderView.bounds.width - crumbX),
+            height: 40
+        )
+        layoutBreadcrumbs()
+
+        for (i, cell) in gridCells.enumerated() where cellFrames.indices.contains(i) {
+            cell.frame = cellFrames[i]
+        }
+
+        emptyStateLabel.frame = CGRect(x: 32, y: m.gridTop + 52, width: w - 64, height: 48)
+
+        let totalContentH = max(h + 1, stageTop + stageH)
+        contentView.frame = CGRect(x: 0, y: 0, width: w, height: totalContentH)
+        scrollView.contentSize = CGSize(width: w, height: totalContentH)
+
+        // Extend rounded lower sheet past bottom for smooth rubber-band overscroll!
+        lowerSheetView.frame = CGRect(x: 0, y: sheetTop, width: w, height: totalContentH - sheetTop + 600)
+        lowerSheetTopHairline.frame = CGRect(x: -1, y: 0, width: w + 2, height: 64)
+
+        // Keep open overlays positioned cleanly across layout / rotation changes.
+        if let f = activeFilterPopover {
+            f.frame = bounds
+            f.anchorRect = filterPillContainer.convert(filterPillContainer.bounds, to: self)
+            f.setNeedsLayout()
+        }
+        if let n = activeNewPopover {
+            n.frame = bounds
+            n.anchorRect = newPillContainer.convert(newPillContainer.bounds, to: self)
+            n.setNeedsLayout()
+        }
+        if let menu = activeFolderMenu, let anchor = activeFolderMenuAnchor, anchor.window != nil {
+            menu.frame = bounds
+            menu.anchorRect = anchor.convert(anchor.bounds, to: self)
+            menu.setNeedsLayout()
+        }
+        if let menu = activeNotebookMenu, let anchor = activeNotebookMenuAnchor, anchor.window != nil {
+            menu.frame = bounds
+            menu.anchorRect = anchor.convert(anchor.bounds, to: self)
+            menu.setNeedsLayout()
+        }
+        activeFolderModal?.frame = bounds
+        activeNotebookModal?.frame = bounds
+        activeMoveModal?.frame = bounds
+        activeDocumentEditModal?.frame = bounds
+
+        // Keep top-right settings button above scrollView but below modal/popover overlays.
+        if let idx = subviews.firstIndex(of: scrollView), subviews.indices.contains(idx + 1) {
+            insertSubview(settingsPillContainer, aboveSubview: scrollView)
+        }
+
+        // Toast badge bottom-center
+        let toastFit = toastLabel.sizeThatFits(CGSize(width: w - 64, height: 34))
+        let tw = min(w - 48, ceil(toastFit.width) + 28)
+        let th: CGFloat = 32
+        toastLabel.frame = CGRect(x: round((w - tw) * 0.5), y: h - botSafe - th - 26, width: tw, height: th)
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        // Parallax fade slightly or keep pinned cleanly in top-right corner
+        if let f = activeFilterPopover {
+            f.anchorRect = filterPillContainer.convert(filterPillContainer.bounds, to: self)
+            f.setNeedsLayout()
+        }
+        if let n = activeNewPopover {
+            n.anchorRect = newPillContainer.convert(newPillContainer.bounds, to: self)
+            n.setNeedsLayout()
+        }
+        if let menu = activeFolderMenu, let anchor = activeFolderMenuAnchor, anchor.window != nil {
+            menu.anchorRect = anchor.convert(anchor.bounds, to: self)
+            menu.setNeedsLayout()
+        }
+        if let menu = activeNotebookMenu, let anchor = activeNotebookMenuAnchor, anchor.window != nil {
+            menu.anchorRect = anchor.convert(anchor.bounds, to: self)
+            menu.setNeedsLayout()
+        }
+    }
+
+    // MARK: - V191 (#12 & #14): Selection Mode (`Auswählen`), Multi-Drag Batch & Square Tree "Bewegen"
+
+    private func setSelectionMode(_ enabled: Bool, animated: Bool) {
+        guard isSelectionMode != enabled else { return }
+        dismissPopovers(animated: false)
+        endEditing(true)
+        isSelectionMode = enabled
+        selectedFolderIDs.removeAll()
+        selectedDocumentIDs.removeAll()
+
+        for cell in cellByID.values {
+            cell.isSelectionMode = enabled
+            cell.isMultiSelected = false
+        }
+        for cell in docCellByID.values {
+            cell.isSelectionMode = enabled
+            cell.isMultiSelected = false
+        }
+        updateSelectionToolbarState()
+        setNeedsLayout()
+
+        if enabled {
+            selectionToolbarHost.isHidden = false
+            selectionToolbarHost.alpha = 0
+            selectionToolbarHost.transform = CGAffineTransform(scaleX: 0.97, y: 0.97)
+        } else {
+            normalToolbarHost.isHidden = false
+            normalToolbarHost.alpha = 0
+            normalToolbarHost.transform = CGAffineTransform(scaleX: 0.97, y: 0.97)
+        }
+
+        let apply = {
+            self.layoutIfNeeded()
+            self.normalToolbarHost.alpha = enabled ? 0 : 1
+            self.normalToolbarHost.transform = enabled ? CGAffineTransform(scaleX: 0.97, y: 0.97) : .identity
+            self.selectionToolbarHost.alpha = enabled ? 1 : 0
+            self.selectionToolbarHost.transform = enabled ? .identity : CGAffineTransform(scaleX: 0.97, y: 0.97)
+            self.backButton.alpha = enabled ? 0.36 : 1.0
+        }
+        let finish: (Bool) -> Void = { _ in
+            self.normalToolbarHost.isHidden = enabled
+            self.selectionToolbarHost.isHidden = !enabled
+            self.backButton.isEnabled = !enabled
+        }
+        if animated {
+            UIView.animate(withDuration: 0.28, delay: 0,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0.12,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: apply, completion: finish)
+        } else {
+            apply()
+            finish(true)
+        }
+    }
+
+    private func toggleSelection(folderID: UUID) {
+        if selectedFolderIDs.contains(folderID) {
+            selectedFolderIDs.remove(folderID)
+            cellByID[folderID]?.isMultiSelected = false
+        } else {
+            selectedFolderIDs.insert(folderID)
+            cellByID[folderID]?.isMultiSelected = true
+        }
+        updateSelectionToolbarState()
+    }
+
+    private func toggleSelection(documentID: UUID) {
+        if selectedDocumentIDs.contains(documentID) {
+            selectedDocumentIDs.remove(documentID)
+            docCellByID[documentID]?.isMultiSelected = false
+        } else {
+            selectedDocumentIDs.insert(documentID)
+            docCellByID[documentID]?.isMultiSelected = true
+        }
+        updateSelectionToolbarState()
+    }
+
+    private func updateSelectionToolbarState() {
+        let visibleFolderIDs = Set(cellByID.keys)
+        let visibleDocIDs = Set(docCellByID.keys)
+        selectedFolderIDs.formIntersection(visibleFolderIDs)
+        selectedDocumentIDs.formIntersection(visibleDocIDs)
+
+        let totalVisible = visibleFolderIDs.count + visibleDocIDs.count
+        let totalSelected = selectedFolderIDs.count + selectedDocumentIDs.count
+        let allSelected = totalVisible > 0 && totalSelected == totalVisible
+
+        selectAllButton.setTitle(allSelected ? "Keine" : "Alle")
+        selectAllButton.setSystemSymbol(allSelected ? "checkmark.circle.fill" : "checkmark.circle")
+        selectAllButton.isEnabled = totalVisible > 0
+        selectAllPillContainer.alpha = totalVisible > 0 ? 1.0 : 0.42
+
+        if totalSelected == 0 {
+            selectionCountLabel.text = "Auswählen"
+        } else if totalSelected == 1 {
+            selectionCountLabel.text = "1 ausgewählt"
+        } else {
+            selectionCountLabel.text = "\(totalSelected) ausgewählt"
+        }
+
+        let hasAny = totalSelected > 0
+        for (btn, container) in [
+            (selCopyButton, selCopyPillContainer),
+            (selMoveButton, selMovePillContainer),
+            (selDeleteButton, selDeletePillContainer),
+        ] {
+            btn.isEnabled = hasAny
+            container.alpha = hasAny ? 1.0 : 0.40
+        }
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       usingSpringWithDamping: 0.84, initialSpringVelocity: 0.1,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+        }
+    }
+
+    /// V191 (#12): Gathers ALL selected folders & documents at the touch point as a multi-item drag stack!
+    private func buildBatchDragItems(leadingFolderID: UUID?, leadingDocID: UUID?) -> [UIDragItem] {
+        let batch = HomeDraggedBatch(folderIDs: selectedFolderIDs, documentIDs: selectedDocumentIDs)
+        var orderedViews: [UIView] = []
+        if let fid = leadingFolderID, let v = cellByID[fid] { orderedViews.append(v) }
+        if let did = leadingDocID, let v = docCellByID[did] { orderedViews.append(v) }
+        for cell in gridCells {
+            if let fc = cell as? HomeFolderCellView, selectedFolderIDs.contains(fc.folder.id),
+               !orderedViews.contains(where: { $0 === fc }) {
+                orderedViews.append(fc)
+            } else if let dc = cell as? HomeNotebookCellView, selectedDocumentIDs.contains(dc.document.id),
+                      !orderedViews.contains(where: { $0 === dc }) {
+                orderedViews.append(dc)
+            }
+        }
+        guard !orderedViews.isEmpty else { return [] }
+        var items: [UIDragItem] = []
+        for (idx, v) in orderedViews.enumerated() {
+            let provider = NSItemProvider()
+            let typeID = (v is HomeFolderCellView)
+                ? HomeFolderCellView.dragTypeIdentifier
+                : HomeNotebookCellView.dragTypeIdentifier
+            let data = Data("batch-\(idx)".utf8)
+            provider.registerDataRepresentation(forTypeIdentifier: typeID, visibility: .ownProcess) { completion in
+                completion(data, nil)
+                return nil
+            }
+            let dragItem = UIDragItem(itemProvider: provider)
+            if idx == 0 {
+                dragItem.localObject = batch
+            } else {
+                // Supply stacked snapshot preview so UIKit naturally flocks all selected cards to the touch point!
+                let snap = v.snapshotView(afterScreenUpdates: false)
+                dragItem.previewProvider = {
+                    let previewView = snap ?? UIView(frame: CGRect(x: 0, y: 0, width: 100, height: 110))
+                    let params = UIDragPreviewParameters()
+                    params.backgroundColor = .clear
+                    return UIDragPreview(view: previewView, parameters: params)
+                }
+            }
+            items.append(dragItem)
+        }
+        return items
+    }
+
+    private func setBatchDragDimming(_ active: Bool) {
+        UIView.animate(withDuration: active ? 0.14 : 0.20) {
+            for fid in self.selectedFolderIDs {
+                self.cellByID[fid]?.alpha = active ? 0.26 : 1.0
+            }
+            for did in self.selectedDocumentIDs {
+                self.docCellByID[did]?.alpha = active ? 0.26 : 1.0
+            }
+        }
+    }
+
+    private func presentMoveModal(folderIDs: Set<UUID>, documentIDs: Set<UUID>) {
+        guard !folderIDs.isEmpty || !documentIDs.isEmpty else { return }
+        dismissPopovers(animated: false)
+        activeMoveModal?.removeFromSuperview()
+        let modal = HomeMoveModalOverlay(mode: .libraryItems(folderIDs: folderIDs, documentIDs: documentIDs))
+        modal.frame = bounds
+        modal.onConfirmMoveItems = { [weak self, weak modal] targetFolderID in
+            guard let self else { return }
+            if self.activeMoveModal === modal { self.activeMoveModal = nil }
+            modal?.dismissAnimated { [weak self] in
+                self?.performMove(folderIDs: folderIDs, documentIDs: documentIDs, into: targetFolderID, exitSelection: true)
+            }
+        }
+        modal.onDismiss = { [weak self, weak modal] in
+            if self?.activeMoveModal === modal { self?.activeMoveModal = nil }
+            modal?.dismissAnimated {}
+        }
+        addSubview(modal)
+        activeMoveModal = modal
+        modal.presentAnimated()
+    }
+
+    private func performMove(folderIDs: Set<UUID>, documentIDs: Set<UUID>, into targetFolderID: UUID?, exitSelection: Bool) {
+        var movedCount = 0
+        let targetKey = orderKey(for: targetFolderID)
+        for fid in folderIDs {
+            if HomeFolderStore.shared.moveFolder(id: fid, into: targetFolderID) {
+                movedCount += 1
+                if var list = displayedOrderByParent[targetKey], !list.contains(fid) {
+                    list.append(fid)
+                    displayedOrderByParent[targetKey] = list
+                }
+            }
+        }
+        if !documentIDs.isEmpty {
+            DocumentLibraryStore.shared.moveDocuments(documentIDs, toParent: targetFolderID)
+            movedCount += documentIDs.count
+            for did in documentIDs {
+                if var list = displayedOrderByParent[targetKey], !list.contains(did) {
+                    list.append(did)
+                    displayedOrderByParent[targetKey] = list
+                }
+            }
+        }
+        if exitSelection && isSelectionMode {
+            setSelectionMode(false, animated: true)
+        }
+        syncFolderCells(animated: true)
+        if movedCount > 0 {
+            let destName = targetFolderID.flatMap { HomeFolderStore.shared.folder(withID: $0)?.name } ?? "Dokumente"
+            let label = movedCount == 1 ? "1 Objekt" : "\(movedCount) Objekte"
+            showToast("\(label) nach „\(destName)“ bewegt")
+        }
+    }
+
+    private func pasteBatchClipboard(into targetParentID: UUID?, insertAfterID: UUID?, targetName: String? = nil) {
+        let folderIDs = copiedBatchFolderIDs
+        let docIDs = copiedBatchDocumentIDs
+        var newlyAdded: [UUID] = []
+        for fid in folderIDs {
+            HomeFolderStore.shared.copyFolder(id: fid)
+            if let pasted = HomeFolderStore.shared.pasteCopiedFolder(into: targetParentID) {
+                newlyAdded.append(pasted.id)
+                let targetKey = orderKey(for: targetParentID)
+                if var list = displayedOrderByParent[targetKey], !list.contains(pasted.id) {
+                    list.append(pasted.id)
+                    displayedOrderByParent[targetKey] = list
+                }
+            }
+        }
+        let group = DispatchGroup()
+        for did in docIDs {
+            group.enter()
+            DocumentLibraryStore.shared.duplicateDocument(id: did, into: targetParentID) { [weak self] pasted in
+                if let pasted {
+                    newlyAdded.append(pasted.id)
+                    if let self {
+                        let targetKey = self.orderKey(for: targetParentID)
+                        if var list = self.displayedOrderByParent[targetKey], !list.contains(pasted.id) {
+                            list.append(pasted.id)
+                            self.displayedOrderByParent[targetKey] = list
+                        }
+                    }
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { [weak self] in
+            guard let self, !newlyAdded.isEmpty else { return }
+            if targetParentID == self.currentFolderID {
+                self.syncFolderCells(animated: true, insertAfterID: insertAfterID, newlyAddedIDs: newlyAdded)
+            }
+            if let targetName {
+                self.showToast("\(newlyAdded.count) in „\(targetName)“ eingefügt")
+            } else {
+                self.showToast("\(newlyAdded.count) Objekte eingefügt")
+            }
+        }
+    }
+
+    @objc private func searchCompactTapped() {
+        HomePencilHaptics.tap(in: searchCompactButton)
+        isSearchExpandedInCompact = true
+        setNeedsLayout()
+        UIView.animate(withDuration: 0.28, delay: 0,
+                       usingSpringWithDamping: 0.78, initialSpringVelocity: 0.2,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.layoutIfNeeded()
+        } completion: { _ in
+            self.searchField.becomeFirstResponder()
+        }
+    }
+
+    @objc private func searchFieldDidEnd() {
+        searchField.resignFirstResponder()
+        if isSearchExpandedInCompact && (searchField.text ?? "").isEmpty {
+            isSearchExpandedInCompact = false
+            setNeedsLayout()
+            UIView.animate(withDuration: 0.26, delay: 0,
+                           usingSpringWithDamping: 0.82, initialSpringVelocity: 0.15,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutIfNeeded()
+            }
+        }
+    }
+
+    @objc private func enterSelectionModeTapped() {
+        HomePencilHaptics.tap(in: selectButton, strong: true)
+        setSelectionMode(true, animated: true)
+    }
+
+    @objc private func exitSelectionModeTapped() {
+        HomePencilHaptics.tap(in: selDoneButton, strong: true)
+        setSelectionMode(false, animated: true)
+    }
+
+    @objc private func toggleSelectAllTapped() {
+        HomePencilHaptics.tap(in: selectAllButton)
+        let visibleFolders = Set(cellByID.keys)
+        let visibleDocs = Set(docCellByID.keys)
+        let totalVisible = visibleFolders.count + visibleDocs.count
+        let allSelected = totalVisible > 0 && (selectedFolderIDs.count + selectedDocumentIDs.count) == totalVisible
+        if allSelected {
+            selectedFolderIDs.removeAll()
+            selectedDocumentIDs.removeAll()
+        } else {
+            selectedFolderIDs = visibleFolders
+            selectedDocumentIDs = visibleDocs
+        }
+        for (id, cell) in cellByID { cell.isMultiSelected = selectedFolderIDs.contains(id) }
+        for (id, cell) in docCellByID { cell.isMultiSelected = selectedDocumentIDs.contains(id) }
+        updateSelectionToolbarState()
+    }
+
+    @objc private func copySelectionTapped() {
+        let total = selectedFolderIDs.count + selectedDocumentIDs.count
+        guard total > 0 else { return }
+        HomePencilHaptics.tap(in: selCopyButton, strong: true)
+        if selectedFolderIDs.count == 1 && selectedDocumentIDs.isEmpty, let fid = selectedFolderIDs.first {
+            copiedBatchFolderIDs.removeAll()
+            copiedBatchDocumentIDs.removeAll()
+            HomeFolderStore.shared.copyFolder(id: fid)
+            let name = HomeFolderStore.shared.folder(withID: fid)?.name ?? "Ordner"
+            showToast("„\(name)“ kopiert")
+        } else if selectedDocumentIDs.count == 1 && selectedFolderIDs.isEmpty, let did = selectedDocumentIDs.first {
+            copiedBatchFolderIDs.removeAll()
+            copiedBatchDocumentIDs.removeAll()
+            DocumentLibraryStore.shared.copiedDocumentID = did
+            let name = DocumentLibraryStore.shared.document(withID: did)?.name ?? "Notizbuch"
+            showToast("„\(name)“ kopiert")
+        } else {
+            copiedBatchFolderIDs = Array(selectedFolderIDs)
+            copiedBatchDocumentIDs = Array(selectedDocumentIDs)
+            showToast("\(total) Objekte kopiert")
+        }
+        setSelectionMode(false, animated: true)
+    }
+
+    @objc private func moveSelectionTapped() {
+        guard !selectedFolderIDs.isEmpty || !selectedDocumentIDs.isEmpty else { return }
+        HomePencilHaptics.tap(in: selMoveButton)
+        presentMoveModal(folderIDs: selectedFolderIDs, documentIDs: selectedDocumentIDs)
+    }
+
+    @objc private func deleteSelectionTapped() {
+        let folderIDs = selectedFolderIDs
+        let docIDs = selectedDocumentIDs
+        let total = folderIDs.count + docIDs.count
+        guard total > 0 else { return }
+        HomePencilHaptics.tap(in: selDeleteButton, strong: true)
+
+        let title = total == 1 ? "Objekt in den Papierkorb?" : "\(total) Objekte in den Papierkorb?"
+        let message = folderIDs.isEmpty
+            ? "Die ausgewählten Dokumente werden in den Papierkorb verschoben."
+            : "Ausgewählte Ordner und alle darin enthaltenen Dokumente werden gelöscht bzw. in den Papierkorb verschoben."
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "In den Papierkorb", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            if !folderIDs.isEmpty {
+                var subtree = folderIDs
+                var growing = true
+                while growing {
+                    growing = false
+                    for f in HomeFolderStore.shared.allFolders {
+                        if let pid = f.parentID, subtree.contains(pid), !subtree.contains(f.id) {
+                            subtree.insert(f.id)
+                            growing = true
+                        }
+                    }
+                }
+                DocumentLibraryStore.shared.moveDocumentsToTrash(inFolderIDs: subtree)
+                for fid in folderIDs {
+                    HomeFolderStore.shared.deleteFolderRecursively(id: fid)
+                }
+            }
+            for did in docIDs {
+                DocumentLibraryStore.shared.moveDocumentToTrash(id: did)
+            }
+            self.setSelectionMode(false, animated: true)
+            self.syncFolderCells(animated: true)
+            self.showToast(total == 1 ? "1 Objekt entfernt" : "\(total) Objekte entfernt")
+        })
+        (hostViewController ?? findNearestViewController())?.present(alert, animated: true)
+    }
+
+    // MARK: - Public Hooks
+
+    func replayTitleWriteAnimation() {
+        layoutIfNeeded()
+        titleHost.replayWriteAnimation()
+    }
+
+    func prepareForTitleWriteAnimation() {
+        titleHost.prepareBlankForAnimation()
+    }
+
+    /// V189 (#22): Re-applies the persisted `Sortieren nach` order ONLY when opening the Home Screen
+    /// (at launch and whenever returning from the Editor). Never called on live folder mutations!
+    func applySortOnHomeOpen() {
+        selectedSort = HomeDocumentSort.persisted
+        displayedOrderByParent.removeAll()
+        syncFolderCells(animated: false, forceRecreate: true)
+    }
+
+    /// Always resets Filter back to `"Alle"` when returning to Home, while preserving `Sortieren nach`.
+    func resetFilterToDefault() {
+        selectedFilter = .all
+        filterButton.setTitle(HomeDocumentFilter.all.rawValue)
+        filterButton.accessibilityLabel = "Filter: \(HomeDocumentFilter.all.rawValue)"
+        applySortOnHomeOpen()
+        setNeedsLayout()
+    }
+
+    func dismissPopovers(animated: Bool = false) {
+        if let f = activeFilterPopover {
+            activeFilterPopover = nil
+            if animated { f.dismissAnimated() } else { f.removeFromSuperview() }
+        }
+        if let n = activeNewPopover {
+            activeNewPopover = nil
+            if animated { n.dismissAnimated() } else { n.removeFromSuperview() }
+        }
+        if let m = activeFolderMenu {
+            activeFolderMenu = nil
+            activeFolderMenuAnchor = nil
+            if animated { m.dismissAnimated() } else { m.removeFromSuperview() }
+        }
+        if let m = activeNotebookMenu {
+            activeNotebookMenu = nil
+            activeNotebookMenuAnchor = nil
+            if animated { m.dismissAnimated() } else { m.removeFromSuperview() }
+        }
+        if let m = activeMoveModal {
+            activeMoveModal = nil
+            if animated { m.dismissAnimated {} } else { m.removeFromSuperview() }
+        }
+    }
+
+    // MARK: - Actions
+
+    @objc private func backTapped() {
+        guard let cid = currentFolderID, !isNavigatingFolder, !isSelectionMode else { return }
+        HomePencilHaptics.tap(in: backButton)
+        let parent = HomeFolderStore.shared.folder(withID: cid)?.parentID
+        navigateToFolder(parent, direction: .pop)
+    }
+
+    @objc private func filterTapped() {
+        HomePencilHaptics.tap(in: filterButton)
+        if let existing = activeFilterPopover {
+            activeFilterPopover = nil
+            existing.dismissAnimated()
+            return
+        }
+        dismissPopovers(animated: false)
+        let anchor = filterPillContainer.convert(filterPillContainer.bounds, to: self)
+        let pop = HomeFilterPopoverOverlay(
+            frame: bounds,
+            anchorRect: anchor,
+            selectedFilter: selectedFilter,
+            selectedSort: selectedSort
+        )
+        // V191 (#12): Richer springy size-change animation when filter label changes width!
+        pop.onSelectFilter = { [weak self, weak pop] choice in
+            guard let self else { return }
+            self.selectedFilter = choice
+            self.filterButton.setTitle(choice.rawValue)
+            self.filterButton.accessibilityLabel = "Filter: \(choice.rawValue)"
+            self.syncFolderCells(animated: true)
+            self.setNeedsLayout()
+            UIView.animate(withDuration: 0.34, delay: 0,
+                           usingSpringWithDamping: 0.72, initialSpringVelocity: 0.25,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutIfNeeded()
+            }
+            if self.activeFilterPopover === pop { self.activeFilterPopover = nil }
+            pop?.dismissAnimated()
+        }
+        pop.onSelectSort = { [weak self, weak pop] sort in
+            guard let self else { return }
+            // V189 (#22): Persist selection immediately, do NOT re-sort live!
+            // The chosen sort order takes effect the next time the Home Screen is opened.
+            self.selectedSort = sort
+            HomeDocumentSort.persisted = sort
+            if self.activeFilterPopover === pop { self.activeFilterPopover = nil }
+            pop?.dismissAnimated()
+        }
+        pop.onDismiss = { [weak self, weak pop] in
+            if self?.activeFilterPopover === pop { self?.activeFilterPopover = nil }
+            pop?.dismissAnimated()
+        }
+        addSubview(pop)
+        activeFilterPopover = pop
+        pop.presentAnimated()
+    }
+
+    @objc private func newTapped() {
+        HomePencilHaptics.tap(in: newButton)
+        if let existing = activeNewPopover {
+            activeNewPopover = nil
+            existing.dismissAnimated()
+            return
+        }
+        dismissPopovers(animated: false)
+        let anchor = newPillContainer.convert(newPillContainer.bounds, to: self)
+        let pop = HomeNewItemPopoverOverlay(frame: bounds, anchorRect: anchor)
+        pop.onSelectNotebook = { [weak self, weak pop] in
+            if self?.activeNewPopover === pop { self?.activeNewPopover = nil }
+            pop?.dismissAnimated { [weak self] in
+                self?.presentCreateNotebookModal()
+            }
+        }
+        pop.onSelectFolder = { [weak self, weak pop] in
+            if self?.activeNewPopover === pop { self?.activeNewPopover = nil }
+            pop?.dismissAnimated { [weak self] in
+                self?.presentFolderEditor(mode: .create)
+            }
+        }
+        pop.onDismiss = { [weak self, weak pop] in
+            if self?.activeNewPopover === pop { self?.activeNewPopover = nil }
+            pop?.dismissAnimated()
+        }
+        addSubview(pop)
+        activeNewPopover = pop
+        pop.presentAnimated()
+    }
+
+    @objc private func settingsTapped() {
+        dismissPopovers(animated: false)
+        HomePencilHaptics.tap(in: settingsButton)
+        onTapSettings?()
+    }
+}
+
+// MARK: - V189 (#18): Interactive Breadcrumb Segment (`Physik > Theorie`) with Drop + Hover Support
+
+private final class HomeBreadcrumbButton: UIControl, UIDropInteractionDelegate {
+    let folderID: UUID
+    private let isCurrent: Bool
+    private let label = UILabel()
+    private var isHovered = false
+    private var isDropActive = false
+
+    var onTap: ((UUID) -> Void)?
+    var canAcceptDrop: ((UUID, UUID) -> Bool)?
+    var onDropFolder: ((UUID, UUID) -> Void)?
+    var canAcceptDocumentDrop: ((UUID, UUID) -> Bool)?
+    var onDropDocument: ((UUID, UUID) -> Void)?
+
+    var intrinsicContentWidth: CGFloat {
+        let fit = label.sizeThatFits(CGSize(width: 280, height: 34))
+        return min(260, ceil(fit.width) + 14)
+    }
+
+    init(folderID: UUID, title: String, isCurrent: Bool, isDark: Bool) {
+        self.folderID = folderID
+        self.isCurrent = isCurrent
+        super.init(frame: .zero)
+        layer.cornerRadius = 8
+        layer.cornerCurve = .continuous
+
+        // V190 (#9): Slightly larger folder name beside the back arrow.
+        label.text = title
+        label.font = isCurrent ? AppTheme.futuraDemi(21.0) : AppTheme.futuraMedium(18.5)
+        label.lineBreakMode = .byTruncatingTail
+        label.textAlignment = .center
+        label.isUserInteractionEnabled = false
+        label.textColor = isCurrent
+            ? (isDark ? UIColor(white: 0.96, alpha: 1) : UIColor(white: 0.11, alpha: 1))
+            : (isDark ? UIColor.white.withAlphaComponent(0.60) : UIColor.black.withAlphaComponent(0.52))
+        addSubview(label)
+
+        // V191 (#12): Breadcrumbs are display-only (no top-tap back, no drag-out).
+        isUserInteractionEnabled = false
+        accessibilityLabel = title
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(folderID:title:isCurrent:isDark:)") }
+
+    override var isHighlighted: Bool {
+        didSet { updateHighlight(animated: !isHighlighted) }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        label.frame = bounds.insetBy(dx: 6, dy: 0)
+    }
+
+    @objc private func tapped() {
+        HomePencilHaptics.tap(in: self)
+        onTap?(folderID)
+    }
+
+    @objc private func handleHover(_ g: UIHoverGestureRecognizer) {
+        let now = (g.state == .began || g.state == .changed)
+        if now && !isHovered { HomePencilHaptics.hoverEntered(in: self) }
+        isHovered = now
+        updateHighlight(animated: true)
+    }
+
+    private func updateHighlight(animated: Bool) {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let bg: UIColor
+        if isDropActive {
+            bg = AppTheme.penSelection.withAlphaComponent(0.24)
+        } else if isHighlighted {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.18 : 0.12)
+        } else if isHovered {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.10 : 0.06)
+        } else {
+            bg = .clear
+        }
+        let apply = { self.backgroundColor = bg }
+        if animated {
+            UIView.animate(withDuration: 0.12, animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+        !isCurrent && session.localDragSession != nil &&
+        session.hasItemsConforming(toTypeIdentifiers: [
+            HomeFolderCellView.dragTypeIdentifier,
+            HomeNotebookCellView.dragTypeIdentifier
+        ])
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        if let docDrag = session.items.first?.localObject as? HomeDraggedDocumentID {
+            let ok = canAcceptDocumentDrop?(docDrag.id, folderID) ?? true
+            if ok && !isDropActive { HomePencilHaptics.hoverEntered(in: self) }
+            isDropActive = ok
+            updateHighlight(animated: true)
+            return UIDropProposal(operation: ok ? .move : .forbidden)
+        }
+        guard let draggedID = session.items.first?.localObject as? UUID,
+              canAcceptDrop?(draggedID, folderID) == true else {
+            isDropActive = false
+            updateHighlight(animated: true)
+            return UIDropProposal(operation: .forbidden)
+        }
+        if !isDropActive { HomePencilHaptics.hoverEntered(in: self) }
+        isDropActive = true
+        updateHighlight(animated: true)
+        return UIDropProposal(operation: .move)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) {
+        isDropActive = false
+        updateHighlight(animated: true)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
+        isDropActive = false
+        updateHighlight(animated: true)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+        isDropActive = false
+        updateHighlight(animated: true)
+        if let docDrag = session.items.first?.localObject as? HomeDraggedDocumentID {
+            HomePencilHaptics.confirmImpact(in: self)
+            onDropDocument?(docDrag.id, folderID)
+            return
+        }
+        guard let draggedID = session.items.first?.localObject as? UUID else { return }
+        HomePencilHaptics.confirmImpact(in: self)
+        onDropFolder?(draggedID, folderID)
+    }
+}
+
+// MARK: - Elongated Icon + Text Button (Filter & Neu) with Pencil Pro Hover + Haptics
+
+private final class HomeLabeledIconButton: UIControl {
+    private let assetName: String
+    private var systemSymbol: String?
+    private let isDestructive: Bool
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+    private let highlightLayer = UIView()
+    private var isHovered = false
+
+    /// V191 (#12): Collapses smoothly into a round `42×42` icon-only button in narrow windows.
+    var isIconOnly: Bool = false {
+        didSet {
+            guard isIconOnly != oldValue else { return }
+            titleLabel.isHidden = isIconOnly
+            setNeedsLayout()
+        }
+    }
+
+    var fullPreferredWidth: CGFloat {
+        let txtW = ceil(titleLabel.sizeThatFits(CGSize(width: 180, height: 24)).width)
+        return max(74, 14 + 19 + 7 + txtW + 15)
+    }
+
+    var preferredWidth: CGFloat {
+        isIconOnly ? 42 : fullPreferredWidth
+    }
+
+    init(assetName: String, title: String, systemSymbol: String? = nil, isDestructive: Bool = false) {
+        self.assetName = assetName
+        self.systemSymbol = systemSymbol
+        self.isDestructive = isDestructive
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        layer.cornerRadius = 21
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+
+        highlightLayer.isUserInteractionEnabled = false
+        highlightLayer.backgroundColor = .clear
+        addSubview(highlightLayer)
+
+        iconView.contentMode = .scaleAspectFit
+        iconView.isUserInteractionEnabled = false
+        addSubview(iconView)
+
+        titleLabel.text = title
+        titleLabel.font = AppTheme.futuraDemi(14.0)
+        titleLabel.isUserInteractionEnabled = false
+        addSubview(titleLabel)
+
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.refreshTheme()
+        }
+        refreshTheme()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(assetName:title:)") }
+
+    func setTitle(_ title: String) {
+        titleLabel.text = title
+        setNeedsLayout()
+    }
+
+    func setSystemSymbol(_ name: String) {
+        systemSymbol = name
+        refreshTheme()
+    }
+
+    override var isHighlighted: Bool {
+        didSet { updateState(animated: true) }
+    }
+
+    @objc private func handleHover(_ g: UIHoverGestureRecognizer) {
+        let now = (g.state == .began || g.state == .changed)
+        if now && !isHovered { HomePencilHaptics.hoverEntered(in: self) }
+        isHovered = now
+        updateState(animated: true)
+    }
+
+    func refreshTheme() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        titleLabel.textColor = isDestructive
+            ? UIColor.systemRed
+            : (dark ? UIColor(white: 0.96, alpha: 1.0) : UIColor(white: 0.11, alpha: 1.0))
+        if !assetName.isEmpty, let img = UIImage(named: assetName, in: .module, compatibleWith: traitCollection) {
+            iconView.image = img.withRenderingMode(.alwaysOriginal)
+        } else if let sym = systemSymbol {
+            let cfg = UIImage.SymbolConfiguration(pointSize: 16.5, weight: .semibold)
+            let tint = isDestructive ? UIColor.systemRed : AppTheme.penSelection
+            iconView.image = UIImage(systemName: sym, withConfiguration: cfg)?
+                .withTintColor(tint, renderingMode: .alwaysOriginal)
+        }
+        updateState(animated: false)
+    }
+
+    /// V191 (#12): Richer spring press/hover animation (with noticeable scale bounce!).
+    private func updateState(animated: Bool) {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let bg: UIColor
+        if isHighlighted {
+            bg = (isDestructive ? UIColor.systemRed : (dark ? UIColor.white : UIColor.black))
+                .withAlphaComponent(isDestructive ? 0.18 : (dark ? 0.22 : 0.12))
+        } else if isHovered {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.12 : 0.065)
+        } else {
+            bg = .clear
+        }
+        let sc: CGFloat = isHighlighted ? 0.90 : (isHovered ? 1.045 : 1.0)
+        let alpha: CGFloat = isHighlighted ? 0.82 : 1.0
+        let apply = {
+            self.highlightLayer.backgroundColor = bg
+            self.superview?.transform = CGAffineTransform(scaleX: sc, y: sc)
+            self.iconView.alpha = alpha
+            self.titleLabel.alpha = alpha
+        }
+        if animated {
+            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.30, delay: 0,
+                           usingSpringWithDamping: isHighlighted ? 0.82 : 0.60,
+                           initialSpringVelocity: isHighlighted ? 0.0 : 0.35,
+                           options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        highlightLayer.frame = bounds
+        let iconSide: CGFloat = 19
+        iconView.bounds = CGRect(x: 0, y: 0, width: iconSide, height: iconSide)
+        if isIconOnly {
+            iconView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+            titleLabel.frame = .zero
+        } else {
+            iconView.center = CGPoint(x: 14 + iconSide * 0.5, y: bounds.midY)
+            let textX = 14 + iconSide + 7
+            titleLabel.frame = CGRect(x: textX, y: 0, width: max(10, bounds.width - textX - 12), height: bounds.height)
+        }
+    }
+}
+
+// MARK: - Square Icon Button (Einstellungen / Compact Search / Selection Done) with Rich Spring Haptics
+
+private final class HomeSquareIconButton: UIControl {
+    private let assetName: String
+    private let tintWithInk: Bool
+    private let iconSide: CGFloat
+    private let systemSymbol: String?
+    private let symbolWeight: UIImage.SymbolWeight
+    private let symbolColor: UIColor?
+    private let iconView = UIImageView()
+    private let highlightLayer = UIView()
+    private var isHovered = false
+
+    init(assetName: String,
+         tintWithInk: Bool,
+         iconSide: CGFloat = 20,
+         systemSymbol: String? = nil,
+         symbolWeight: UIImage.SymbolWeight = .semibold,
+         symbolColor: UIColor? = nil) {
+        self.assetName = assetName
+        self.tintWithInk = tintWithInk
+        self.iconSide = iconSide
+        self.systemSymbol = systemSymbol
+        self.symbolWeight = symbolWeight
+        self.symbolColor = symbolColor
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        layer.cornerRadius = 21
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+
+        highlightLayer.isUserInteractionEnabled = false
+        addSubview(highlightLayer)
+
+        iconView.contentMode = .scaleAspectFit
+        iconView.isUserInteractionEnabled = false
+        addSubview(iconView)
+
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.refreshTheme()
+        }
+        refreshTheme()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(assetName:tintWithInk:)") }
+
+    override var isHighlighted: Bool {
+        didSet { updateState(animated: true) }
+    }
+
+    @objc private func handleHover(_ g: UIHoverGestureRecognizer) {
+        let now = (g.state == .began || g.state == .changed)
+        if now && !isHovered { HomePencilHaptics.hoverEntered(in: self) }
+        isHovered = now
+        updateState(animated: true)
+    }
+
+    func refreshTheme() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        if !assetName.isEmpty, let img = UIImage(named: assetName, in: .module, compatibleWith: traitCollection) {
+            let mode: UIImage.RenderingMode = tintWithInk ? .alwaysTemplate : .alwaysOriginal
+            iconView.image = img.withRenderingMode(mode)
+            if tintWithInk {
+                iconView.tintColor = dark ? UIColor(white: 0.96, alpha: 1.0) : UIColor(white: 0.11, alpha: 1.0)
+            }
+        } else if let sym = systemSymbol {
+            let cfg = UIImage.SymbolConfiguration(pointSize: iconSide * 0.88, weight: symbolWeight)
+            let tint = symbolColor ?? (dark ? UIColor(white: 0.96, alpha: 1.0) : UIColor(white: 0.11, alpha: 1.0))
+            iconView.image = UIImage(systemName: sym, withConfiguration: cfg)?
+                .withTintColor(tint, renderingMode: .alwaysOriginal)
+        }
+        updateState(animated: false)
+    }
+
+    private func updateState(animated: Bool) {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let bg: UIColor
+        if isHighlighted {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.24 : 0.14)
+        } else if isHovered {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.12 : 0.065)
+        } else {
+            bg = .clear
+        }
+        let sc: CGFloat = isHighlighted ? 0.86 : (isHovered ? 1.08 : 1.0)
+        let alpha: CGFloat = isHighlighted ? 0.80 : 1.0
+        let apply = {
+            self.highlightLayer.backgroundColor = bg
+            self.superview?.transform = CGAffineTransform(scaleX: sc, y: sc)
+            self.iconView.alpha = alpha
+        }
+        if animated {
+            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.30, delay: 0,
+                           usingSpringWithDamping: isHighlighted ? 0.80 : 0.58,
+                           initialSpringVelocity: isHighlighted ? 0.0 : 0.38,
+                           options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        highlightLayer.frame = bounds
+        iconView.bounds = CGRect(x: 0, y: 0, width: iconSide, height: iconSide)
+        iconView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    }
+}
+
+// MARK: - V189 (#10 & #22): Functional Filter + Persistent Open-Only "Sortieren nach" Popover
+
+private final class HomeFilterPopoverOverlay: UIView {
+    var onSelectFilter: ((HomeDocumentFilter) -> Void)?
+    var onSelectSort: ((HomeDocumentSort) -> Void)?
+    var onDismiss: (() -> Void)?
+    var anchorRect: CGRect
+
+    private let backdrop = UIView()
+    private let bubble = AccessoryBubble(frame: .zero)
+    private let filterHeading = UILabel()
+    private var filterRows: [(HomeDocumentFilter, HomeFilterRowButton)] = []
+    private let sectionDivider = UIView()
+    private let sortHeading = UILabel()
+    private var sortRows: [(HomeDocumentSort, HomeFilterRowButton)] = []
+
+    init(frame: CGRect, anchorRect: CGRect, selectedFilter: HomeDocumentFilter, selectedSort: HomeDocumentSort) {
+        self.anchorRect = anchorRect
+        super.init(frame: frame)
+        backgroundColor = .clear
+
+        backdrop.backgroundColor = .clear
+        backdrop.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(dismissTapped)))
+        addSubview(backdrop)
+
+        bubble.clipsContentToBody = true
+        bubble.prefersExactPointerPosition = true
+        bubble.pointerEdge = .top
+        bubble.contentView.isScrollEnabled = false
+        addSubview(bubble)
+
+        filterHeading.text = "FILTER"
+        filterHeading.font = AppTheme.futuraDemi(11.0)
+        filterHeading.textColor = AppTheme.muted
+        bubble.contentView.addSubview(filterHeading)
+
+        for choice in HomeDocumentFilter.allCases {
+            let row = HomeFilterRowButton(title: choice.rawValue, isSelected: choice == selectedFilter)
+            row.addAction(UIAction { [weak self] _ in
+                HomePencilHaptics.tap(in: row)
+                self?.onSelectFilter?(choice)
+            }, for: .touchUpInside)
+            bubble.contentView.addSubview(row)
+            filterRows.append((choice, row))
+        }
+
+        sectionDivider.backgroundColor = AppTheme.border
+        bubble.contentView.addSubview(sectionDivider)
+
+        sortHeading.text = "SORTIEREN NACH"
+        sortHeading.font = AppTheme.futuraDemi(11.0)
+        sortHeading.textColor = AppTheme.muted
+        bubble.contentView.addSubview(sortHeading)
+
+        for sort in HomeDocumentSort.allCases {
+            let row = HomeFilterRowButton(title: sort.rawValue, isSelected: sort == selectedSort)
+            row.addAction(UIAction { [weak self] _ in
+                HomePencilHaptics.tap(in: row)
+                self?.onSelectSort?(sort)
+            }, for: .touchUpInside)
+            bubble.contentView.addSubview(row)
+            sortRows.append((sort, row))
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:anchorRect:selectedFilter:selectedSort:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        backdrop.frame = bounds
+
+        let popW: CGFloat = 224
+        let padX: CGFloat = 10
+        let rowH: CGFloat = 38
+        let headH: CGFloat = 22
+        let filterCount = CGFloat(filterRows.count)
+        let sortCount = CGFloat(sortRows.count)
+        let bodyH: CGFloat = 10 + headH + filterCount * rowH + 14 + headH + sortCount * rowH + 10
+        let popH = bodyH + 12
+
+        let x = max(14, min(bounds.width - popW - 14, round(anchorRect.midX - popW * 0.5)))
+        let y = min(bounds.height - popH - 16, round(anchorRect.maxY + 8))
+        bubble.pointerX = anchorRect.midX - x
+        bubble.setAnchorSafeFrame(CGRect(x: x, y: y, width: popW, height: popH))
+        bubble.layoutIfNeeded()
+        bubble.contentView.contentSize = CGSize(width: popW, height: bodyH)
+
+        var cy: CGFloat = 10
+        filterHeading.frame = CGRect(x: padX + 10, y: cy, width: popW - (padX + 10) * 2, height: headH)
+        cy += headH
+        for (_, row) in filterRows {
+            row.frame = CGRect(x: padX, y: cy, width: popW - padX * 2, height: rowH)
+            cy += rowH
+        }
+        // V191 (#11): Full-width edge-to-edge separator across the filter/sort menu rows.
+        sectionDivider.frame = CGRect(x: padX, y: cy + 6, width: popW - padX * 2, height: 0.7)
+        cy += 14
+        sortHeading.frame = CGRect(x: padX + 10, y: cy, width: popW - (padX + 10) * 2, height: headH)
+        cy += headH
+        for (_, row) in sortRows {
+            row.frame = CGRect(x: padX, y: cy, width: popW - padX * 2, height: rowH)
+            cy += rowH
+        }
+    }
+
+    func presentAnimated() {
+        setNeedsLayout()
+        layoutIfNeeded()
+        bubble.pinAnimationToPointer()
+        bubble.alpha = 0
+        bubble.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+        UIView.animate(withDuration: 0.24, delay: 0,
+                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0.08,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.bubble.alpha = 1
+            self.bubble.transform = .identity
+        }
+    }
+
+    func dismissAnimated(completion: (() -> Void)? = nil) {
+        UIView.animate(withDuration: 0.15, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseIn]) {
+            self.bubble.alpha = 0
+            self.bubble.transform = CGAffineTransform(scaleX: 0.90, y: 0.90)
+        } completion: { _ in
+            self.removeFromSuperview()
+            completion?()
+        }
+    }
+
+    @objc private func dismissTapped() { onDismiss?() }
+}
+
+private final class HomeFilterRowButton: UIControl {
+    private let titleLabel = UILabel()
+    private let checkView = UIImageView()
+    private var isHovered = false
+    private let selectedState: Bool
+
+    init(title: String, isSelected: Bool) {
+        self.selectedState = isSelected
+        super.init(frame: .zero)
+        layer.cornerRadius = 11
+        layer.cornerCurve = .continuous
+
+        titleLabel.text = title
+        titleLabel.font = isSelected ? AppTheme.futuraDemi(14.5) : AppTheme.futuraMedium(14.5)
+        titleLabel.isUserInteractionEnabled = false
+        addSubview(titleLabel)
+
+        let cfg = UIImage.SymbolConfiguration(pointSize: 13.0, weight: .bold)
+        checkView.image = UIImage(systemName: "checkmark", withConfiguration: cfg)?.withRenderingMode(.alwaysTemplate)
+        checkView.tintColor = AppTheme.penSelection
+        checkView.contentMode = .scaleAspectFit
+        checkView.isHidden = !isSelected
+        checkView.isUserInteractionEnabled = false
+        addSubview(checkView)
+
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(title:isSelected:)") }
+
+    override var isHighlighted: Bool { didSet { refresh() } }
+
+    @objc private func handleHover(_ g: UIHoverGestureRecognizer) {
+        let now = (g.state == .began || g.state == .changed)
+        if now && !isHovered { HomePencilHaptics.hoverEntered(in: self) }
+        isHovered = now
+        refresh()
+    }
+
+    private func refresh() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        titleLabel.textColor = selectedState
+            ? AppTheme.penSelection
+            : AppTheme.ink.resolvedColor(with: traitCollection)
+        if isHighlighted {
+            backgroundColor = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.16 : 0.10)
+        } else if isHovered {
+            backgroundColor = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.09 : 0.055)
+        } else {
+            backgroundColor = .clear
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let checkSide: CGFloat = 15
+        checkView.frame = CGRect(x: bounds.width - 12 - checkSide, y: round((bounds.height - checkSide) * 0.5),
+                                 width: checkSide, height: checkSide)
+        titleLabel.frame = CGRect(x: 12, y: 0, width: max(20, checkView.frame.minX - 18), height: bounds.height)
+    }
+}
+
+// MARK: - V189 (#19): 3-Column "Neu" Speech-Bubble Popover
+// • Explicit exception: NO Liquid Glass `✕` close button!
+// • Refined, smooth spring appear & gentle fade-scale disappear animations + Pencil Pro hover/haptics.
+
+private final class HomeNewItemPopoverOverlay: UIView {
+    var onSelectNotebook: (() -> Void)?
+    var onSelectFolder: (() -> Void)?
+    var onDismiss: (() -> Void)?
+    var anchorRect: CGRect
+
+    private enum ActionKind { case notebook, folder, placeholder }
+    private struct GridEntry {
+        let title: String
+        let assetName: String
+        let kind: ActionKind
+    }
+
+    private static let featuredEntries: [GridEntry] = [
+        GridEntry(title: "Notizbuch", assetName: "B01NotizbuchColor", kind: .notebook),
+        GridEntry(title: "Ordner",    assetName: "B02OrdnerColor",    kind: .folder),
+    ]
+
+    private static let secondaryEntries: [GridEntry] = [
+        GridEntry(title: "Whiteboard", assetName: "B03WhiteboardColor", kind: .placeholder),
+        GridEntry(title: "Quicknote",  assetName: "B01QuicknoteColor",  kind: .placeholder),
+        GridEntry(title: "Import",     assetName: "B02ImportColor",     kind: .placeholder),
+        GridEntry(title: "Chat",       assetName: "B04ChatColor",       kind: .placeholder),
+        GridEntry(title: "Kalender",   assetName: "B04KalenderColor",   kind: .placeholder),
+    ]
+
+    private let backdrop = UIView()
+    private let bubble = AccessoryBubble(frame: .zero)
+    private var featuredButtons: [HomeNewGridTileButton] = []
+    private var secondaryButtons: [HomeNewGridTileButton] = []
+
+    init(frame: CGRect, anchorRect: CGRect) {
+        self.anchorRect = anchorRect
+        super.init(frame: frame)
+        backgroundColor = .clear
+
+        backdrop.backgroundColor = .clear
+        backdrop.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(dismissTapped)))
+        addSubview(backdrop)
+
+        bubble.clipsContentToBody = true
+        bubble.prefersExactPointerPosition = true
+        bubble.pointerEdge = .top
+        bubble.contentView.isScrollEnabled = false
+        addSubview(bubble)
+
+        for entry in Self.featuredEntries {
+            let tile = HomeNewGridTileButton(title: entry.title, assetName: entry.assetName, featured: true)
+            tile.accessibilityLabel = entry.title
+            switch entry.kind {
+            case .notebook:
+                tile.addTarget(self, action: #selector(notebookTapped), for: .touchUpInside)
+            case .folder:
+                tile.addTarget(self, action: #selector(folderTapped), for: .touchUpInside)
+            case .placeholder:
+                tile.addTarget(self, action: #selector(otherItemTapped), for: .touchUpInside)
+            }
+            bubble.contentView.addSubview(tile)
+            featuredButtons.append(tile)
+        }
+
+        for entry in Self.secondaryEntries {
+            let tile = HomeNewGridTileButton(title: entry.title, assetName: entry.assetName, featured: false)
+            tile.accessibilityLabel = entry.title
+            tile.addTarget(self, action: #selector(otherItemTapped), for: .touchUpInside)
+            bubble.contentView.addSubview(tile)
+            secondaryButtons.append(tile)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:anchorRect:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        backdrop.frame = bounds
+
+        // Clean compact padding — NO top close button row (`V189 #19` exception).
+        let cols = 3
+        let padH: CGFloat = 14
+        let colGap: CGFloat = 8
+        let rowGap: CGFloat = 10
+        let tileW: CGFloat = 88
+        let tileH: CGFloat = 84
+        let featuredH: CGFloat = 102
+        let gridTop: CGFloat = 14
+        let bottomPad: CGFloat = 14
+
+        let innerW = tileW * CGFloat(cols) + colGap * CGFloat(cols - 1)
+        let popW = padH * 2 + innerW
+        let secRows = Int(ceil(Double(secondaryButtons.count) / Double(cols)))
+        let bodyH = gridTop
+            + featuredH + rowGap
+            + tileH * CGFloat(secRows) + rowGap * CGFloat(max(0, secRows - 1))
+            + bottomPad
+        let popH = bodyH + 12
+
+        let x = max(14, min(bounds.width - popW - 14, round(anchorRect.midX - popW * 0.5)))
+        let y = min(bounds.height - popH - 16, round(anchorRect.maxY + 8))
+        bubble.pointerX = anchorRect.midX - x
+        bubble.setAnchorSafeFrame(CGRect(x: x, y: y, width: popW, height: popH))
+        bubble.layoutIfNeeded()
+        bubble.contentView.contentSize = CGSize(width: popW, height: bodyH)
+
+        let featGap: CGFloat = 10
+        let featW = floor((innerW - featGap) * 0.5)
+        for (i, tile) in featuredButtons.enumerated() {
+            tile.frame = CGRect(
+                x: padH + CGFloat(i) * (featW + featGap),
+                y: gridTop,
+                width: featW,
+                height: featuredH
+            )
+        }
+
+        let secTop = gridTop + featuredH + rowGap
+        for (index, tile) in secondaryButtons.enumerated() {
+            let r = index / cols
+            let c = index % cols
+            tile.frame = CGRect(
+                x: padH + CGFloat(c) * (tileW + colGap),
+                y: secTop + CGFloat(r) * (tileH + rowGap),
+                width: tileW,
+                height: tileH
+            )
+        }
+    }
+
+    func presentAnimated() {
+        setNeedsLayout()
+        layoutIfNeeded()
+        bubble.pinAnimationToPointer()
+        bubble.alpha = 0
+        bubble.transform = CGAffineTransform(translationX: 0, y: -6).scaledBy(x: 0.88, y: 0.88)
+        // V191 (#6): No staggered per-tile pop-in animation — keep all tiles immediately visible.
+        for tile in featuredButtons + secondaryButtons {
+            tile.alpha = 1
+            tile.transform = .identity
+        }
+        UIView.animate(withDuration: 0.24, delay: 0,
+                       usingSpringWithDamping: 0.88, initialSpringVelocity: 0.10,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.bubble.alpha = 1
+            self.bubble.transform = .identity
+        }
+    }
+
+    func dismissAnimated(completion: (() -> Void)? = nil) {
+        isUserInteractionEnabled = false
+        UIView.animate(withDuration: 0.16, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseIn]) {
+            self.bubble.alpha = 0
+            self.bubble.transform = CGAffineTransform(translationX: 0, y: -4).scaledBy(x: 0.90, y: 0.90)
+        } completion: { _ in
+            self.removeFromSuperview()
+            completion?()
+        }
+    }
+
+    @objc private func notebookTapped(_ sender: UIView) {
+        HomePencilHaptics.tap(in: sender, strong: true)
+        onSelectNotebook?()
+    }
+
+    @objc private func folderTapped(_ sender: UIView) {
+        HomePencilHaptics.tap(in: sender, strong: true)
+        onSelectFolder?()
+    }
+
+    @objc private func otherItemTapped(_ sender: UIView) {
+        HomePencilHaptics.tap(in: sender)
+        onDismiss?()
+    }
+
+    @objc private func dismissTapped() {
+        onDismiss?()
+    }
+}
+
+private final class HomeNewGridTileButton: UIControl {
+    private let assetName: String
+    private let featured: Bool
+    private let iconView = UIImageView()
+    private let label = UILabel()
+    private var isHovered = false
+
+    init(title: String, assetName: String, featured: Bool) {
+        self.assetName = assetName
+        self.featured = featured
+        super.init(frame: .zero)
+        layer.cornerRadius = featured ? 16 : 14
+        layer.cornerCurve = .continuous
+
+        iconView.contentMode = .scaleAspectFit
+        iconView.isUserInteractionEnabled = false
+        iconView.image = UIImage(named: assetName, in: .module, compatibleWith: traitCollection)?
+            .withRenderingMode(.alwaysOriginal)
+        addSubview(iconView)
+
+        label.text = title
+        label.font = featured ? AppTheme.futuraDemi(13.5) : AppTheme.futuraMedium(12.2)
+        label.textAlignment = .center
+        label.lineBreakMode = .byTruncatingTail
+        label.isUserInteractionEnabled = false
+        addSubview(label)
+
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.refresh(animated: false)
+        }
+        refresh(animated: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(title:assetName:featured:)") }
+
+    override var isHighlighted: Bool {
+        didSet { refresh(animated: !isHighlighted) }
+    }
+
+    @objc private func handleHover(_ g: UIHoverGestureRecognizer) {
+        let now = (g.state == .began || g.state == .changed)
+        if now && !isHovered { HomePencilHaptics.hoverEntered(in: self) }
+        isHovered = now
+        refresh(animated: true)
+    }
+
+    private func refresh(animated: Bool) {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        label.textColor = AppTheme.ink.resolvedColor(with: traitCollection)
+        let bg: UIColor
+        if isHighlighted {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.18 : 0.12)
+        } else if isHovered {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.11 : 0.065)
+        } else if featured {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.06 : 0.035)
+        } else {
+            bg = .clear
+        }
+        let sc: CGFloat = isHighlighted ? 0.93 : (isHovered ? 1.07 : 1.0)
+        let apply = {
+            self.backgroundColor = bg
+            self.iconView.transform = CGAffineTransform(scaleX: sc, y: sc)
+        }
+        if animated {
+            UIView.animate(withDuration: 0.13, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let iconSide: CGFloat = featured ? 54 : 44
+        let topOff: CGFloat = featured ? 13 : 10
+        iconView.bounds = CGRect(x: 0, y: 0, width: iconSide, height: iconSide)
+        iconView.center = CGPoint(x: bounds.midX, y: topOff + iconSide * 0.5)
+        label.frame = CGRect(x: 4, y: topOff + iconSide + (featured ? 7 : 5),
+                             width: max(12, bounds.width - 8), height: featured ? 20 : 18)
+    }
+}
+
+// MARK: - V186 (#13): Empty Share-Sheet "Importieren" Modal (Closable ONLY via Liquid Glass ×)
+
+/// Presented automatically when the user shares/opens an item into GoodNotes from the iOS Share Sheet.
+/// Roughly sized like the Settings modal, dimmed backdrop, empty body, closable strictly via `×`.
+final class ImportModalOverlayView: UIView {
+    var onDismiss: (() -> Void)?
+
+    private let backdropView = UIView()
+    private let panel = UIView()
+    private let panelClip = UIView()
+    private let titleLabel = UILabel()
+    private let closeButton = GlassCloseButton(frame: .zero)
+    private let headerDivider = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isMultipleTouchEnabled = true
+
+        backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.42)
+        backdropView.isUserInteractionEnabled = true
+        addSubview(backdropView)
+
+        panel.backgroundColor = .clear
+        panel.layer.shadowColor = UIColor.black.cgColor
+        panel.layer.shadowOpacity = 0.26
+        panel.layer.shadowRadius = 28
+        panel.layer.shadowOffset = CGSize(width: 0, height: 14)
+        addSubview(panel)
+
+        panelClip.backgroundColor = AppTheme.surface
+        panelClip.layer.cornerRadius = 24
+        panelClip.layer.cornerCurve = .continuous
+        panelClip.layer.borderWidth = 0.8
+        panelClip.layer.borderColor = AppTheme.border.cgColor
+        panelClip.clipsToBounds = true
+        panel.addSubview(panelClip)
+
+        titleLabel.text = "Importieren"
+        titleLabel.font = AppTheme.futuraDemi(19.0)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        titleLabel.isUserInteractionEnabled = false
+        panelClip.addSubview(titleLabel)
+
+        closeButton.setSymbol(name: "xmark", pointSize: 13.5, weight: .semibold)
+        closeButton.accessibilityLabel = "Schließen"
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        panelClip.addSubview(closeButton)
+
+        headerDivider.backgroundColor = AppTheme.border
+        headerDivider.isUserInteractionEnabled = false
+        panelClip.addSubview(headerDivider)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.panelClip.backgroundColor = AppTheme.surface
+            self.panelClip.layer.borderColor = AppTheme.border.cgColor
+            self.titleLabel.textColor = AppTheme.ink
+            self.headerDivider.backgroundColor = AppTheme.border
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        backdropView.frame = bounds
+        let side = max(280, round(min(min(bounds.width - 56, bounds.height - 72), 620)))
+        panel.frame = CGRect(
+            x: round((bounds.width - side) * 0.5),
+            y: round((bounds.height - side) * 0.5),
+            width: side,
+            height: side
+        )
+        panelClip.frame = panel.bounds
+        panel.layer.shadowPath = UIBezierPath(roundedRect: panel.bounds, cornerRadius: 24).cgPath
+
+        let headerH: CGFloat = 62
+        let btnSide: CGFloat = 38
+        closeButton.frame = CGRect(x: side - 14 - btnSide, y: round((headerH - btnSide) * 0.5),
+                                   width: btnSide, height: btnSide)
+        titleLabel.frame = CGRect(x: 60, y: 0, width: max(40, side - 120), height: headerH)
+        headerDivider.frame = CGRect(x: 0, y: headerH, width: side,
+                                     height: 1.0 / max(1, traitCollection.displayScale))
+    }
+
+    func presentAnimated() {
+        layoutIfNeeded()
+        backdropView.alpha = 0
+        panel.alpha = 0
+        panel.transform = .identity
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+            self.backdropView.alpha = 1
+            self.panel.alpha = 1
+        }
+    }
+
+    func dismissAnimated(completion: @escaping () -> Void) {
+        UIView.animate(withDuration: 0.16, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseIn]) {
+            self.backdropView.alpha = 0
+            self.panel.alpha = 0
+        } completion: { _ in
+            self.removeFromSuperview()
+            completion()
+        }
+    }
+
+    @objc private func closeTapped() {
+        HomePencilHaptics.tap(in: closeButton)
+        onDismiss?()
+    }
+}

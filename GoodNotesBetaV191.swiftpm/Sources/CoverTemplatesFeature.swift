@@ -1,0 +1,2510 @@
+import UIKit
+import PhotosUI
+import UniformTypeIdentifiers
+import PDFKit
+
+// MARK: - V191 (#19): Cover Templates ("Umschlag-Vorlagen") Data Model, Renderer, Store & Picker
+
+enum CoverTemplateKind: String, Codable, CaseIterable, Hashable {
+    // Optional no-cover entry
+    case noCover
+    // Category 1: Botanisch & Natur
+    case botanicalLeaves
+    case botanicalHills
+    case botanicalGinkgo
+    case botanicalSunArc
+    // Category 2: Geometrie & Bauhaus
+    case bauhausArch
+    case bauhausDiagonal
+    case bauhausGrid
+    case bauhausTerrazzo
+    // Category 3: Editorial & Klassik
+    case editorialLinen
+    case editorialFrame
+    case editorialBand
+    case editorialMinimal
+    // User-imported custom cover image / PDF first page
+    case customImported
+
+    /// Number of editable color slots (0 for noCover/customImported, 1–3 for standard vector covers).
+    var colorSlotCount: Int {
+        switch self {
+        case .noCover, .customImported:
+            return 0
+        case .editorialMinimal:
+            return 1
+        case .botanicalGinkgo, .bauhausDiagonal, .bauhausGrid, .editorialLinen, .editorialFrame:
+            return 2
+        case .botanicalLeaves, .botanicalHills, .botanicalSunArc, .bauhausArch, .bauhausTerrazzo, .editorialBand:
+            return 3
+        }
+    }
+
+    var colorSlotLabels: [String] {
+        switch colorSlotCount {
+        case 1: return ["Farbe 1"]
+        case 2: return ["Farbe 1", "Farbe 2"]
+        case 3: return ["Farbe 1", "Farbe 2", "Farbe 3"]
+        default: return []
+        }
+    }
+}
+
+struct CoverTemplateDescriptor: Codable, Equatable, Hashable {
+    var id: UUID
+    var title: String
+    var kind: CoverTemplateKind
+    var paperSize: PagePaperSize
+    var widthMillimeters: Double
+    var heightMillimeters: Double
+    var orientation: PageOrientation
+    var colorHex1: String
+    var colorHex2: String
+    var colorHex3: String
+    var importedImageID: UUID?
+
+    init(id: UUID = UUID(),
+         title: String,
+         kind: CoverTemplateKind,
+         paperSize: PagePaperSize = .a5,
+         widthMillimeters: Double? = nil,
+         heightMillimeters: Double? = nil,
+         orientation: PageOrientation = .portrait,
+         colorHex1: String = "316E28",
+         colorHex2: String = "6EC35E",
+         colorHex3: String = "F2F5EE",
+         importedImageID: UUID? = nil) {
+        self.id = id
+        self.title = title
+        self.kind = kind
+        self.paperSize = paperSize
+        let dims = paperSize.dimensions(for: orientation)
+        self.widthMillimeters = widthMillimeters ?? dims.width
+        self.heightMillimeters = heightMillimeters ?? dims.height
+        self.orientation = orientation
+        self.colorHex1 = colorHex1
+        self.colorHex2 = colorHex2
+        self.colorHex3 = colorHex3
+        self.importedImageID = importedImageID
+    }
+
+    var isCustomImported: Bool {
+        kind == .customImported && importedImageID != nil
+    }
+
+    var isNoCover: Bool {
+        kind == .noCover
+    }
+
+    /// Standard covers allow editing Size, Format (portrait/landscape), and 1–3 template colors
+    /// (NO line thickness, NO margin setting). Custom imported covers lock all settings after import!
+    var hasEditableSettings: Bool {
+        !isCustomImported && !isNoCover
+    }
+
+    var colorSlotCount: Int {
+        kind.colorSlotCount
+    }
+
+    var physicalSizeMM: (width: Double, height: Double) {
+        if paperSize == .custom {
+            let lo = max(20.0, min(widthMillimeters, heightMillimeters))
+            let hi = max(20.0, max(widthMillimeters, heightMillimeters))
+            return orientation == .landscape ? (hi, lo) : (lo, hi)
+        }
+        return paperSize.dimensions(for: orientation)
+    }
+
+    var aspectRatio: CGFloat {
+        let s = physicalSizeMM
+        guard s.width > 0.1 else { return 210.0 / 148.0 }
+        return max(0.35, min(2.6, CGFloat(s.height / s.width)))
+    }
+
+    func colorHex(at slot: Int) -> String {
+        switch slot {
+        case 0: return colorHex1
+        case 1: return colorHex2
+        default: return colorHex3
+        }
+    }
+
+    mutating func setColorHex(_ hex: String, at slot: Int) {
+        let clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "#", with: "").uppercased()
+        switch slot {
+        case 0: colorHex1 = clean
+        case 1: colorHex2 = clean
+        default: colorHex3 = clean
+        }
+    }
+
+    static let defaultCover = CoverTemplateDescriptor(
+        id: UUID(uuidString: "C0010001-0000-4000-8000-000000000001")!,
+        title: "Blattwerk",
+        kind: .botanicalLeaves,
+        paperSize: .a5,
+        orientation: .portrait,
+        colorHex1: "316E28",
+        colorHex2: "6EC35E",
+        colorHex3: "E3E2DD"
+    )
+
+    static let noCoverItem = CoverTemplateDescriptor(
+        id: UUID(uuidString: "C0000000-0000-4000-8000-000000000000")!,
+        title: "Kein Umschlag",
+        kind: .noCover,
+        paperSize: .a5,
+        orientation: .portrait,
+        colorHex1: "FFFFFF",
+        colorHex2: "E3E2DD",
+        colorHex3: "A7A6A1"
+    )
+}
+
+struct CoverTemplateCategory: Codable, Equatable {
+    var id: String
+    var title: String
+    var items: [CoverTemplateDescriptor]
+    var isBuiltIn: Bool
+}
+
+// MARK: - Cover Template Persistence & Asset Cache
+
+final class CoverTemplateStore {
+    static let shared = CoverTemplateStore()
+    static let didChangeNotification = Notification.Name("de.mertastudios.goodnotes.coverTemplatesDidChange")
+
+    private struct PersistedPayload: Codable {
+        var version: Int = 1
+        var categories: [CoverTemplateCategory]
+        var lastUsed: CoverTemplateDescriptor?
+    }
+
+    private let fileURL: URL
+    private let assetsDirURL: URL
+    private let imageCache = NSCache<NSUUID, UIImage>()
+    private let previewCache = NSCache<NSString, UIImage>()
+    private(set) var categories: [CoverTemplateCategory] = []
+    var lastUsedCover: CoverTemplateDescriptor = .defaultCover
+
+    private init() {
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let libRoot = docs.appendingPathComponent("GoodNotesLibrary", isDirectory: true)
+        assetsDirURL = libRoot.appendingPathComponent("Assets", isDirectory: true)
+        fileURL = libRoot.appendingPathComponent("cover_templates_v1.json")
+        try? fm.createDirectory(at: assetsDirURL, withIntermediateDirectories: true)
+        imageCache.countLimit = 48
+        imageCache.totalCostLimit = 48 * 1024 * 1024
+        previewCache.countLimit = 120
+        previewCache.totalCostLimit = 32 * 1024 * 1024
+        load()
+    }
+
+    static func builtInCategories() -> [CoverTemplateCategory] {
+        [
+            CoverTemplateCategory(
+                id: "cover_cat_botanical",
+                title: "Botanisch & Natur",
+                items: [
+                    .noCoverItem,
+                    .defaultCover,
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0010002-0000-4000-8000-000000000002")!,
+                        title: "Sanfte Hügel",
+                        kind: .botanicalHills,
+                        colorHex1: "C1DAF8",
+                        colorHex2: "66B6CF",
+                        colorHex3: "2C667E"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0010003-0000-4000-8000-000000000003")!,
+                        title: "Ginkgo-Fächer",
+                        kind: .botanicalGinkgo,
+                        colorHex1: "F2E094",
+                        colorHex2: "8A5E1D",
+                        colorHex3: "FFFFFF"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0010004-0000-4000-8000-000000000004")!,
+                        title: "Morgensonne",
+                        kind: .botanicalSunArc,
+                        colorHex1: "F2CBA4",
+                        colorHex2: "E05048",
+                        colorHex3: "8F2E27"
+                    )
+                ],
+                isBuiltIn: true
+            ),
+            CoverTemplateCategory(
+                id: "cover_cat_bauhaus",
+                title: "Geometrie & Bauhaus",
+                items: [
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0020001-0000-4000-8000-000000000001")!,
+                        title: "Bauhaus-Bogen",
+                        kind: .bauhausArch,
+                        colorHex1: "E3E2DD",
+                        colorHex2: "3B5AAA",
+                        colorHex3: "EECB4B"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0020002-0000-4000-8000-000000000002")!,
+                        title: "Diagonal-Schnitt",
+                        kind: .bauhausDiagonal,
+                        colorHex1: "1D1B1C",
+                        colorHex2: "E78B42",
+                        colorHex3: "FFFFFF"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0020003-0000-4000-8000-000000000003")!,
+                        title: "Struktur-Raster",
+                        kind: .bauhausGrid,
+                        colorHex1: "68469D",
+                        colorHex2: "DECEF5",
+                        colorHex3: "FFFFFF"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0020004-0000-4000-8000-000000000004")!,
+                        title: "Terrazzo-Steine",
+                        kind: .bauhausTerrazzo,
+                        colorHex1: "FFFFFF",
+                        colorHex2: "DE72AC",
+                        colorHex3: "69A8F8"
+                    )
+                ],
+                isBuiltIn: true
+            ),
+            CoverTemplateCategory(
+                id: "cover_cat_editorial",
+                title: "Editorial & Klassik",
+                items: [
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0030001-0000-4000-8000-000000000001")!,
+                        title: "Leinen-Einband",
+                        kind: .editorialLinen,
+                        colorHex1: "2C667E",
+                        colorHex2: "1D1B1C",
+                        colorHex3: "FFFFFF"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0030002-0000-4000-8000-000000000002")!,
+                        title: "Etikett-Rahmen",
+                        kind: .editorialFrame,
+                        colorHex1: "8F2E27",
+                        colorHex2: "E3E2DD",
+                        colorHex3: "1D1B1C"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0030003-0000-4000-8000-000000000003")!,
+                        title: "Farbband",
+                        kind: .editorialBand,
+                        colorHex1: "5D5C58",
+                        colorHex2: "316E28",
+                        colorHex3: "EECB4B"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0030004-0000-4000-8000-000000000004")!,
+                        title: "Minimal Uni",
+                        kind: .editorialMinimal,
+                        colorHex1: "3B5AAA",
+                        colorHex2: "FFFFFF",
+                        colorHex3: "FFFFFF"
+                    )
+                ],
+                isBuiltIn: true
+            )
+        ]
+    }
+
+    private func load() {
+        let dec = JSONDecoder()
+        if let data = try? Data(contentsOf: fileURL),
+           let payload = try? dec.decode(PersistedPayload.self, from: data),
+           !payload.categories.isEmpty {
+            categories = payload.categories
+            lastUsedCover = payload.lastUsed ?? .defaultCover
+        } else {
+            categories = Self.builtInCategories()
+            lastUsedCover = .defaultCover
+        }
+    }
+
+    private func save() {
+        let payload = PersistedPayload(version: 1, categories: categories, lastUsed: lastUsedCover)
+        let enc = JSONEncoder()
+        if let data = try? enc.encode(payload) {
+            try? data.write(to: fileURL, options: .atomic)
+        }
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+
+    func recordUsed(_ descriptor: CoverTemplateDescriptor) {
+        lastUsedCover = descriptor
+        save()
+    }
+
+    func createCategory(title: String) {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        let cat = CoverTemplateCategory(
+            id: "cover_cat_\(UUID().uuidString.prefix(8))",
+            title: clean,
+            items: [],
+            isBuiltIn: false
+        )
+        categories.append(cat)
+        save()
+    }
+
+    func renameCategory(id: String, to rawTitle: String) {
+        let clean = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let idx = categories.firstIndex(where: { $0.id == id }) else { return }
+        categories[idx].title = clean
+        save()
+    }
+
+    func renameItem(categoryID: String, itemID: UUID, to rawTitle: String) {
+        let clean = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty,
+              let cIdx = categories.firstIndex(where: { $0.id == categoryID }),
+              let iIdx = categories[cIdx].items.firstIndex(where: { $0.id == itemID }) else { return }
+        categories[cIdx].items[iIdx].title = clean
+        save()
+    }
+
+    func delete(categoryIDs: Set<String>, itemIDsByCategory: [String: Set<UUID>]) {
+        for cIdx in categories.indices.reversed() {
+            let cid = categories[cIdx].id
+            if categoryIDs.contains(cid) {
+                categories.remove(at: cIdx)
+                continue
+            }
+            if let removeIDs = itemIDsByCategory[cid], !removeIDs.isEmpty {
+                categories[cIdx].items.removeAll { removeIDs.contains($0.id) && !$0.isNoCover }
+            }
+        }
+        if categories.isEmpty {
+            categories = Self.builtInCategories()
+        }
+        previewCache.removeAllObjects()
+        save()
+    }
+
+    func importCustomCover(image: UIImage,
+                           title: String,
+                           paperSize: PagePaperSize,
+                           widthMM: Double,
+                           heightMM: Double,
+                           orientation: PageOrientation,
+                           intoCategoryID categoryID: String) -> CoverTemplateDescriptor {
+        let assetID = UUID()
+        storeImportedImage(image, id: assetID)
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let desc = CoverTemplateDescriptor(
+            id: UUID(),
+            title: clean.isEmpty ? "Eigener Umschlag" : clean,
+            kind: .customImported,
+            paperSize: paperSize,
+            widthMillimeters: widthMM,
+            heightMillimeters: heightMM,
+            orientation: orientation,
+            importedImageID: assetID
+        )
+        if let idx = categories.firstIndex(where: { $0.id == categoryID }) {
+            categories[idx].items.append(desc)
+        } else if !categories.isEmpty {
+            categories[0].items.append(desc)
+        }
+        save()
+        return desc
+    }
+
+    func resetToDefaults() {
+        categories = Self.builtInCategories()
+        lastUsedCover = .defaultCover
+        previewCache.removeAllObjects()
+        save()
+    }
+
+    func storeImportedImage(_ image: UIImage, id: UUID) {
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        imageCache.setObject(image, forKey: id as NSUUID, cost: max(1, cost))
+        DocumentLibraryStore.shared.persistAssetAsync(image, id: id)
+        let jpgURL = assetsDirURL.appendingPathComponent("\(id.uuidString).jpg")
+        if !FileManager.default.fileExists(atPath: jpgURL.path),
+           let data = image.jpegData(compressionQuality: 0.90) {
+            try? data.write(to: jpgURL, options: .atomic)
+        }
+    }
+
+    func importedImage(for id: UUID) -> UIImage? {
+        if let cached = imageCache.object(forKey: id as NSUUID) {
+            return cached
+        }
+        let jpgURL = assetsDirURL.appendingPathComponent("\(id.uuidString).jpg")
+        let pngURL = assetsDirURL.appendingPathComponent("\(id.uuidString).png")
+        let loaded = UIImage(contentsOfFile: jpgURL.path) ?? UIImage(contentsOfFile: pngURL.path)
+        if let loaded {
+            let cost = Int(loaded.size.width * loaded.size.height * loaded.scale * loaded.scale * 4)
+            imageCache.setObject(loaded, forKey: id as NSUUID, cost: max(1, cost))
+        }
+        return loaded
+    }
+
+    func cachedPreview(key: String) -> UIImage? {
+        previewCache.object(forKey: key as NSString)
+    }
+
+    func storePreview(_ image: UIImage, key: String) {
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        previewCache.setObject(image, forKey: key as NSString, cost: max(1, cost))
+    }
+}
+
+// MARK: - High-Resolution Vector Cover Renderer
+
+enum CoverTemplateRenderer {
+    static func previewImage(for descriptor: CoverTemplateDescriptor,
+                             boundingBox: CGSize,
+                             scale: CGFloat) -> UIImage {
+        let aspect = descriptor.aspectRatio
+        let maxW = max(24, boundingBox.width)
+        let maxH = max(24, boundingBox.height)
+        var drawW = maxW
+        var drawH = drawW * aspect
+        if drawH > maxH {
+            drawH = maxH
+            drawW = drawH / max(0.2, aspect)
+        }
+        let s = max(1.0, min(3.0, scale))
+        let key = "\(descriptor.kind.rawValue)_\(descriptor.colorHex1)_\(descriptor.colorHex2)_\(descriptor.colorHex3)_\(descriptor.importedImageID?.uuidString ?? "0")_\(Int(round(drawW)))x\(Int(round(drawH)))@\(Int(round(s * 10)))"
+        if let cached = CoverTemplateStore.shared.cachedPreview(key: key) {
+            return cached
+        }
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = s
+        fmt.opaque = !descriptor.isNoCover
+        let size = CGSize(width: max(12, round(drawW)), height: max(12, round(drawH)))
+        let img = UIGraphicsImageRenderer(size: size, format: fmt).image { r in
+            draw(descriptor: descriptor, in: r.cgContext, frame: CGRect(origin: .zero, size: size))
+        }
+        CoverTemplateStore.shared.storePreview(img, key: key)
+        return img
+    }
+
+    /// Renders a crisp full-resolution cover image for `DocumentLibraryStore.createNotebook`.
+    /// Returns `nil` when `descriptor.isNoCover` is true.
+    static func renderNotebookCoverImage(for descriptor: CoverTemplateDescriptor,
+                                         longEdgePixels: CGFloat = 1400) -> UIImage? {
+        if descriptor.isNoCover { return nil }
+        let aspect = descriptor.aspectRatio
+        let size: CGSize
+        if aspect >= 1.0 {
+            size = CGSize(width: round(longEdgePixels / aspect), height: round(longEdgePixels))
+        } else {
+            size = CGSize(width: round(longEdgePixels), height: round(longEdgePixels * aspect))
+        }
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: fmt).image { r in
+            draw(descriptor: descriptor, in: r.cgContext, frame: CGRect(origin: .zero, size: size))
+        }
+    }
+
+    static func draw(descriptor: CoverTemplateDescriptor, in ctx: CGContext, frame: CGRect) {
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.clip(to: frame)
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        ctx.interpolationQuality = .high
+
+        let w = frame.width
+        let h = frame.height
+        let m = min(w, h)
+        let c1 = PenPalette.color(descriptor.colorHex1)
+        let c2 = PenPalette.color(descriptor.colorHex2)
+        let c3 = PenPalette.color(descriptor.colorHex3)
+
+        switch descriptor.kind {
+        case .noCover:
+            ctx.setFillColor(UIColor(white: 0.96, alpha: 1).cgColor)
+            ctx.fill(frame)
+            ctx.setStrokeColor(UIColor(white: 0.78, alpha: 1).cgColor)
+            ctx.setLineWidth(max(1.2, m * 0.015))
+            ctx.setLineDash(phase: 0, lengths: [max(3, m * 0.04), max(2.5, m * 0.03)])
+            ctx.stroke(frame.insetBy(dx: m * 0.08, dy: m * 0.08))
+            ctx.setLineDash(phase: 0, lengths: [])
+            let r = m * 0.14
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            ctx.setStrokeColor(UIColor(white: 0.56, alpha: 1).cgColor)
+            ctx.setLineWidth(max(1.5, m * 0.02))
+            ctx.strokeEllipse(in: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
+            ctx.move(to: CGPoint(x: center.x - r * 0.72, y: center.y + r * 0.72))
+            ctx.addLine(to: CGPoint(x: center.x + r * 0.72, y: center.y - r * 0.72))
+            ctx.strokePath()
+            return
+
+        case .customImported:
+            ctx.setFillColor(UIColor.white.cgColor)
+            ctx.fill(frame)
+            if let aid = descriptor.importedImageID,
+               let img = CoverTemplateStore.shared.importedImage(for: aid) {
+                let imgRatio = img.size.width / max(1, img.size.height)
+                let boxRatio = w / max(1, h)
+                var drawRect = frame
+                if imgRatio > boxRatio {
+                    let rw = h * imgRatio
+                    drawRect = CGRect(x: frame.minX - (rw - w) * 0.5, y: frame.minY, width: rw, height: h)
+                } else {
+                    let rh = w / max(0.01, imgRatio)
+                    drawRect = CGRect(x: frame.minX, y: frame.minY - (rh - h) * 0.5, width: w, height: rh)
+                }
+                img.draw(in: drawRect)
+            }
+            drawSpineCrease(in: ctx, frame: frame, subtle: true)
+            return
+
+        case .botanicalLeaves:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            // Organic corner botanical fronds
+            drawLeafCluster(in: ctx, origin: CGPoint(x: frame.minX + w * 0.14, y: frame.maxY - h * 0.06),
+                            angle: -0.62, scale: m * 0.56, leafColor: c2, veinColor: c3)
+            drawLeafCluster(in: ctx, origin: CGPoint(x: frame.maxX - w * 0.08, y: frame.minY + h * 0.14),
+                            angle: 2.38, scale: m * 0.44, leafColor: c2.withAlphaComponent(0.85), veinColor: c3)
+            // Soft minimal label pill in upper-middle
+            let pillW = w * 0.54
+            let pillH = max(8, h * 0.09)
+            let pill = UIBezierPath(roundedRect: CGRect(
+                x: frame.midX - pillW * 0.5, y: frame.minY + h * 0.36,
+                width: pillW, height: pillH
+            ), cornerRadius: pillH * 0.25)
+            ctx.setFillColor(c3.withAlphaComponent(0.92).cgColor)
+            ctx.addPath(pill.cgPath)
+            ctx.fillPath()
+
+        case .botanicalHills:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            // Soft sun circle
+            let sunR = m * 0.14
+            ctx.setFillColor(UIColor.white.withAlphaComponent(0.72).cgColor)
+            ctx.fillEllipse(in: CGRect(x: frame.minX + w * 0.64 - sunR, y: frame.minY + h * 0.20 - sunR,
+                                       width: sunR * 2, height: sunR * 2))
+            // Distant ridge
+            let p1 = UIBezierPath()
+            p1.move(to: CGPoint(x: frame.minX, y: frame.minY + h * 0.56))
+            p1.addCurve(to: CGPoint(x: frame.maxX, y: frame.minY + h * 0.50),
+                        controlPoint1: CGPoint(x: frame.minX + w * 0.34, y: frame.minY + h * 0.39),
+                        controlPoint2: CGPoint(x: frame.minX + w * 0.68, y: frame.minY + h * 0.64))
+            p1.addLine(to: CGPoint(x: frame.maxX, y: frame.maxY))
+            p1.addLine(to: CGPoint(x: frame.minX, y: frame.maxY))
+            p1.close()
+            ctx.setFillColor(c2.withAlphaComponent(0.78).cgColor)
+            ctx.addPath(p1.cgPath)
+            ctx.fillPath()
+            // Mid ridge
+            let p2 = UIBezierPath()
+            p2.move(to: CGPoint(x: frame.minX, y: frame.minY + h * 0.66))
+            p2.addCurve(to: CGPoint(x: frame.maxX, y: frame.minY + h * 0.70),
+                        controlPoint1: CGPoint(x: frame.minX + w * 0.28, y: frame.minY + h * 0.78),
+                        controlPoint2: CGPoint(x: frame.minX + w * 0.65, y: frame.minY + h * 0.52))
+            p2.addLine(to: CGPoint(x: frame.maxX, y: frame.maxY))
+            p2.addLine(to: CGPoint(x: frame.minX, y: frame.maxY))
+            p2.close()
+            ctx.setFillColor(c2.cgColor)
+            ctx.addPath(p2.cgPath)
+            ctx.fillPath()
+            // Foreground ridge
+            let p3 = UIBezierPath()
+            p3.move(to: CGPoint(x: frame.minX, y: frame.minY + h * 0.80))
+            p3.addCurve(to: CGPoint(x: frame.maxX, y: frame.minY + h * 0.82),
+                        controlPoint1: CGPoint(x: frame.minX + w * 0.36, y: frame.minY + h * 0.69),
+                        controlPoint2: CGPoint(x: frame.minX + w * 0.72, y: frame.minY + h * 0.90))
+            p3.addLine(to: CGPoint(x: frame.maxX, y: frame.maxY))
+            p3.addLine(to: CGPoint(x: frame.minX, y: frame.maxY))
+            p3.close()
+            ctx.setFillColor(c3.cgColor)
+            ctx.addPath(p3.cgPath)
+            ctx.fillPath()
+
+        case .botanicalGinkgo:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            let placements: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+                (0.28, 0.26, -0.35, 0.21),
+                (0.72, 0.22, 0.50, 0.17),
+                (0.54, 0.52, -0.12, 0.24),
+                (0.26, 0.78, 0.42, 0.18),
+                (0.76, 0.76, -0.55, 0.20)
+            ]
+            for (fx, fy, ang, sz) in placements {
+                drawGinkgoFan(in: ctx,
+                              center: CGPoint(x: frame.minX + w * fx, y: frame.minY + h * fy),
+                              radius: m * sz, angle: ang, color: c2)
+            }
+
+        case .botanicalSunArc:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            let sr = m * 0.28
+            ctx.setFillColor(c2.cgColor)
+            ctx.fillEllipse(in: CGRect(x: frame.midX - sr, y: frame.minY + h * 0.48 - sr,
+                                       width: sr * 2, height: sr * 2))
+            // Crisp horizon & concentric wave bands
+            ctx.setFillColor(c3.cgColor)
+            ctx.fill(CGRect(x: frame.minX, y: frame.minY + h * 0.54, width: w, height: h * 0.46))
+            ctx.setStrokeColor(c1.withAlphaComponent(0.38).cgColor)
+            ctx.setLineWidth(max(1, m * 0.012))
+            for i in 0..<5 {
+                let y = frame.minY + h * (0.62 + CGFloat(i) * 0.075)
+                let wave = UIBezierPath()
+                wave.move(to: CGPoint(x: frame.minX + w * 0.12, y: y))
+                wave.addCurve(to: CGPoint(x: frame.maxX - w * 0.12, y: y),
+                              controlPoint1: CGPoint(x: frame.minX + w * 0.36, y: y - h * 0.024),
+                              controlPoint2: CGPoint(x: frame.minX + w * 0.64, y: y + h * 0.024))
+                ctx.addPath(wave.cgPath)
+                ctx.strokePath()
+            }
+
+        case .bauhausArch:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            let archW = w * 0.64
+            let archH = h * 0.62
+            let archRect = CGRect(x: frame.minX + w * 0.18, y: frame.maxY - archH, width: archW, height: archH)
+            let arch = UIBezierPath()
+            arch.move(to: CGPoint(x: archRect.minX, y: archRect.maxY))
+            arch.addLine(to: CGPoint(x: archRect.minX, y: archRect.minY + archW * 0.5))
+            arch.addArc(withCenter: CGPoint(x: archRect.midX, y: archRect.minY + archW * 0.5),
+                        radius: archW * 0.5, startAngle: .pi, endAngle: 0, clockwise: true)
+            arch.addLine(to: CGPoint(x: archRect.maxX, y: archRect.maxY))
+            arch.close()
+            ctx.setFillColor(c2.cgColor)
+            ctx.addPath(arch.cgPath)
+            ctx.fillPath()
+            // Floating accent circle & hairline bar
+            let cr = m * 0.16
+            ctx.setFillColor(c3.cgColor)
+            ctx.fillEllipse(in: CGRect(x: frame.minX + w * 0.58 - cr, y: frame.minY + h * 0.28 - cr,
+                                       width: cr * 2, height: cr * 2))
+            ctx.fill(CGRect(x: frame.minX + w * 0.18, y: frame.minY + h * 0.16,
+                            width: w * 0.24, height: max(2.5, m * 0.028)))
+
+        case .bauhausDiagonal:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            let tri = UIBezierPath()
+            tri.move(to: CGPoint(x: frame.minX, y: frame.minY + h * 0.34))
+            tri.addLine(to: CGPoint(x: frame.maxX, y: frame.minY + h * 0.08))
+            tri.addLine(to: CGPoint(x: frame.maxX, y: frame.maxY))
+            tri.addLine(to: CGPoint(x: frame.minX, y: frame.maxY))
+            tri.close()
+            ctx.setFillColor(c2.cgColor)
+            ctx.addPath(tri.cgPath)
+            ctx.fillPath()
+            // Subtle inner parallel stripe
+            let stripe = UIBezierPath()
+            stripe.move(to: CGPoint(x: frame.minX, y: frame.minY + h * 0.72))
+            stripe.addLine(to: CGPoint(x: frame.maxX, y: frame.minY + h * 0.46))
+            ctx.setStrokeColor(c1.withAlphaComponent(0.32).cgColor)
+            ctx.setLineWidth(max(2, m * 0.035))
+            ctx.addPath(stripe.cgPath)
+            ctx.strokePath()
+
+        case .bauhausGrid:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            let step = max(8, m * 0.115)
+            ctx.setStrokeColor(c2.withAlphaComponent(0.45).cgColor)
+            ctx.setLineWidth(max(0.8, m * 0.008))
+            var x = frame.minX + step
+            while x < frame.maxX {
+                ctx.move(to: CGPoint(x: x, y: frame.minY))
+                ctx.addLine(to: CGPoint(x: x, y: frame.maxY))
+                x += step
+            }
+            var y = frame.minY + step
+            while y < frame.maxY {
+                ctx.move(to: CGPoint(x: frame.minX, y: y))
+                ctx.addLine(to: CGPoint(x: frame.maxX, y: y))
+                y += step
+            }
+            ctx.strokePath()
+            // Highlighted geometric grid plaque
+            let box = CGRect(x: frame.minX + w * 0.16, y: frame.minY + h * 0.24,
+                             width: w * 0.68, height: h * 0.22)
+            ctx.setFillColor(c2.cgColor)
+            ctx.addPath(UIBezierPath(roundedRect: box, cornerRadius: m * 0.03).cgPath)
+            ctx.fillPath()
+
+        case .bauhausTerrazzo:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            let chips: [(CGFloat, CGFloat, CGFloat, CGFloat, Int)] = [
+                (0.18, 0.14, 0.14, 0.3, 0), (0.68, 0.12, 0.16, -0.4, 1),
+                (0.42, 0.26, 0.11, 1.1, 1), (0.84, 0.34, 0.13, 0.6, 0),
+                (0.16, 0.44, 0.15, -0.8, 1), (0.58, 0.48, 0.14, 0.2, 0),
+                (0.32, 0.64, 0.17, -0.3, 0), (0.78, 0.66, 0.14, 0.9, 1),
+                (0.18, 0.84, 0.13, 0.5, 0), (0.54, 0.85, 0.16, -0.6, 1),
+                (0.86, 0.88, 0.11, 1.3, 0), (0.38, 0.10, 0.08, 0.7, 0)
+            ]
+            for (fx, fy, sz, rot, ci) in chips {
+                ctx.saveGState()
+                ctx.translateBy(x: frame.minX + w * fx, y: frame.minY + h * fy)
+                ctx.rotate(by: rot)
+                let r = m * sz * 0.5
+                let poly = UIBezierPath()
+                poly.move(to: CGPoint(x: -r, y: -r * 0.35))
+                poly.addLine(to: CGPoint(x: r * 0.15, y: -r))
+                poly.addLine(to: CGPoint(x: r, y: -r * 0.15))
+                poly.addLine(to: CGPoint(x: r * 0.62, y: r * 0.85))
+                poly.addLine(to: CGPoint(x: -r * 0.55, y: r * 0.68))
+                poly.close()
+                ctx.setFillColor((ci == 0 ? c2 : c3).cgColor)
+                ctx.addPath(poly.cgPath)
+                ctx.fillPath()
+                ctx.restoreGState()
+            }
+
+        case .editorialLinen:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            // Bookbinding left cloth spine strip
+            let spineW = w * 0.19
+            ctx.setFillColor(c2.cgColor)
+            ctx.fill(CGRect(x: frame.minX, y: frame.minY, width: spineW, height: h))
+            // Subtle woven sheen lines
+            ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.08).cgColor)
+            ctx.setLineWidth(max(0.6, m * 0.005))
+            var y = frame.minY + max(4, m * 0.025)
+            while y < frame.maxY {
+                ctx.move(to: CGPoint(x: frame.minX + spineW, y: y))
+                ctx.addLine(to: CGPoint(x: frame.maxX, y: y))
+                y += max(4, m * 0.03)
+            }
+            ctx.strokePath()
+            // Elastic closure band on right
+            ctx.setFillColor(c2.withAlphaComponent(0.82).cgColor)
+            ctx.fill(CGRect(x: frame.maxX - w * 0.11, y: frame.minY, width: w * 0.032, height: h))
+
+        case .editorialFrame:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            let inset = m * 0.085
+            let border = UIBezierPath(roundedRect: frame.insetBy(dx: inset, dy: inset),
+                                      cornerRadius: m * 0.025)
+            ctx.setStrokeColor(c2.cgColor)
+            ctx.setLineWidth(max(1.2, m * 0.012))
+            ctx.addPath(border.cgPath)
+            ctx.strokePath()
+            // Classic centered paper label card
+            let lblW = w * 0.58
+            let lblH = h * 0.24
+            let lblRect = CGRect(x: frame.midX - lblW * 0.5, y: frame.minY + h * 0.24,
+                                 width: lblW, height: lblH)
+            ctx.setFillColor(c2.cgColor)
+            ctx.addPath(UIBezierPath(roundedRect: lblRect, cornerRadius: m * 0.02).cgPath)
+            ctx.fillPath()
+            // Subtle ruled lines inside label
+            ctx.setStrokeColor(c1.withAlphaComponent(0.32).cgColor)
+            ctx.setLineWidth(max(0.8, m * 0.007))
+            for i in 1...2 {
+                let ly = lblRect.minY + lblH * CGFloat(i) / 3.0
+                ctx.move(to: CGPoint(x: lblRect.minX + lblW * 0.14, y: ly))
+                ctx.addLine(to: CGPoint(x: lblRect.maxX - lblW * 0.14, y: ly))
+            }
+            ctx.strokePath()
+
+        case .editorialBand:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            let bandY = frame.minY + h * 0.27
+            let bandH = h * 0.24
+            ctx.setFillColor(c2.cgColor)
+            ctx.fill(CGRect(x: frame.minX, y: bandY, width: w, height: bandH))
+            let lineH = max(1.5, m * 0.016)
+            ctx.setFillColor(c3.cgColor)
+            ctx.fill(CGRect(x: frame.minX, y: bandY - lineH * 1.8, width: w, height: lineH))
+            ctx.fill(CGRect(x: frame.minX, y: bandY + bandH + lineH * 0.8, width: w, height: lineH))
+
+        case .editorialMinimal:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            // Subtle top-to-bottom light gradient for rich tactile finish
+            let colors = [UIColor.white.withAlphaComponent(0.10).cgColor,
+                          UIColor.black.withAlphaComponent(0.10).cgColor] as CFArray
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+                ctx.drawLinearGradient(grad,
+                                       start: CGPoint(x: frame.minX, y: frame.minY),
+                                       end: CGPoint(x: frame.maxX, y: frame.maxY),
+                                       options: [])
+            }
+        }
+
+        drawSpineCrease(in: ctx, frame: frame, subtle: false)
+    }
+
+    private static func drawSpineCrease(in ctx: CGContext, frame: CGRect, subtle: Bool) {
+        let creaseX = frame.minX + frame.width * 0.065
+        ctx.setFillColor(UIColor.black.withAlphaComponent(subtle ? 0.08 : 0.14).cgColor)
+        ctx.fill(CGRect(x: frame.minX, y: frame.minY, width: frame.width * 0.022, height: frame.height))
+        ctx.setStrokeColor(UIColor.black.withAlphaComponent(subtle ? 0.10 : 0.18).cgColor)
+        ctx.setLineWidth(max(0.8, frame.width * 0.006))
+        ctx.move(to: CGPoint(x: creaseX, y: frame.minY))
+        ctx.addLine(to: CGPoint(x: creaseX, y: frame.maxY))
+        ctx.strokePath()
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(subtle ? 0.08 : 0.16).cgColor)
+        ctx.move(to: CGPoint(x: creaseX + max(1, frame.width * 0.008), y: frame.minY))
+        ctx.addLine(to: CGPoint(x: creaseX + max(1, frame.width * 0.008), y: frame.maxY))
+        ctx.strokePath()
+    }
+
+    private static func drawLeafCluster(in ctx: CGContext, origin: CGPoint, angle: CGFloat,
+                                        scale: CGFloat, leafColor: UIColor, veinColor: UIColor) {
+        ctx.saveGState()
+        ctx.translateBy(x: origin.x, y: origin.y)
+        ctx.rotate(by: angle)
+        // Central curved stem
+        ctx.setStrokeColor(veinColor.withAlphaComponent(0.75).cgColor)
+        ctx.setLineWidth(max(1, scale * 0.022))
+        ctx.setLineCap(.round)
+        ctx.move(to: .zero)
+        ctx.addQuadCurve(to: CGPoint(x: scale, y: 0), control: CGPoint(x: scale * 0.5, y: -scale * 0.08))
+        ctx.strokePath()
+        let offsets: [(CGFloat, CGFloat, CGFloat)] = [
+            (0.24, -0.78, 0.34), (0.30, 0.78, 0.34),
+            (0.54, -0.68, 0.30), (0.60, 0.68, 0.30),
+            (0.80, -0.52, 0.24), (0.84, 0.52, 0.24),
+            (0.98, 0.0, 0.22)
+        ]
+        for (t, leafAng, len) in offsets {
+            ctx.saveGState()
+            ctx.translateBy(x: scale * t, y: -scale * 0.04 * sin(t * .pi))
+            ctx.rotate(by: leafAng)
+            let L = scale * len
+            let W = L * 0.42
+            let leaf = UIBezierPath()
+            leaf.move(to: .zero)
+            leaf.addQuadCurve(to: CGPoint(x: L, y: 0), controlPoint: CGPoint(x: L * 0.46, y: -W))
+            leaf.addQuadCurve(to: .zero, controlPoint: CGPoint(x: L * 0.46, y: W))
+            leaf.close()
+            ctx.setFillColor(leafColor.cgColor)
+            ctx.addPath(leaf.cgPath)
+            ctx.fillPath()
+            ctx.setStrokeColor(veinColor.withAlphaComponent(0.55).cgColor)
+            ctx.setLineWidth(max(0.6, scale * 0.011))
+            ctx.move(to: .zero)
+            ctx.addLine(to: CGPoint(x: L * 0.78, y: 0))
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+        ctx.restoreGState()
+    }
+
+    private static func drawGinkgoFan(in ctx: CGContext, center: CGPoint, radius: CGFloat,
+                                      angle: CGFloat, color: UIColor) {
+        ctx.saveGState()
+        ctx.translateBy(x: center.x, y: center.y)
+        ctx.rotate(by: angle)
+        // Stem
+        ctx.setStrokeColor(color.cgColor)
+        ctx.setLineWidth(max(1, radius * 0.06))
+        ctx.setLineCap(.round)
+        ctx.move(to: CGPoint(x: 0, y: radius * 0.85))
+        ctx.addLine(to: .zero)
+        ctx.strokePath()
+        // Two-lobed ginkgo fan
+        let fan = UIBezierPath()
+        fan.move(to: .zero)
+        fan.addLine(to: CGPoint(x: -radius * 0.88, y: -radius * 0.56))
+        fan.addQuadCurve(to: CGPoint(x: -radius * 0.06, y: -radius * 0.96),
+                         controlPoint: CGPoint(x: -radius * 0.58, y: -radius * 1.14))
+        fan.addLine(to: CGPoint(x: 0, y: -radius * 0.66))
+        fan.addLine(to: CGPoint(x: radius * 0.06, y: -radius * 0.96))
+        fan.addQuadCurve(to: CGPoint(x: radius * 0.88, y: -radius * 0.56),
+                         controlPoint: CGPoint(x: radius * 0.58, y: -radius * 1.14))
+        fan.close()
+        ctx.setFillColor(color.withAlphaComponent(0.86).cgColor)
+        ctx.addPath(fan.cgPath)
+        ctx.fillPath()
+        ctx.restoreGState()
+    }
+}
+
+// MARK: - Lasso-Identical 72-Sector Rainbow Circle Helper (shared by Cover & Folder pickers)
+
+enum SharedRainbowCircleRenderer {
+    /// V191 (#5/#19): Exact match of `SelectionControls.swift` Lasso multi-color circle:
+    /// 72 radial hue wedges (saturation 0.88, brightness 0.95) with a crisp 1.2pt systemGray ring.
+    static func makeImage(diameter: CGFloat, scale: CGFloat = 2.0) -> UIImage {
+        let size = CGSize(width: diameter, height: diameter)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = max(1.0, scale)
+        fmt.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: fmt).image { r in
+            let ctx = r.cgContext
+            let c = CGPoint(x: diameter * 0.5, y: diameter * 0.5)
+            let radius = max(2, diameter * 0.5 - 1.0)
+            for step in 0..<72 {
+                let a = CGFloat(step) * .pi / 36
+                let b = CGFloat(step + 1) * .pi / 36
+                ctx.setFillColor(UIColor(hue: CGFloat(step) / 72.0,
+                                         saturation: 0.88,
+                                         brightness: 0.95,
+                                         alpha: 1.0).cgColor)
+                ctx.move(to: c)
+                ctx.addArc(center: c, radius: radius,
+                           startAngle: a, endAngle: b + 0.01, clockwise: false)
+                ctx.fillPath()
+            }
+            ctx.setStrokeColor(UIColor.systemGray.cgColor)
+            ctx.setLineWidth(1.2)
+            ctx.strokeEllipse(in: CGRect(x: 1, y: 1, width: diameter - 2, height: diameter - 2))
+        }
+    }
+}
+
+// MARK: - Cover Templates Picker Overlay (Matches MoreTemplatesOverlayView Style & Editability)
+
+final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPickerViewControllerDelegate,
+                                       PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
+    var onConfirm: ((CoverTemplateDescriptor) -> Void)?
+    var onDismiss: (() -> Void)?
+    var onEmbeddedBack: ((CoverTemplateDescriptor) -> Void)?
+    var onEmbeddedClose: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
+    weak var hostViewController: UIViewController?
+
+    var isEmbeddedInModal: Bool = false {
+        didSet { updateChromeMode() }
+    }
+    var closesOverlayOnExitEditMode: Bool = false
+
+    private enum Mode { case browse, edit, importPreview }
+    private var mode: Mode = .browse
+    private var selectedCover: CoverTemplateDescriptor
+    private var activeColorPickerSlot: Int?
+
+    // Edit-mode multi-selection
+    private var selectedCategoryIDs: Set<String> = []
+    private var selectedItemsByCategory: [String: Set<UUID>] = [:]
+
+    // Import draft (size & format chosen DURING import, locked afterward!)
+    private struct ImportDraft {
+        let image: UIImage
+        let categoryID: String
+        var title: String
+        var paperSize: PagePaperSize
+        var orientation: PageOrientation
+    }
+    private var pendingImportCategoryID: String?
+    private var importDraft: ImportDraft?
+
+    // Chrome
+    private let backdropView = UIView()
+    private let panel = UIView()
+    private let headerBar = UIView()
+    private let headerDivider = UIView()
+    private let titleLabel = UILabel()
+    private let leftButton = GlassCloseButton(frame: .zero)
+    private let backButton = GlassBackButton(frame: .zero)
+    private let rightButton = GlassCloseButton(frame: .zero)
+    private let editDoneButton = GlassCloseButton(frame: .zero)
+    private let deleteButton = UIButton(type: .system)
+    private let importConfirmButton = UIButton(type: .system)
+
+    // Scroll content
+    private let bodyScroll = UIScrollView()
+    private let heroGraySection = UIView()
+    private let previewShadowWrap = UIView()
+    private let previewImageView = UIImageView()
+    private let lockedNoticeLabel = UILabel()
+    private let settingsCard = UIView()
+    private var settingRows: [UIView] = []
+    private var colorPaletteExpandedSlot: Int?
+    private let colorPaletteTray = UIView()
+    private var colorSwatchButtons: [UIControl] = []
+
+    private let listSection = UIView()
+    private let sectionHeaderLabel = UILabel()
+    private let editToggleButton = UIButton(type: .system)
+    private let categoriesStack = UIView()
+    private var categoryViews: [(category: CoverTemplateCategory, header: UIView, scroll: UIScrollView, cards: [CoverCardControl], importCard: CoverImportTileButton?)] = []
+
+    // Edit footer
+    private let editFooter = UIView()
+    private let addCategoryBtn = RoundedActionButton(frame: .zero)
+    private let footerDivider = UIView()
+    private let resetBtn = RoundedActionButton(frame: .zero)
+
+    // Import preview screen
+    private let importScroll = UIScrollView()
+    private let importImageWrap = UIView()
+    private let importImageView = UIImageView()
+    private let importNameField = UITextField()
+    private let importSizeSegment = UISegmentedControl(items: ["A4", "A5", "A6", "Letter", "Quadrat"])
+    private let importOrientSegment = UISegmentedControl(items: ["Hochformat", "Querformat"])
+    private let importHintLabel = UILabel()
+    private let importSizes: [PagePaperSize] = [.a4, .a5, .a6, .letter, .square]
+
+    // Size picker inline popover inside overlay
+    private var pickerSheetBackdrop: UIView?
+    private var pickerSheetCard: UIView?
+
+    init(initialCover: CoverTemplateDescriptor) {
+        self.selectedCover = initialCover
+        super.init(frame: .zero)
+        buildUI()
+        rebuildCategories()
+        rebuildSettingsRows()
+        refreshPreview()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(initialCover:)") }
+
+    func startInDirectEditMode() {
+        closesOverlayOnExitEditMode = true
+        setMode(.edit, animated: false)
+    }
+
+    func activeSelectedCover() -> CoverTemplateDescriptor {
+        selectedCover
+    }
+
+    func presentAnimated() {
+        layoutIfNeeded()
+        backdropView.alpha = 0
+        panel.alpha = 0
+        panel.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+        UIView.animate(withDuration: 0.28, delay: 0,
+                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.backdropView.alpha = 1
+            self.panel.alpha = 1
+            self.panel.transform = .identity
+        }
+    }
+
+    func dismissAnimated(completion: @escaping () -> Void) {
+        UIView.animate(withDuration: 0.17, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseIn]) {
+            self.backdropView.alpha = 0
+            self.panel.alpha = 0
+            self.panel.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+        } completion: { _ in
+            self.removeFromSuperview()
+            completion()
+        }
+    }
+
+    // MARK: - UI Setup
+
+    private func buildUI() {
+        backgroundColor = .clear
+
+        backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.36)
+        addSubview(backdropView)
+
+        panel.backgroundColor = AppTheme.surface
+        panel.layer.cornerRadius = 28
+        panel.layer.cornerCurve = .continuous
+        panel.clipsToBounds = true
+        addSubview(panel)
+
+        headerBar.backgroundColor = AppTheme.surface
+        panel.addSubview(headerBar)
+
+        headerDivider.backgroundColor = AppTheme.border
+        headerBar.addSubview(headerDivider)
+
+        titleLabel.text = "Umschlag"
+        titleLabel.font = AppTheme.futuraDemi(18)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        headerBar.addSubview(titleLabel)
+
+        leftButton.setSymbol(name: "xmark", pointSize: 13.5, weight: .semibold)
+        leftButton.accessibilityLabel = "Schließen"
+        leftButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        headerBar.addSubview(leftButton)
+
+        backButton.accessibilityLabel = "Zurück"
+        backButton.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
+        backButton.isHidden = true
+        headerBar.addSubview(backButton)
+
+        rightButton.setSymbol(name: "checkmark", pointSize: 13.5, weight: .bold)
+        rightButton.applyTintedGlass(background: AppTheme.penSelection, foreground: .white)
+        rightButton.accessibilityLabel = "Übernehmen"
+        rightButton.addTarget(self, action: #selector(rightTapped), for: .touchUpInside)
+        headerBar.addSubview(rightButton)
+
+        editDoneButton.setSymbol(name: "checkmark", pointSize: 13.5, weight: .bold)
+        editDoneButton.applyTintedGlass(background: AppTheme.penSelection, foreground: .white)
+        editDoneButton.accessibilityLabel = "Fertig"
+        editDoneButton.isHidden = true
+        editDoneButton.addTarget(self, action: #selector(exitEditTapped), for: .touchUpInside)
+        headerBar.addSubview(editDoneButton)
+
+        var delCfg = UIButton.Configuration.filled()
+        delCfg.baseBackgroundColor = .systemRed
+        delCfg.baseForegroundColor = .white
+        delCfg.title = "Löschen"
+        delCfg.cornerStyle = .capsule
+        delCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
+        deleteButton.configuration = delCfg
+        deleteButton.isHidden = true
+        deleteButton.addTarget(self, action: #selector(deleteSelectedTapped), for: .touchUpInside)
+        headerBar.addSubview(deleteButton)
+
+        var impCfg = UIButton.Configuration.filled()
+        impCfg.baseBackgroundColor = AppTheme.penSelection
+        impCfg.baseForegroundColor = .white
+        impCfg.title = "Importieren"
+        impCfg.cornerStyle = .capsule
+        importConfirmButton.configuration = impCfg
+        importConfirmButton.isHidden = true
+        importConfirmButton.addTarget(self, action: #selector(confirmImportTapped), for: .touchUpInside)
+        headerBar.addSubview(importConfirmButton)
+
+        bodyScroll.backgroundColor = .clear
+        bodyScroll.showsHorizontalScrollIndicator = false
+        bodyScroll.alwaysBounceVertical = true
+        bodyScroll.keyboardDismissMode = .interactive
+        panel.addSubview(bodyScroll)
+
+        heroGraySection.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 0.13, alpha: 1)
+                : UIColor(red: 0.945, green: 0.952, blue: 0.948, alpha: 1)
+        }
+        bodyScroll.addSubview(heroGraySection)
+
+        previewShadowWrap.layer.shadowColor = UIColor.black.cgColor
+        previewShadowWrap.layer.shadowOpacity = 0.18
+        previewShadowWrap.layer.shadowRadius = 12
+        previewShadowWrap.layer.shadowOffset = CGSize(width: 0, height: 6)
+        heroGraySection.addSubview(previewShadowWrap)
+
+        previewImageView.contentMode = .scaleToFill
+        previewImageView.layer.cornerRadius = 10
+        previewImageView.layer.cornerCurve = .continuous
+        previewImageView.clipsToBounds = true
+        previewShadowWrap.addSubview(previewImageView)
+
+        lockedNoticeLabel.font = AppTheme.futuraMedium(13.5)
+        lockedNoticeLabel.textColor = .secondaryLabel
+        lockedNoticeLabel.textAlignment = .center
+        lockedNoticeLabel.numberOfLines = 0
+        lockedNoticeLabel.isHidden = true
+        heroGraySection.addSubview(lockedNoticeLabel)
+
+        settingsCard.backgroundColor = AppTheme.modeRest
+        settingsCard.layer.cornerRadius = 18
+        settingsCard.layer.cornerCurve = .continuous
+        settingsCard.clipsToBounds = true
+        heroGraySection.addSubview(settingsCard)
+
+        colorPaletteTray.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 0.16, alpha: 1)
+                : UIColor(white: 0.985, alpha: 1)
+        }
+        colorPaletteTray.layer.cornerRadius = 16
+        colorPaletteTray.layer.cornerCurve = .continuous
+        colorPaletteTray.layer.borderWidth = 0.8
+        colorPaletteTray.layer.borderColor = AppTheme.border.cgColor
+        colorPaletteTray.isHidden = true
+        heroGraySection.addSubview(colorPaletteTray)
+
+        listSection.backgroundColor = AppTheme.surface
+        bodyScroll.addSubview(listSection)
+
+        sectionHeaderLabel.text = "Umschlag-Vorlagen"
+        sectionHeaderLabel.font = AppTheme.futuraDemi(17)
+        sectionHeaderLabel.textColor = AppTheme.ink
+        listSection.addSubview(sectionHeaderLabel)
+
+        var editCfg = UIButton.Configuration.plain()
+        editCfg.title = "Bearbeiten"
+        editCfg.baseForegroundColor = AppTheme.penSelection
+        editCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
+        editToggleButton.configuration = editCfg
+        editToggleButton.addTarget(self, action: #selector(enterEditTapped), for: .touchUpInside)
+        listSection.addSubview(editToggleButton)
+
+        listSection.addSubview(categoriesStack)
+
+        editFooter.backgroundColor = .clear
+        editFooter.isHidden = true
+        listSection.addSubview(editFooter)
+
+        addCategoryBtn.setLabel("Kategorie erstellen", destructive: false)
+        addCategoryBtn.usesFullPillCorners = false
+        addCategoryBtn.customCornerRadius = 18
+        addCategoryBtn.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        addCategoryBtn.showsArrow = false
+        addCategoryBtn.addTarget(self, action: #selector(createCategoryTapped), for: .touchUpInside)
+        editFooter.addSubview(addCategoryBtn)
+
+        footerDivider.backgroundColor = AppTheme.border
+        editFooter.addSubview(footerDivider)
+
+        resetBtn.setLabel("Kategorien und Umschläge zurücksetzen", destructive: true)
+        resetBtn.usesFullPillCorners = false
+        resetBtn.customCornerRadius = 18
+        resetBtn.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        resetBtn.showsArrow = false
+        resetBtn.addTarget(self, action: #selector(resetDefaultsTapped), for: .touchUpInside)
+        editFooter.addSubview(resetBtn)
+
+        // Import preview screen
+        importScroll.backgroundColor = AppTheme.surface
+        importScroll.isHidden = true
+        panel.addSubview(importScroll)
+
+        importImageWrap.layer.shadowColor = UIColor.black.cgColor
+        importImageWrap.layer.shadowOpacity = 0.20
+        importImageWrap.layer.shadowRadius = 12
+        importImageWrap.layer.shadowOffset = CGSize(width: 0, height: 6)
+        importScroll.addSubview(importImageWrap)
+
+        importImageView.contentMode = .scaleAspectFill
+        importImageView.layer.cornerRadius = 10
+        importImageView.layer.cornerCurve = .continuous
+        importImageView.clipsToBounds = true
+        importImageWrap.addSubview(importImageView)
+
+        importNameField.backgroundColor = AppTheme.modeRest
+        importNameField.layer.cornerRadius = 14
+        importNameField.layer.cornerCurve = .continuous
+        importNameField.font = AppTheme.futuraDemi(15.5)
+        importNameField.textColor = AppTheme.ink
+        importNameField.placeholder = "Name des Umschlags"
+        importNameField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1))
+        importNameField.leftViewMode = .always
+        importNameField.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1))
+        importNameField.rightViewMode = .always
+        importNameField.delegate = self
+        importNameField.returnKeyType = .done
+        importScroll.addSubview(importNameField)
+
+        importSizeSegment.selectedSegmentIndex = 1 // A5
+        importSizeSegment.addTarget(self, action: #selector(importConfigChanged), for: .valueChanged)
+        importScroll.addSubview(importSizeSegment)
+
+        importOrientSegment.selectedSegmentIndex = 0 // Hochformat
+        importOrientSegment.addTarget(self, action: #selector(importConfigChanged), for: .valueChanged)
+        importScroll.addSubview(importOrientSegment)
+
+        importHintLabel.text = "Größe und Format werden beim Import festgelegt und sind später gesperrt."
+        importHintLabel.font = AppTheme.futuraMedium(12.5)
+        importHintLabel.textColor = .secondaryLabel
+        importHintLabel.textAlignment = .center
+        importHintLabel.numberOfLines = 0
+        importScroll.addSubview(importHintLabel)
+
+        updateChromeMode()
+    }
+
+    private func updateChromeMode() {
+        backdropView.isHidden = isEmbeddedInModal
+        panel.layer.cornerRadius = isEmbeddedInModal ? 0 : 28
+        if isEmbeddedInModal {
+            rightButton.setSymbol(name: "xmark", pointSize: 13.5, weight: .semibold)
+            rightButton.clearTintedGlassIfSupported()
+            rightButton.accessibilityLabel = "Schließen"
+        } else {
+            rightButton.setSymbol(name: "checkmark", pointSize: 13.5, weight: .bold)
+            rightButton.applyTintedGlass(background: AppTheme.penSelection, foreground: .white)
+            rightButton.accessibilityLabel = "Übernehmen"
+        }
+        updateHeaderVisibility()
+        setNeedsLayout()
+    }
+
+    private func updateHeaderVisibility() {
+        switch mode {
+        case .browse:
+            titleLabel.text = "Umschlag"
+            leftButton.isHidden = isEmbeddedInModal
+            backButton.isHidden = !isEmbeddedInModal
+            rightButton.isHidden = false
+            editDoneButton.isHidden = true
+            deleteButton.isHidden = true
+            importConfirmButton.isHidden = true
+            heroGraySection.isHidden = false
+            editToggleButton.isHidden = false
+            editFooter.isHidden = true
+            bodyScroll.isHidden = false
+            importScroll.isHidden = true
+        case .edit:
+            titleLabel.text = "Umschläge bearbeiten"
+            leftButton.isHidden = true
+            backButton.isHidden = true
+            rightButton.isHidden = true
+            editDoneButton.isHidden = false
+            let delCount = totalSelectedEditCount()
+            deleteButton.isHidden = false
+            deleteButton.isEnabled = delCount > 0
+            deleteButton.alpha = delCount > 0 ? 1.0 : 0.42
+            var cfg = deleteButton.configuration
+            cfg?.title = delCount > 0 ? "Löschen (\(delCount))" : "Löschen"
+            deleteButton.configuration = cfg
+            importConfirmButton.isHidden = true
+            heroGraySection.isHidden = true
+            editToggleButton.isHidden = true
+            editFooter.isHidden = false
+            bodyScroll.isHidden = false
+            importScroll.isHidden = true
+        case .importPreview:
+            titleLabel.text = "Umschlag importieren"
+            leftButton.isHidden = true
+            backButton.isHidden = false
+            rightButton.isHidden = true
+            editDoneButton.isHidden = true
+            deleteButton.isHidden = true
+            importConfirmButton.isHidden = false
+            bodyScroll.isHidden = true
+            importScroll.isHidden = false
+        }
+    }
+
+    private func setMode(_ newMode: Mode, animated: Bool) {
+        mode = newMode
+        if newMode != .edit {
+            selectedCategoryIDs.removeAll()
+            selectedItemsByCategory.removeAll()
+        }
+        colorPaletteExpandedSlot = nil
+        colorPaletteTray.isHidden = true
+        updateHeaderVisibility()
+        rebuildCategories()
+        let changes = {
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+        }
+        if animated {
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: changes)
+        } else {
+            changes()
+        }
+    }
+
+    private func totalSelectedEditCount() -> Int {
+        selectedCategoryIDs.count + selectedItemsByCategory.values.reduce(0) { $0 + $1.count }
+    }
+
+    // MARK: - Settings Rows (Size, Format, 1–3 Colors ONLY — NO thickness, NO margin!)
+
+    private func rebuildSettingsRows() {
+        for v in settingRows { v.removeFromSuperview() }
+        settingRows.removeAll()
+        for sub in settingsCard.subviews { sub.removeFromSuperview() }
+
+        guard selectedCover.hasEditableSettings else {
+            settingsCard.isHidden = true
+            colorPaletteExpandedSlot = nil
+            colorPaletteTray.isHidden = true
+            if selectedCover.isCustomImported {
+                lockedNoticeLabel.text = "Eigener Umschlag · \(selectedCover.paperSize.title), \(selectedCover.orientation.title)\n(Größe & Format beim Import festgelegt)"
+                lockedNoticeLabel.isHidden = false
+            } else {
+                lockedNoticeLabel.text = "Das Notizbuch beginnt direkt mit der ersten Papierseite."
+                lockedNoticeLabel.isHidden = false
+            }
+            setNeedsLayout()
+            return
+        }
+
+        settingsCard.isHidden = false
+        lockedNoticeLabel.isHidden = true
+
+        // 1. Größe
+        let sizeRow = makeDisclosureRow(title: "Größe", value: selectedCover.paperSize.title, tag: 100,
+                                        action: #selector(sizeRowTapped))
+        settingsCard.addSubview(sizeRow)
+        settingRows.append(sizeRow)
+
+        // 2. Format (Hochformat / Querformat)
+        let formatRow = makeDisclosureRow(title: "Format", value: selectedCover.orientation.title, tag: 101,
+                                          action: #selector(formatRowTapped))
+        settingsCard.addSubview(formatRow)
+        settingRows.append(formatRow)
+
+        // 3. 1–3 vorlagenabhängige Farben (NO line thickness, NO margin!)
+        let slotLabels = selectedCover.kind.colorSlotLabels
+        for (slot, label) in slotLabels.enumerated() {
+            let row = makeColorRow(title: label,
+                                   hex: selectedCover.colorHex(at: slot),
+                                   slot: slot,
+                                   expanded: colorPaletteExpandedSlot == slot)
+            settingsCard.addSubview(row)
+            settingRows.append(row)
+        }
+
+        if let slot = colorPaletteExpandedSlot, slot < slotLabels.count {
+            rebuildColorPaletteTray(forSlot: slot)
+            colorPaletteTray.isHidden = false
+        } else {
+            colorPaletteExpandedSlot = nil
+            colorPaletteTray.isHidden = true
+        }
+        setNeedsLayout()
+    }
+
+    private func makeDisclosureRow(title: String, value: String, tag: Int, action: Selector) -> UIControl {
+        let ctrl = UIControl()
+        ctrl.tag = tag
+        ctrl.addTarget(self, action: action, for: .touchUpInside)
+        let tl = UILabel()
+        tl.tag = 1
+        tl.text = title
+        tl.font = AppTheme.futuraDemi(15)
+        tl.textColor = AppTheme.ink
+        tl.isUserInteractionEnabled = false
+        ctrl.addSubview(tl)
+
+        let vl = UILabel()
+        vl.tag = 2
+        vl.text = value
+        vl.font = AppTheme.futuraMedium(14.5)
+        vl.textColor = .secondaryLabel
+        vl.textAlignment = .right
+        vl.isUserInteractionEnabled = false
+        ctrl.addSubview(vl)
+
+        let chev = UIImageView(image: UIImage(systemName: "chevron.up.chevron.down",
+                                              withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
+        chev.tag = 3
+        chev.tintColor = .tertiaryLabel
+        chev.contentMode = .scaleAspectFit
+        chev.isUserInteractionEnabled = false
+        ctrl.addSubview(chev)
+        return ctrl
+    }
+
+    private func makeColorRow(title: String, hex: String, slot: Int, expanded: Bool) -> UIControl {
+        let ctrl = UIControl()
+        ctrl.tag = 200 + slot
+        ctrl.addTarget(self, action: #selector(colorRowTapped(_:)), for: .touchUpInside)
+        let tl = UILabel()
+        tl.tag = 1
+        tl.text = title
+        tl.font = AppTheme.futuraDemi(15)
+        tl.textColor = AppTheme.ink
+        tl.isUserInteractionEnabled = false
+        ctrl.addSubview(tl)
+
+        let dot = UIView()
+        dot.tag = 4
+        dot.backgroundColor = PenPalette.color(hex)
+        dot.layer.cornerRadius = 12
+        dot.layer.borderWidth = 1.3
+        dot.layer.borderColor = UIColor.systemGray.withAlphaComponent(0.55).cgColor
+        dot.isUserInteractionEnabled = false
+        ctrl.addSubview(dot)
+
+        let chev = UIImageView(image: UIImage(systemName: expanded ? "chevron.up" : "chevron.down",
+                                              withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
+        chev.tag = 3
+        chev.tintColor = .tertiaryLabel
+        chev.contentMode = .scaleAspectFit
+        chev.isUserInteractionEnabled = false
+        ctrl.addSubview(chev)
+        return ctrl
+    }
+
+    private func rebuildColorPaletteTray(forSlot slot: Int) {
+        for sub in colorPaletteTray.subviews { sub.removeFromSuperview() }
+        colorSwatchButtons.removeAll()
+        let activeHex = selectedCover.colorHex(at: slot).uppercased()
+        let isStandard = PenPalette.standard.contains(activeHex)
+
+        // Built-in `PenPalette.standard` (exact same rule as Folder color picker) + Apple Color Picker rainbow circle!
+        for hex in PenPalette.standard {
+            let btn = UIControl()
+            btn.accessibilityLabel = hex
+            btn.layer.cornerRadius = 15
+            btn.backgroundColor = PenPalette.color(hex)
+            let isSel = (hex.uppercased() == activeHex)
+            btn.layer.borderWidth = isSel ? 2.6 : 1.0
+            btn.layer.borderColor = isSel ? AppTheme.penSelection.cgColor : UIColor.systemGray3.cgColor
+            btn.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                self.selectedCover.setColorHex(hex, at: slot)
+                self.rebuildSettingsRows()
+                self.refreshPreview()
+                self.refreshActiveCardPreview()
+                UISelectionFeedbackGenerator().selectionChanged()
+            }, for: .touchUpInside)
+            colorPaletteTray.addSubview(btn)
+            colorSwatchButtons.append(btn)
+        }
+
+        // Custom color swatch — exact Lasso 72-sector rainbow circle!
+        let rainbowBtn = UIControl()
+        rainbowBtn.accessibilityLabel = "Eigene Farbe wählen"
+        rainbowBtn.layer.cornerRadius = 15
+        rainbowBtn.clipsToBounds = false
+        let iv = UIImageView(image: SharedRainbowCircleRenderer.makeImage(diameter: 30, scale: max(2, traitCollection.displayScale)))
+        iv.frame = CGRect(x: 0, y: 0, width: 30, height: 30)
+        iv.isUserInteractionEnabled = false
+        iv.tag = 99
+        rainbowBtn.addSubview(iv)
+        if !isStandard {
+            rainbowBtn.layer.borderWidth = 2.6
+            rainbowBtn.layer.borderColor = AppTheme.penSelection.cgColor
+        }
+        rainbowBtn.addAction(UIAction { [weak self] _ in
+            self?.presentSystemColorPicker(forSlot: slot)
+        }, for: .touchUpInside)
+        colorPaletteTray.addSubview(rainbowBtn)
+        colorSwatchButtons.append(rainbowBtn)
+    }
+
+    private func presentSystemColorPicker(forSlot slot: Int) {
+        guard let host = hostViewController ?? window?.rootViewController else { return }
+        activeColorPickerSlot = slot
+        let picker = UIColorPickerViewController()
+        picker.supportsAlpha = false
+        picker.selectedColor = PenPalette.color(selectedCover.colorHex(at: slot))
+        picker.delegate = self
+        var top = host
+        while let presented = top.presentedViewController { top = presented }
+        top.present(picker, animated: true)
+    }
+
+    func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
+        guard let slot = activeColorPickerSlot else { return }
+        let hex = Self.hexString(from: viewController.selectedColor)
+        selectedCover.setColorHex(hex, at: slot)
+        rebuildSettingsRows()
+        refreshPreview()
+        refreshActiveCardPreview()
+    }
+
+    func colorPickerViewControllerDidFinish(_ viewController: UIColorPickerViewController) {
+        colorPickerViewControllerDidSelectColor(viewController)
+        activeColorPickerSlot = nil
+    }
+
+    private static func hexString(from color: UIColor) -> String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return String(format: "%02X%02X%02X",
+                      Int((max(0, min(1, r)) * 255).rounded()),
+                      Int((max(0, min(1, g)) * 255).rounded()),
+                      Int((max(0, min(1, b)) * 255).rounded()))
+    }
+
+    // MARK: - Categories List
+
+    private func rebuildCategories() {
+        for sub in categoriesStack.subviews { sub.removeFromSuperview() }
+        categoryViews.removeAll()
+        let editing = (mode == .edit)
+        let scale = max(2.0, traitCollection.displayScale)
+
+        for cat in CoverTemplateStore.shared.categories {
+            let header = UIView()
+            categoriesStack.addSubview(header)
+
+            if editing {
+                let check = UIButton(type: .system)
+                check.tag = 10
+                let isSel = selectedCategoryIDs.contains(cat.id)
+                check.setImage(UIImage(systemName: isSel ? "checkmark.circle.fill" : "circle",
+                                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)),
+                               for: .normal)
+                check.tintColor = isSel ? AppTheme.penSelection : .tertiaryLabel
+                check.addAction(UIAction { [weak self] _ in
+                    guard let self else { return }
+                    if self.selectedCategoryIDs.contains(cat.id) {
+                        self.selectedCategoryIDs.remove(cat.id)
+                    } else {
+                        self.selectedCategoryIDs.insert(cat.id)
+                    }
+                    self.updateHeaderVisibility()
+                    self.rebuildCategories()
+                    self.setNeedsLayout()
+                }, for: .touchUpInside)
+                header.addSubview(check)
+            }
+
+            let lbl = UILabel()
+            lbl.tag = 11
+            lbl.text = cat.title
+            lbl.font = AppTheme.futuraDemi(15)
+            lbl.textColor = AppTheme.ink
+            header.addSubview(lbl)
+
+            if editing {
+                let ren = UIButton(type: .system)
+                ren.tag = 12
+                ren.setImage(UIImage(systemName: "pencil",
+                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)),
+                             for: .normal)
+                ren.tintColor = AppTheme.penSelection
+                ren.addAction(UIAction { [weak self] _ in
+                    self?.promptRenameCategory(cat)
+                }, for: .touchUpInside)
+                header.addSubview(ren)
+            }
+
+            let scroll = UIScrollView()
+            scroll.showsHorizontalScrollIndicator = false
+            scroll.alwaysBounceHorizontal = false
+            categoriesStack.addSubview(scroll)
+
+            var cards: [CoverCardControl] = []
+            for item in cat.items {
+                let card = CoverCardControl(title: item.title)
+                card.itemID = item.id
+                let previewDesc = (item.id == selectedCover.id && !editing) ? selectedCover : item
+                card.updatePreview(CoverTemplateRenderer.previewImage(
+                    for: previewDesc, boundingBox: CGSize(width: 96, height: 124), scale: scale))
+                if editing {
+                    let itemSel = selectedItemsByCategory[cat.id]?.contains(item.id) ?? false
+                    card.configureSelection(selected: itemSel, editing: !item.isNoCover)
+                    card.showsRename = !item.isNoCover
+                    card.onRename = { [weak self] in
+                        self?.promptRenameItem(categoryID: cat.id, item: item)
+                    }
+                } else {
+                    card.configureSelection(selected: item.id == selectedCover.id, editing: false)
+                    card.showsRename = false
+                }
+                card.addAction(UIAction { [weak self] _ in
+                    guard let self else { return }
+                    if self.mode == .edit {
+                        guard !item.isNoCover else { return }
+                        var set = self.selectedItemsByCategory[cat.id] ?? []
+                        if set.contains(item.id) { set.remove(item.id) } else { set.insert(item.id) }
+                        self.selectedItemsByCategory[cat.id] = set
+                        self.updateHeaderVisibility()
+                        self.rebuildCategories()
+                        self.setNeedsLayout()
+                    } else {
+                        var next = item
+                        // Preserve currently chosen size & orientation across standard vector covers
+                        if next.hasEditableSettings && self.selectedCover.hasEditableSettings {
+                            next.paperSize = self.selectedCover.paperSize
+                            next.orientation = self.selectedCover.orientation
+                            let d = next.paperSize.dimensions(for: next.orientation)
+                            next.widthMillimeters = d.width
+                            next.heightMillimeters = d.height
+                        }
+                        self.selectedCover = next
+                        self.colorPaletteExpandedSlot = nil
+                        self.rebuildSettingsRows()
+                        self.refreshPreview()
+                        for entry in self.categoryViews {
+                            for c in entry.cards {
+                                c.configureSelection(selected: c.itemID == next.id, editing: false)
+                            }
+                        }
+                        UISelectionFeedbackGenerator().selectionChanged()
+                    }
+                }, for: .touchUpInside)
+                scroll.addSubview(card)
+                cards.append(card)
+            }
+
+            var impCard: CoverImportTileButton?
+            if editing {
+                let tile = CoverImportTileButton()
+                tile.addAction(UIAction { [weak self] _ in
+                    self?.promptImportSource(forCategoryID: cat.id)
+                }, for: .touchUpInside)
+                scroll.addSubview(tile)
+                impCard = tile
+            }
+            categoryViews.append((cat, header, scroll, cards, impCard))
+        }
+    }
+
+    private func refreshPreview() {
+        let img = CoverTemplateRenderer.previewImage(
+            for: selectedCover,
+            boundingBox: CGSize(width: 240, height: 280),
+            scale: max(2.0, traitCollection.displayScale)
+        )
+        previewImageView.image = img
+        setNeedsLayout()
+    }
+
+    private func refreshActiveCardPreview() {
+        let scale = max(2.0, traitCollection.displayScale)
+        let img = CoverTemplateRenderer.previewImage(
+            for: selectedCover, boundingBox: CGSize(width: 96, height: 124), scale: scale)
+        for entry in categoryViews {
+            for card in entry.cards where card.itemID == selectedCover.id {
+                card.updatePreview(img)
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    @objc private func closeTapped() {
+        dismissAnimated { [weak self] in self?.onDismiss?() }
+    }
+
+    @objc private func backTapped() {
+        if mode == .importPreview {
+            importDraft = nil
+            setMode(.edit, animated: true)
+            return
+        }
+        CoverTemplateStore.shared.recordUsed(selectedCover)
+        onEmbeddedBack?(selectedCover)
+    }
+
+    @objc private func rightTapped() {
+        if isEmbeddedInModal {
+            onEmbeddedClose?()
+        } else {
+            CoverTemplateStore.shared.recordUsed(selectedCover)
+            let desc = selectedCover
+            dismissAnimated { [weak self] in
+                self?.onConfirm?(desc)
+                self?.onDismiss?()
+            }
+        }
+    }
+
+    @objc private func enterEditTapped() {
+        setMode(.edit, animated: true)
+    }
+
+    @objc private func exitEditTapped() {
+        if closesOverlayOnExitEditMode {
+            dismissAnimated { [weak self] in self?.onDismiss?() }
+        } else {
+            setMode(.browse, animated: true)
+        }
+    }
+
+    @objc private func sizeRowTapped() {
+        let options: [(String, () -> Void)] = PagePaperSize.standardPresets.map { preset in
+            let mark = (preset == selectedCover.paperSize) ? "✓ " : ""
+            return (mark + preset.title, { [weak self] in
+                guard let self else { return }
+                self.selectedCover.paperSize = preset
+                let dims = preset.dimensions(for: self.selectedCover.orientation)
+                self.selectedCover.widthMillimeters = dims.width
+                self.selectedCover.heightMillimeters = dims.height
+                self.rebuildSettingsRows()
+                self.refreshPreview()
+            })
+        }
+        presentOptionSheet(title: "Größe", options: options)
+    }
+
+    @objc private func formatRowTapped() {
+        let options: [(String, () -> Void)] = PageOrientation.allCases.map { orient in
+            let mark = (orient == selectedCover.orientation) ? "✓ " : ""
+            return (mark + orient.title, { [weak self] in
+                guard let self else { return }
+                self.selectedCover.orientation = orient
+                let dims = self.selectedCover.paperSize.dimensions(for: orient)
+                self.selectedCover.widthMillimeters = dims.width
+                self.selectedCover.heightMillimeters = dims.height
+                self.rebuildSettingsRows()
+                self.refreshPreview()
+            })
+        }
+        presentOptionSheet(title: "Format", options: options)
+    }
+
+    @objc private func colorRowTapped(_ sender: UIControl) {
+        let slot = sender.tag - 200
+        if colorPaletteExpandedSlot == slot {
+            colorPaletteExpandedSlot = nil
+        } else {
+            colorPaletteExpandedSlot = slot
+        }
+        rebuildSettingsRows()
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.layoutIfNeeded()
+        }
+    }
+
+    private func presentOptionSheet(title: String, options: [(String, () -> Void)]) {
+        dismissOptionSheet()
+        let bg = UIView(frame: bounds)
+        bg.backgroundColor = UIColor.black.withAlphaComponent(0.26)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(dismissOptionSheet))
+        bg.addGestureRecognizer(tap)
+        addSubview(bg)
+        pickerSheetBackdrop = bg
+
+        let cardW = min(280, bounds.width - 56)
+        let rowH: CGFloat = 44
+        let cardH = 44 + CGFloat(options.count) * rowH + 10
+        let card = UIView(frame: CGRect(
+            x: round((bounds.width - cardW) * 0.5),
+            y: round((bounds.height - cardH) * 0.5),
+            width: cardW, height: cardH
+        ))
+        card.backgroundColor = AppTheme.surface
+        card.layer.cornerRadius = 20
+        card.layer.cornerCurve = .continuous
+        card.layer.shadowColor = UIColor.black.cgColor
+        card.layer.shadowOpacity = 0.22
+        card.layer.shadowRadius = 18
+        card.layer.shadowOffset = CGSize(width: 0, height: 8)
+
+        let tl = UILabel(frame: CGRect(x: 16, y: 0, width: cardW - 32, height: 44))
+        tl.text = title
+        tl.font = AppTheme.futuraDemi(15.5)
+        tl.textColor = AppTheme.ink
+        tl.textAlignment = .center
+        card.addSubview(tl)
+
+        let topDiv = UIView(frame: CGRect(x: 0, y: 43.5, width: cardW, height: 0.6))
+        topDiv.backgroundColor = AppTheme.border
+        card.addSubview(topDiv)
+
+        for (i, opt) in options.enumerated() {
+            let btn = UIButton(type: .system)
+            btn.frame = CGRect(x: 0, y: 44 + CGFloat(i) * rowH, width: cardW, height: rowH)
+            btn.setTitle(opt.0, for: .normal)
+            btn.titleLabel?.font = opt.0.hasPrefix("✓") ? AppTheme.futuraDemi(15) : AppTheme.futuraMedium(15)
+            btn.setTitleColor(opt.0.hasPrefix("✓") ? AppTheme.penSelection : AppTheme.ink, for: .normal)
+            btn.addAction(UIAction { [weak self] _ in
+                self?.dismissOptionSheet()
+                opt.1()
+            }, for: .touchUpInside)
+            card.addSubview(btn)
+            if i + 1 < options.count {
+                let d = UIView(frame: CGRect(x: 0, y: btn.frame.maxY - 0.5, width: cardW, height: 0.6))
+                d.backgroundColor = AppTheme.border
+                card.addSubview(d)
+            }
+        }
+        addSubview(card)
+        pickerSheetCard = card
+        bg.alpha = 0
+        card.alpha = 0
+        card.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+        UIView.animate(withDuration: 0.20, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0) {
+            bg.alpha = 1
+            card.alpha = 1
+            card.transform = .identity
+        }
+    }
+
+    @objc private func dismissOptionSheet() {
+        pickerSheetBackdrop?.removeFromSuperview()
+        pickerSheetCard?.removeFromSuperview()
+        pickerSheetBackdrop = nil
+        pickerSheetCard = nil
+    }
+
+    @objc private func createCategoryTapped() {
+        promptTextAlert(title: "Kategorie erstellen", placeholder: "Name der Kategorie", initial: "") { [weak self] text in
+            CoverTemplateStore.shared.createCategory(title: text)
+            self?.rebuildCategories()
+            self?.setNeedsLayout()
+        }
+    }
+
+    private func promptRenameCategory(_ cat: CoverTemplateCategory) {
+        promptTextAlert(title: "Kategorie umbenennen", placeholder: "Name", initial: cat.title) { [weak self] text in
+            CoverTemplateStore.shared.renameCategory(id: cat.id, to: text)
+            self?.rebuildCategories()
+            self?.setNeedsLayout()
+        }
+    }
+
+    private func promptRenameItem(categoryID: String, item: CoverTemplateDescriptor) {
+        promptTextAlert(title: "Umschlag umbenennen", placeholder: "Name", initial: item.title) { [weak self] text in
+            CoverTemplateStore.shared.renameItem(categoryID: categoryID, itemID: item.id, to: text)
+            if self?.selectedCover.id == item.id {
+                self?.selectedCover.title = text
+            }
+            self?.rebuildCategories()
+            self?.setNeedsLayout()
+        }
+    }
+
+    @objc private func deleteSelectedTapped() {
+        guard totalSelectedEditCount() > 0 else { return }
+        CoverTemplateStore.shared.delete(categoryIDs: selectedCategoryIDs, itemIDsByCategory: selectedItemsByCategory)
+        selectedCategoryIDs.removeAll()
+        selectedItemsByCategory.removeAll()
+        updateHeaderVisibility()
+        rebuildCategories()
+        setNeedsLayout()
+    }
+
+    @objc private func resetDefaultsTapped() {
+        guard let host = topPresenter() else { return }
+        let alert = UIAlertController(
+            title: "Umschläge zurücksetzen?",
+            message: "Alle Standard-Kategorien und Umschlag-Vorlagen werden wiederhergestellt.",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { [weak self] _ in
+            CoverTemplateStore.shared.resetToDefaults()
+            self?.selectedCover = .defaultCover
+            self?.selectedCategoryIDs.removeAll()
+            self?.selectedItemsByCategory.removeAll()
+            self?.updateHeaderVisibility()
+            self?.rebuildCategories()
+            self?.rebuildSettingsRows()
+            self?.refreshPreview()
+        })
+        host.present(alert, animated: true)
+    }
+
+    // MARK: - Custom Cover Import (Photos / Files / PDF)
+
+    private func promptImportSource(forCategoryID categoryID: String) {
+        pendingImportCategoryID = categoryID
+        presentOptionSheet(title: "Umschlag importieren", options: [
+            ("Aus Fotos wählen", { [weak self] in self?.openPhotoPicker() }),
+            ("Aus Dateien / PDF wählen", { [weak self] in self?.openDocumentPicker() })
+        ])
+    }
+
+    private func openPhotoPicker() {
+        guard let host = topPresenter() else { return }
+        var cfg = PHPickerConfiguration()
+        cfg.filter = .images
+        cfg.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: cfg)
+        picker.delegate = self
+        host.present(picker, animated: true)
+    }
+
+    private func openDocumentPicker() {
+        guard let host = topPresenter() else { return }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image, .pdf], asCopy: true)
+        picker.delegate = self
+        host.present(picker, animated: true)
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        guard let item = results.first?.itemProvider, item.canLoadObject(ofClass: UIImage.self) else { return }
+        item.loadObject(ofClass: UIImage.self) { [weak self] obj, _ in
+            guard let img = obj as? UIImage else { return }
+            DispatchQueue.main.async {
+                self?.beginImportDraft(image: img, suggestedTitle: "Eigener Umschlag")
+            }
+        }
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else { return }
+        let title = url.deletingPathExtension().lastPathComponent
+        if url.pathExtension.lowercased() == "pdf",
+           let doc = PDFDocument(url: url),
+           let page = doc.page(at: 0) {
+            let bounds = page.bounds(for: .mediaBox)
+            let scale: CGFloat = 1400.0 / max(1, max(bounds.width, bounds.height))
+            let size = CGSize(width: max(60, round(bounds.width * scale)),
+                              height: max(60, round(bounds.height * scale)))
+            let img = UIGraphicsImageRenderer(size: size).image { r in
+                UIColor.white.setFill()
+                r.fill(CGRect(origin: .zero, size: size))
+                let ctx = r.cgContext
+                ctx.translateBy(x: 0, y: size.height)
+                ctx.scaleBy(x: scale, y: -scale)
+                ctx.translateBy(x: -bounds.minX, y: -bounds.minY)
+                page.draw(with: .mediaBox, to: ctx)
+            }
+            beginImportDraft(image: img, suggestedTitle: title)
+        } else if let img = UIImage(contentsOfFile: url.path) {
+            beginImportDraft(image: img, suggestedTitle: title)
+        }
+    }
+
+    private func beginImportDraft(image: UIImage, suggestedTitle: String) {
+        let catID = pendingImportCategoryID ?? CoverTemplateStore.shared.categories.first?.id ?? "cover_cat_botanical"
+        let isWide = image.size.width > image.size.height * 1.05
+        importDraft = ImportDraft(
+            image: image,
+            categoryID: catID,
+            title: suggestedTitle,
+            paperSize: .a5,
+            orientation: isWide ? .landscape : .portrait
+        )
+        importImageView.image = image
+        importNameField.text = suggestedTitle
+        importSizeSegment.selectedSegmentIndex = 1
+        importOrientSegment.selectedSegmentIndex = isWide ? 1 : 0
+        setMode(.importPreview, animated: true)
+    }
+
+    @objc private func importConfigChanged() {
+        guard var draft = importDraft else { return }
+        let sIdx = max(0, min(importSizes.count - 1, importSizeSegment.selectedSegmentIndex))
+        draft.paperSize = importSizes[sIdx]
+        draft.orientation = (importOrientSegment.selectedSegmentIndex == 1) ? .landscape : .portrait
+        importDraft = draft
+        setNeedsLayout()
+    }
+
+    @objc private func confirmImportTapped() {
+        guard let draft = importDraft else { return }
+        let dims = draft.paperSize.dimensions(for: draft.orientation)
+        let title = (importNameField.text ?? draft.title).trimmingCharacters(in: .whitespacesAndNewlines)
+        let created = CoverTemplateStore.shared.importCustomCover(
+            image: draft.image,
+            title: title.isEmpty ? "Eigener Umschlag" : title,
+            paperSize: draft.paperSize,
+            widthMM: dims.width,
+            heightMM: dims.height,
+            orientation: draft.orientation,
+            intoCategoryID: draft.categoryID
+        )
+        importDraft = nil
+        selectedCover = created
+        rebuildSettingsRows()
+        refreshPreview()
+        setMode(.edit, animated: true)
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        return true
+    }
+
+    private func promptTextAlert(title: String, placeholder: String, initial: String,
+                                 onSave: @escaping (String) -> Void) {
+        guard let host = topPresenter() else { return }
+        let alert = UIAlertController(title: title, message: nil, preferredStyle: .alert)
+        alert.addTextField { tf in
+            tf.placeholder = placeholder
+            tf.text = initial
+            tf.autocapitalizationType = .words
+        }
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Speichern", style: .default) { _ in
+            let text = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !text.isEmpty { onSave(text) }
+        })
+        host.present(alert, animated: true)
+    }
+
+    private func topPresenter() -> UIViewController? {
+        guard var top = hostViewController ?? window?.rootViewController else { return nil }
+        while let presented = top.presentedViewController { top = presented }
+        return top
+    }
+
+    // MARK: - Layout
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        backdropView.frame = bounds
+        let panelW = isEmbeddedInModal ? bounds.width : min(bounds.width - 36, 760)
+        let panelH = isEmbeddedInModal ? bounds.height : min(bounds.height - 40, 740)
+        panel.frame = isEmbeddedInModal
+            ? bounds
+            : CGRect(x: round((bounds.width - panelW) * 0.5),
+                     y: round((bounds.height - panelH) * 0.5),
+                     width: panelW, height: panelH)
+
+        let headerH: CGFloat = 58
+        headerBar.frame = CGRect(x: 0, y: 0, width: panelW, height: headerH)
+        headerDivider.frame = CGRect(x: 0, y: headerH - 0.6, width: panelW, height: 0.6)
+        let btnSide: CGFloat = 38
+        let btnY = (headerH - btnSide) * 0.5
+        leftButton.frame = CGRect(x: 14, y: btnY, width: btnSide, height: btnSide)
+        backButton.frame = CGRect(x: 14, y: btnY, width: btnSide, height: btnSide)
+        editDoneButton.frame = CGRect(x: 14, y: btnY, width: btnSide, height: btnSide)
+        rightButton.frame = CGRect(x: panelW - 14 - btnSide, y: btnY, width: btnSide, height: btnSide)
+        let delW: CGFloat = max(106, ceil(deleteButton.sizeThatFits(CGSize(width: 180, height: btnSide)).width) + 4)
+        deleteButton.frame = CGRect(x: panelW - 14 - delW, y: btnY, width: delW, height: btnSide)
+        importConfirmButton.frame = CGRect(x: panelW - 14 - 118, y: btnY, width: 118, height: btnSide)
+        titleLabel.frame = CGRect(x: 68, y: 0, width: max(80, panelW - 136), height: headerH)
+
+        let contentRect = CGRect(x: 0, y: headerH, width: panelW, height: max(1, panelH - headerH))
+        bodyScroll.frame = contentRect
+        importScroll.frame = contentRect
+
+        if mode == .importPreview {
+            layoutImportPreview(width: panelW, height: contentRect.height)
+            return
+        }
+
+        let sidePad: CGFloat = 22
+        var cursorY: CGFloat = 0
+
+        if mode == .browse {
+            let isCompact = panelW < 520
+            let rowH: CGFloat = 45
+            let rowsH = selectedCover.hasEditableSettings ? CGFloat(settingRows.count) * rowH : 0
+            let aspect = selectedCover.aspectRatio
+
+            // Tray height if a color row is expanded
+            var trayH: CGFloat = 0
+            let swatchSide: CGFloat = 30
+            let swatchGap: CGFloat = 10
+            let trayW = isCompact ? (panelW - sidePad * 2) : max(200, (panelW - sidePad * 2 - 22) * 0.56)
+            if !colorPaletteTray.isHidden && !colorSwatchButtons.isEmpty {
+                let cols = max(1, Int(floor((trayW - 24 + swatchGap) / (swatchSide + swatchGap))))
+                let numRows = Int(ceil(Double(colorSwatchButtons.count) / Double(cols)))
+                trayH = 12 * 2 + CGFloat(numRows) * swatchSide + CGFloat(max(0, numRows - 1)) * swatchGap
+            }
+
+            if isCompact {
+                let boxW: CGFloat = min(176, panelW - 80)
+                let boxH: CGFloat = 192
+                var fw = boxW, fh = fw * aspect
+                if fh > boxH { fh = boxH; fw = fh / max(0.2, aspect) }
+                previewShadowWrap.frame = CGRect(x: round((panelW - fw) * 0.5), y: 18, width: round(fw), height: round(fh))
+                previewImageView.frame = previewShadowWrap.bounds
+                var sy = previewShadowWrap.frame.maxY + 18
+                if selectedCover.hasEditableSettings {
+                    settingsCard.frame = CGRect(x: sidePad, y: sy, width: panelW - sidePad * 2, height: rowsH)
+                    layoutSettingsCardRows(rowH: rowH)
+                    sy = settingsCard.frame.maxY + (trayH > 0 ? 10 : 0)
+                    if trayH > 0 {
+                        colorPaletteTray.frame = CGRect(x: sidePad, y: sy, width: panelW - sidePad * 2, height: trayH)
+                        layoutColorSwatches(in: colorPaletteTray.bounds, side: swatchSide, gap: swatchGap)
+                        sy = colorPaletteTray.frame.maxY
+                    }
+                } else {
+                    lockedNoticeLabel.frame = CGRect(x: sidePad, y: sy, width: panelW - sidePad * 2, height: 48)
+                    sy = lockedNoticeLabel.frame.maxY
+                }
+                heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: sy + 18)
+            } else {
+                let leftW = (panelW - sidePad * 2 - 22) * 0.44
+                let rightX = sidePad + leftW + 22
+                let rightW = panelW - rightX - sidePad
+                let rightTotalH = selectedCover.hasEditableSettings
+                    ? (rowsH + (trayH > 0 ? 10 + trayH : 0))
+                    : 54
+                let heroH = max(248, rightTotalH + 36)
+                heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: heroH)
+
+                let maxPW = min(leftW - 12, 196)
+                let maxPH = heroH - 42
+                var fw = maxPW, fh = fw * aspect
+                if fh > maxPH { fh = maxPH; fw = fh / max(0.2, aspect) }
+                previewShadowWrap.frame = CGRect(
+                    x: round(sidePad + (leftW - fw) * 0.5),
+                    y: round((heroH - fh) * 0.5),
+                    width: round(fw), height: round(fh)
+                )
+                previewImageView.frame = previewShadowWrap.bounds
+
+                let ry = round((heroH - rightTotalH) * 0.5)
+                if selectedCover.hasEditableSettings {
+                    settingsCard.frame = CGRect(x: rightX, y: ry, width: rightW, height: rowsH)
+                    layoutSettingsCardRows(rowH: rowH)
+                    if trayH > 0 {
+                        colorPaletteTray.frame = CGRect(x: rightX, y: settingsCard.frame.maxY + 10, width: rightW, height: trayH)
+                        layoutColorSwatches(in: colorPaletteTray.bounds, side: swatchSide, gap: swatchGap)
+                    }
+                } else {
+                    lockedNoticeLabel.frame = CGRect(x: rightX, y: ry, width: rightW, height: 54)
+                }
+            }
+            previewShadowWrap.layer.shadowPath = UIBezierPath(roundedRect: previewShadowWrap.bounds, cornerRadius: 10).cgPath
+            cursorY = heroGraySection.frame.maxY
+        }
+
+        var ly: CGFloat = 16
+        sectionHeaderLabel.frame = CGRect(x: sidePad, y: ly, width: panelW - sidePad * 2 - 110, height: 28)
+        let editW = ceil(editToggleButton.sizeThatFits(CGSize(width: 140, height: 28)).width)
+        editToggleButton.frame = CGRect(x: panelW - sidePad - editW, y: ly - 2, width: editW, height: 32)
+        ly += 34
+
+        let cardW: CGFloat = 104
+        let cardH: CGFloat = 152
+        let cardGap: CGFloat = 12
+        var catY: CGFloat = 0
+        for entry in categoryViews {
+            let hdrH: CGFloat = 34
+            entry.header.frame = CGRect(x: 0, y: catY, width: panelW, height: hdrH)
+            var hx = sidePad
+            if let chk = entry.header.viewWithTag(10) {
+                chk.frame = CGRect(x: hx - 4, y: (hdrH - 30) * 0.5, width: 30, height: 30)
+                hx += 32
+            }
+            if let lbl = entry.header.viewWithTag(11) as? UILabel {
+                let fit = ceil(lbl.sizeThatFits(CGSize(width: panelW - hx - 60, height: hdrH)).width)
+                lbl.frame = CGRect(x: hx, y: 0, width: min(panelW - hx - 54, fit + 4), height: hdrH)
+                if let ren = entry.header.viewWithTag(12) {
+                    ren.frame = CGRect(x: lbl.frame.maxX + 4, y: (hdrH - 28) * 0.5, width: 28, height: 28)
+                }
+            }
+            entry.scroll.frame = CGRect(x: 0, y: catY + hdrH, width: panelW, height: cardH)
+            var cx = sidePad
+            for card in entry.cards {
+                card.frame = CGRect(x: cx, y: 2, width: cardW, height: cardH - 4)
+                cx += cardW + cardGap
+            }
+            if let imp = entry.importCard {
+                imp.frame = CGRect(x: cx, y: 2, width: cardW, height: cardH - 4)
+                cx += cardW + cardGap
+            }
+            let totalW = max(panelW, cx - cardGap + sidePad)
+            entry.scroll.contentSize = CGSize(width: totalW, height: cardH)
+            entry.scroll.isScrollEnabled = totalW > panelW + 1
+            catY += hdrH + cardH + 10
+        }
+        categoriesStack.frame = CGRect(x: 0, y: ly, width: panelW, height: catY)
+        ly += catY
+
+        if mode == .edit {
+            let fw = panelW - sidePad * 2
+            editFooter.frame = CGRect(x: sidePad, y: ly + 8, width: fw, height: 96)
+            addCategoryBtn.setRestingFrame(CGRect(x: 0, y: 0, width: fw, height: 48))
+            footerDivider.frame = CGRect(x: 0, y: 47.6, width: fw, height: 0.7)
+            resetBtn.setRestingFrame(CGRect(x: 0, y: 48, width: fw, height: 48))
+            ly += 126
+        } else {
+            ly += 20
+        }
+
+        let listH = max(contentRect.height - cursorY, ly)
+        listSection.frame = CGRect(x: 0, y: cursorY, width: panelW, height: listH)
+        bodyScroll.contentSize = CGSize(width: panelW, height: cursorY + listH)
+    }
+
+    private func layoutSettingsCardRows(rowH: CGFloat) {
+        let w = settingsCard.bounds.width
+        for sub in settingsCard.subviews where sub.tag == 999 { sub.removeFromSuperview() }
+        for (i, row) in settingRows.enumerated() {
+            row.frame = CGRect(x: 0, y: CGFloat(i) * rowH, width: w, height: rowH)
+            row.viewWithTag(1)?.frame = CGRect(x: 16, y: 0, width: w * 0.52, height: rowH)
+            row.viewWithTag(3)?.frame = CGRect(x: w - 28, y: (rowH - 14) * 0.5, width: 14, height: 14)
+            row.viewWithTag(2)?.frame = CGRect(x: w * 0.45, y: 0, width: w * 0.55 - 36, height: rowH)
+            row.viewWithTag(4)?.frame = CGRect(x: w - 60, y: (rowH - 24) * 0.5, width: 24, height: 24)
+            if i + 1 < settingRows.count {
+                // V191 (#11): Edge-to-edge divider across full option row width.
+                let div = UIView(frame: CGRect(x: 0, y: row.frame.maxY - 0.5, width: w, height: 0.6))
+                div.tag = 999
+                div.backgroundColor = AppTheme.border
+                settingsCard.addSubview(div)
+            }
+        }
+    }
+
+    private func layoutColorSwatches(in rect: CGRect, side: CGFloat, gap: CGFloat) {
+        let pad: CGFloat = 12
+        let cols = max(1, Int(floor((rect.width - pad * 2 + gap) / (side + gap))))
+        let rowW = CGFloat(cols) * side + CGFloat(max(0, cols - 1)) * gap
+        let startX = round((rect.width - rowW) * 0.5)
+        for (idx, btn) in colorSwatchButtons.enumerated() {
+            let r = idx / cols
+            let c = idx % cols
+            btn.frame = CGRect(x: startX + CGFloat(c) * (side + gap),
+                               y: pad + CGFloat(r) * (side + gap),
+                               width: side, height: side)
+            btn.viewWithTag(99)?.frame = btn.bounds
+        }
+    }
+
+    private func layoutImportPreview(width: CGFloat, height: CGFloat) {
+        let pad: CGFloat = 24
+        let dims = importDraft.map { $0.paperSize.dimensions(for: $0.orientation) } ?? (148, 210)
+        let aspect = max(0.35, min(2.4, CGFloat(dims.height / max(1, dims.width))))
+        let maxW = min(220, width - pad * 2)
+        let maxH: CGFloat = 250
+        var fw = maxW, fh = fw * aspect
+        if fh > maxH { fh = maxH; fw = fh / aspect }
+        importImageWrap.frame = CGRect(x: round((width - fw) * 0.5), y: 24, width: round(fw), height: round(fh))
+        importImageView.frame = importImageWrap.bounds
+        importImageWrap.layer.shadowPath = UIBezierPath(roundedRect: importImageWrap.bounds, cornerRadius: 10).cgPath
+
+        let fieldW = min(420, width - pad * 2)
+        let fx = round((width - fieldW) * 0.5)
+        importNameField.frame = CGRect(x: fx, y: importImageWrap.frame.maxY + 24, width: fieldW, height: 44)
+        importSizeSegment.frame = CGRect(x: fx, y: importNameField.frame.maxY + 14, width: fieldW, height: 36)
+        importOrientSegment.frame = CGRect(x: fx, y: importSizeSegment.frame.maxY + 12, width: fieldW, height: 36)
+        importHintLabel.frame = CGRect(x: fx, y: importOrientSegment.frame.maxY + 16, width: fieldW, height: 40)
+        importScroll.contentSize = CGSize(width: width, height: max(height + 1, importHintLabel.frame.maxY + 28))
+    }
+}
+
+private extension GlassCloseButton {
+    func clearTintedGlassIfSupported() {
+        applyTintedGlass(
+            background: UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor.white.withAlphaComponent(0.14)
+                    : UIColor.black.withAlphaComponent(0.06)
+            },
+            foreground: AppTheme.ink
+        )
+    }
+}
+
+private final class CoverCardControl: UIControl {
+    var itemID: UUID = UUID()
+    var onRename: (() -> Void)?
+    var showsRename: Bool = false { didSet { renameBtn.isHidden = !showsRename; setNeedsLayout() } }
+
+    private let shadowWrap = UIView()
+    private let imageView = UIImageView()
+    private let badgeView = UIImageView()
+    private let titleLabel = UILabel()
+    private let renameBtn = UIButton(type: .system)
+
+    init(title: String) {
+        super.init(frame: .zero)
+        shadowWrap.isUserInteractionEnabled = false
+        shadowWrap.layer.shadowColor = UIColor.black.cgColor
+        shadowWrap.layer.shadowOpacity = 0.14
+        shadowWrap.layer.shadowRadius = 6
+        shadowWrap.layer.shadowOffset = CGSize(width: 0, height: 3)
+        addSubview(shadowWrap)
+
+        imageView.contentMode = .scaleToFill
+        imageView.layer.cornerRadius = 8
+        imageView.layer.cornerCurve = .continuous
+        imageView.clipsToBounds = true
+        shadowWrap.addSubview(imageView)
+
+        badgeView.contentMode = .scaleAspectFit
+        badgeView.isUserInteractionEnabled = false
+        badgeView.isHidden = true
+        addSubview(badgeView)
+
+        titleLabel.text = title
+        titleLabel.font = AppTheme.futuraMedium(12)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.isUserInteractionEnabled = false
+        addSubview(titleLabel)
+
+        renameBtn.setImage(UIImage(systemName: "pencil",
+                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)),
+                           for: .normal)
+        renameBtn.tintColor = AppTheme.penSelection
+        renameBtn.isHidden = true
+        renameBtn.addTarget(self, action: #selector(renTapped), for: .touchUpInside)
+        addSubview(renameBtn)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(title:)") }
+
+    override var isHighlighted: Bool {
+        didSet {
+            UIView.animate(withDuration: 0.16, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0) {
+                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+            }
+        }
+    }
+
+    func updatePreview(_ image: UIImage) {
+        imageView.image = image
+        setNeedsLayout()
+    }
+
+    func configureSelection(selected: Bool, editing: Bool) {
+        if editing {
+            badgeView.isHidden = false
+            badgeView.image = UIImage(systemName: selected ? "checkmark.circle.fill" : "circle",
+                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold))
+            badgeView.tintColor = selected ? AppTheme.penSelection : .white
+            imageView.layer.borderWidth = selected ? 2.5 : 0.6
+            imageView.layer.borderColor = selected ? AppTheme.penSelection.cgColor : UIColor.black.withAlphaComponent(0.12).cgColor
+        } else {
+            badgeView.isHidden = !selected
+            badgeView.image = UIImage(systemName: "checkmark.circle.fill",
+                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .bold))
+            badgeView.tintColor = AppTheme.penSelection
+            imageView.layer.borderWidth = selected ? 2.5 : 0.6
+            imageView.layer.borderColor = selected ? AppTheme.penSelection.cgColor : UIColor.black.withAlphaComponent(0.12).cgColor
+        }
+    }
+
+    @objc private func renTapped() { onRename?() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        let previewArea = CGRect(x: 4, y: 4, width: w - 8, height: bounds.height - 30)
+        if let sz = imageView.image?.size, sz.width > 0, sz.height > 0 {
+            let ratio = sz.width / sz.height
+            var fw = previewArea.width
+            var fh = fw / ratio
+            if fh > previewArea.height {
+                fh = previewArea.height
+                fw = fh * ratio
+            }
+            shadowWrap.frame = CGRect(
+                x: round(previewArea.minX + (previewArea.width - fw) * 0.5),
+                y: round(previewArea.minY + (previewArea.height - fh) * 0.5),
+                width: round(fw), height: round(fh)
+            )
+        } else {
+            shadowWrap.frame = previewArea
+        }
+        imageView.frame = shadowWrap.bounds
+        shadowWrap.layer.shadowPath = UIBezierPath(roundedRect: shadowWrap.bounds, cornerRadius: 8).cgPath
+        badgeView.frame = CGRect(x: round(shadowWrap.frame.midX - 14),
+                                 y: round(shadowWrap.frame.maxY - 34),
+                                 width: 28, height: 28)
+        let ty = previewArea.maxY + 5
+        if showsRename {
+            titleLabel.frame = CGRect(x: 0, y: ty, width: w - 22, height: 18)
+            renameBtn.frame = CGRect(x: w - 22, y: ty - 2, width: 22, height: 22)
+        } else {
+            titleLabel.frame = CGRect(x: 0, y: ty, width: w, height: 18)
+        }
+    }
+}
+
+private final class CoverImportTileButton: UIControl {
+    private let dashLayer = CAShapeLayer()
+    private let plusView = UIImageView()
+    private let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        dashLayer.fillColor = AppTheme.penSelection.withAlphaComponent(0.08).cgColor
+        dashLayer.strokeColor = AppTheme.penSelection.cgColor
+        dashLayer.lineWidth = 1.6
+        dashLayer.lineDashPattern = [5, 4]
+        layer.addSublayer(dashLayer)
+
+        plusView.image = UIImage(systemName: "plus",
+                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold))
+        plusView.tintColor = AppTheme.penSelection
+        plusView.contentMode = .scaleAspectFit
+        plusView.isUserInteractionEnabled = false
+        addSubview(plusView)
+
+        label.text = "Importieren"
+        label.font = AppTheme.futuraDemi(11.5)
+        label.textColor = AppTheme.penSelection
+        label.textAlignment = .center
+        label.isUserInteractionEnabled = false
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let box = CGRect(x: 10, y: 10, width: bounds.width - 20, height: bounds.height - 38)
+        dashLayer.path = UIBezierPath(roundedRect: box, cornerRadius: 10).cgPath
+        plusView.frame = CGRect(x: round(box.midX - 14), y: round(box.midY - 14), width: 28, height: 28)
+        label.frame = CGRect(x: 0, y: box.maxY + 6, width: bounds.width, height: 18)
+    }
+}
