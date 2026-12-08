@@ -1318,6 +1318,15 @@ final class DocumentLibraryStore: @unchecked Sendable {
             }
         }
 
+        let dims = pages.map { pg in
+            PersistedPageDimension(
+                id: pg.id,
+                widthMM: pg.template.physicalSizeMM.width,
+                heightMM: pg.template.physicalSizeMM.height,
+                isBookmarked: pg.isBookmarked,
+                outlineTitle: pg.outlineTitle
+            )
+        }
         guard completePageSet else {
             // V195 (#15): A partial page set must not redefine the document, but bookmarks and
             // outline titles of the pages we just wrote DO have to reach the manifest — that is
@@ -1329,15 +1338,6 @@ final class DocumentLibraryStore: @unchecked Sendable {
             NSLog("[DocumentLibraryStore] Manifest for %@ patched per page — complete page set not loaded in this process.",
                   documentID.uuidString)
             return
-        }
-        let dims = pages.map { pg in
-            PersistedPageDimension(
-                id: pg.id,
-                widthMM: pg.template.physicalSizeMM.width,
-                heightMM: pg.template.physicalSizeMM.height,
-                isBookmarked: pg.isBookmarked,
-                outlineTitle: pg.outlineTitle
-            )
         }
         let manifest = DocumentPageManifest(
             version: 2,
