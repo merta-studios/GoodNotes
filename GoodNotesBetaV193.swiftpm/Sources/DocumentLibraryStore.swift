@@ -952,6 +952,24 @@ final class DocumentLibraryStore: @unchecked Sendable {
         return pages.isEmpty ? nil : pages
     }
 
+    /// V193 (#15): Page count the library index remembers for `documentID` (1 when unknown).
+    /// Used to recognise a degraded in-memory snapshot before it can destroy a real notebook.
+    func indexedPageCount(for documentID: UUID) -> Int {
+        stateLock.lock()
+        let count = documents.first(where: { $0.id == documentID })?.pageCount ?? 1
+        stateLock.unlock()
+        return count
+    }
+
+    /// V193 (#15): Readable page files actually present on disk for `documentID`.
+    func persistedPageFileCount(for documentID: UUID) -> Int {
+        let pDir = pagesFolderURL(for: documentID)
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: pDir, includingPropertiesForKeys: nil
+        ) else { return 0 }
+        return files.filter { $0.pathExtension == "json" }.count
+    }
+
     private func readPagesFromDisk(for documentID: UUID) -> [NotebookPage] {
         readPersistedPages(for: documentID) ?? [NotebookPage(strokes: [], template: .defaultBlankA5)]
     }

@@ -36487,15 +36487,22 @@ extension NotebookView: UITextViewDelegate {
             return
         }
         let docID = bar1Tabs[activeIdx].documentID
-        // V193 (#15): Never write pages for a document whose pages are not fully loaded, and never
-        // write a pages array that does not hold the document's real page count. Either write here
-        // would replace the manifest and delete the real page files on disk.
-        guard DocumentLibraryStore.shared.arePagesFullyLoaded(docID) else {
-            NSLog("[NotebookView] Skipped auto-save for %@ — pages are still loading.",
-                  docID.uuidString)
-            pendingAutoSaveStructural = false
-            pendingAutoSaveDirtyPageIDs.removeAll()
-            return
+        // V193 (#15): A structural save replaces `manifest.json` and sweeps away every page file
+        // that is not part of the snapshot. So it must only ever run for a snapshot that really
+        // holds the document's pages. Two independent conditions are checked: the document must
+        // not be flagged as "still loading", and the snapshot must not have fewer pages than are
+        // actually persisted (or, failing that, than the library index remembers).
+        if pendingAutoSaveStructural {
+            let persisted = DocumentLibraryStore.shared.persistedPageFileCount(for: docID)
+            let expected = max(persisted, DocumentLibraryStore.shared.indexedPageCount(for: docID))
+            let fullyLoaded = DocumentLibraryStore.shared.arePagesFullyLoaded(docID)
+            if !fullyLoaded || pages.count < expected {
+                NSLog("[NotebookView] BLOCKED structural auto-save for %@ — snapshot %ld page(s), expected %ld (fullyLoaded=%@).",
+                      docID.uuidString, pages.count, expected, fullyLoaded ? "yes" : "no")
+                pendingAutoSaveStructural = false
+                pendingAutoSaveDirtyPageIDs.removeAll()
+                return
+            }
         }
         let dirty: Set<UUID>? = pendingAutoSaveStructural ? nil : pendingAutoSaveDirtyPageIDs
         let refreshThumb = pendingAutoSaveStructural ||
