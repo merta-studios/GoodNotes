@@ -11,7 +11,7 @@ let package = Package(
             targets: ["AppModule"],
             bundleIdentifier: "de.mertastudios.goodnotes.betav29",
             displayVersion: "192",
-            bundleVersion: "191",
+            bundleVersion: "192",
             appIcon: .asset("AppIcon"),
             accentColor: .presetColor(.green),
             supportedDeviceFamilies: [.pad],
