@@ -14882,6 +14882,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.pages[index].outlineTitle = raw.isEmpty ? "Unbenannt" : raw
             self.pageRevisions[index] &+= 1
             self.refreshPagesSidebar(scrollToActive: false)
+            // V195 (#15): The outline entry lives in the page file and in the manifest dimensions.
+            // Without this save the entry existed only in memory and was gone after relaunch —
+            // the exact "Gliederung wird nicht gespeichert" defect.
+            self.scheduleAutoSave(dirtyPageIDs: [self.pages[index].id], structural: false)
         })
         host.present(alert, animated: true)
     }
@@ -14912,6 +14916,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.pages[index].outlineTitle = raw
                 self.pageRevisions[index] &+= 1
                 self.refreshPagesSidebar(scrollToActive: false)
+                self.scheduleAutoSave(dirtyPageIDs: [self.pages[index].id], structural: false)
             }
         })
         host.present(alert, animated: true)
@@ -14931,6 +14936,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.pages[index].outlineTitle = nil
             self.pageRevisions[index] &+= 1
             self.refreshPagesSidebar(scrollToActive: false)
+            self.scheduleAutoSave(dirtyPageIDs: [self.pages[index].id], structural: false)
         })
         host.present(alert, animated: true)
     }
@@ -36098,6 +36104,10 @@ extension NotebookView: UITextViewDelegate {
 
     private func initializeBar1TabsIfNeeded() {
         guard bar1Tabs.isEmpty else { return }
+        // V195 (#15): Every tab restored from `open_tabs_v1.json` starts with NO pages and a
+        // CLOSED load latch. The old inverse latch defaulted to "fully loaded", so a restored tab
+        // was treated as authoritative and the editor came back as one empty A5 sheet whenever
+        // tabs were left open across a relaunch.
         // V190 (#13): Replace "Betadokument" & "Platzhalter 1-10" with real persisted open tabs
         // loaded lazily from `DocumentLibraryStore` (zero page preloading at startup!).
         let session = DocumentLibraryStore.shared.currentTabSession()
@@ -36111,6 +36121,9 @@ extension NotebookView: UITextViewDelegate {
             restored.append(makeBar1TabItem(from: pt))
         }
         bar1Tabs = restored
+        for tab in restored {
+            DocumentLibraryStore.shared.markDocumentPagesNotLoaded(tab.documentID)
+        }
         if let activeID = session.activeTabID,
            restored.contains(where: { $0.id == activeID }) {
             activeBar1TabID = activeID
@@ -36199,7 +36212,7 @@ extension NotebookView: UITextViewDelegate {
                 self.bar1Tabs[curIdx].pages = loaded
                 self.bar1Tabs[curIdx].hasLoadedPages = true
                 // V193 (#15): pages are now real -> auto-save is allowed again for this document.
-                DocumentLibraryStore.shared.markPagesFullyLoaded(docID)
+                DocumentLibraryStore.shared.markDocumentPagesLoaded(docID)
                 self.bar1Tabs[curIdx].contentRevision = docRev
                 let snapshot = self.bar1Tabs[curIdx]
                 UIView.performWithoutAnimation {
@@ -36242,7 +36255,13 @@ extension NotebookView: UITextViewDelegate {
         // Already open in Bar 1 -> jump directly to existing tab!
         if let existingIdx = bar1Tabs.firstIndex(where: { $0.documentID == documentID }) {
             let existingID = bar1Tabs[existingIdx].id
-            if existingID == activeBar1TabID && bar1Tabs[existingIdx].hasLoadedPages {
+            // V195 (#15): `hasLoadedPages` alone is not enough — the process may have restored this
+            // tab lazily and never read the document. Only short-circuit when the store confirms
+            // the page set is really in memory, otherwise fall through and load it.
+            if existingID == activeBar1TabID,
+               bar1Tabs[existingIdx].hasLoadedPages,
+               !bar1Tabs[existingIdx].pages.isEmpty,
+               DocumentLibraryStore.shared.arePagesFullyLoaded(bar1Tabs[existingIdx].documentID) {
                 rebuildBar1TabViews()
                 onReady?()
                 return
@@ -36256,7 +36275,7 @@ extension NotebookView: UITextViewDelegate {
                 }
                 self.bar1Tabs[curIdx].pages = loadedPages
                 self.bar1Tabs[curIdx].hasLoadedPages = true
-                DocumentLibraryStore.shared.markPagesFullyLoaded(targetDocID)
+                DocumentLibraryStore.shared.markDocumentPagesLoaded(targetDocID)
                 self.bar1Tabs[curIdx].title = docMeta.name
                 self.bar1Tabs[curIdx].contentRevision = docMeta.contentRevision
                 let snap = self.bar1Tabs[curIdx]
@@ -36284,7 +36303,12 @@ extension NotebookView: UITextViewDelegate {
                 }
             }
             beginGlobalLoadingOverlay()
-            if bar1Tabs[existingIdx].hasLoadedPages && !bar1Tabs[existingIdx].pages.isEmpty {
+            // V195 (#15): Only reuse the in-memory pages when the store confirms they are this
+            // document's complete page set; otherwise read from disk (the placeholder sheet that a
+            // lazy restore leaves in `pages` must never be handed back to the editor).
+            if bar1Tabs[existingIdx].hasLoadedPages,
+               !bar1Tabs[existingIdx].pages.isEmpty,
+               DocumentLibraryStore.shared.arePagesFullyLoaded(targetDocID) {
                 let cached = bar1Tabs[existingIdx].pages
                 DispatchQueue.main.async { finishActivate(cached) }
             } else {
@@ -36298,6 +36322,9 @@ extension NotebookView: UITextViewDelegate {
         // Previously closed document -> append new tab to the END of Bar 1,
         // restore ONLY `lastClosedPageIndex`, and open FULLY ZOOMED OUT!
         let newTabID = UUID()
+        // V195 (#15): "Closed tab" contract — the reopened notebook starts FULLY ZOOMED OUT on the
+        // page that was last focused. `lastClosedPageIndex` is written by `closeBar1Tab`, so it is
+        // authoritative here; `pageCount` is only a safety clamp.
         let startPage = max(0, min(max(0, docMeta.pageCount - 1), docMeta.lastClosedPageIndex))
         let newItem = Bar1TabItem(
             id: newTabID,
@@ -36324,7 +36351,7 @@ extension NotebookView: UITextViewDelegate {
         activeBar1TabID = newTabID
         // V193 (#15): Until `loadDocumentPages` delivers the real pages, this document must never
         // be written back — a structural save would replace the manifest with a blank page.
-        DocumentLibraryStore.shared.markPagesNotFullyLoaded(documentID)
+        DocumentLibraryStore.shared.markDocumentPagesNotLoaded(documentID)
         persistTabSessionToStore(broadcast: true, immediate: true)
 
         let presentLoaded = { [weak self] (loadedPages: [NotebookPage]) in
@@ -36335,7 +36362,7 @@ extension NotebookView: UITextViewDelegate {
             }
             self.bar1Tabs[curIdx].pages = loadedPages
             self.bar1Tabs[curIdx].hasLoadedPages = true
-            DocumentLibraryStore.shared.markPagesFullyLoaded(documentID)
+            DocumentLibraryStore.shared.markDocumentPagesLoaded(documentID)
             self.bar1Tabs[curIdx].activePageIndex = max(0, min(loadedPages.count - 1, startPage))
             let snap = self.bar1Tabs[curIdx]
             UIView.performWithoutAnimation {
@@ -36487,17 +36514,18 @@ extension NotebookView: UITextViewDelegate {
             return
         }
         let docID = bar1Tabs[activeIdx].documentID
-        // V193 (#15): A structural save replaces `manifest.json` and sweeps away every page file
-        // that is not part of the snapshot, so it may only run for a document whose pages are
-        // genuinely loaded. The authority is the document's load state — never the shape of the
-        // snapshot, because deleting pages down to one blank sheet is a legitimate edit.
+        // V195 (#15): A structural save replaces `manifest.json` and sweeps away every page file
+        // that is not part of the snapshot, so it may only run for a document whose COMPLETE page
+        // set is in memory. Previously this dropped the pending edit entirely, which turned into
+        // "my change was lost" whenever a structural save raced a still-loading document.
+        //
+        // Now nothing is thrown away: the store itself downgrades an unsafe structural write to a
+        // per-page write (see `saveDocumentContent`), so `dirty = nil` stays a safe request even
+        // when the document is not fully loaded. Pending dirty IDs are always honoured.
         if pendingAutoSaveStructural,
            !DocumentLibraryStore.shared.arePagesFullyLoaded(docID) {
-            NSLog("[NotebookView] BLOCKED structural auto-save for %@ — pages are still loading.",
+            NSLog("[NotebookView] Structural auto-save for %@ deferred to per-page write (pages not fully loaded).",
                   docID.uuidString)
-            pendingAutoSaveStructural = false
-            pendingAutoSaveDirtyPageIDs.removeAll()
-            return
         }
         let dirty: Set<UUID>? = pendingAutoSaveStructural ? nil : pendingAutoSaveDirtyPageIDs
         let refreshThumb = pendingAutoSaveStructural ||
@@ -36657,7 +36685,7 @@ extension NotebookView: UITextViewDelegate {
         bar1Tabs[activeIdx].pages = pages
         bar1Tabs[activeIdx].contentRevision = payload.revision
         bar1Tabs[activeIdx].hasLoadedPages = true
-        DocumentLibraryStore.shared.markPagesFullyLoaded(payload.documentID)
+        DocumentLibraryStore.shared.markDocumentPagesLoaded(payload.documentID)
         documentTemplateVersion &+= 1
         pageRenderCache.invalidateAll()
 
@@ -36768,7 +36796,24 @@ extension NotebookView: UITextViewDelegate {
 
     private func saveActiveBar1TabState() {
         guard let idx = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }) else { return }
+        // V195 (#15) ROOT CAUSE of "tabs open ⇒ notebook comes back empty":
+        // `pages` is only this document's real content when its page set was actually read from
+        // disk. This function used to copy the working array into the tab and set
+        // `hasLoadedPages = true` unconditionally, so `openDocument`'s fast path then returned a
+        // tab holding the single placeholder A5 sheet instead of loading the notebook.
+        let docIDForState = bar1Tabs[idx].documentID
+        let pagesAreReal = DocumentLibraryStore.shared.arePagesFullyLoaded(docIDForState)
+        guard pagesAreReal else {
+            // V195 (#15): This tab was never loaded into the editor (its pages are still only on
+            // disk). `pages`, `pan`, `zoom`, `activePageIndex` etc. therefore describe a DIFFERENT
+            // document — usually the placeholder sheet — and writing them here would destroy the
+            // tab's saved viewport. The old code did exactly that while going to Home or into the
+            // background, which is why the exact per-tab state was never restored.
+            bar1Tabs[idx].hasLoadedPages = false
+            return
+        }
         bar1Tabs[idx].pages = pages
+        bar1Tabs[idx].hasLoadedPages = !pages.isEmpty
         bar1Tabs[idx].activePageIndex = activePageIndex
         bar1Tabs[idx].undoStack = undoStack
         bar1Tabs[idx].redoStack = redoStack
@@ -36786,14 +36831,9 @@ extension NotebookView: UITextViewDelegate {
         bar1Tabs[idx].rulerOriginInHost = isRulerVisible ? rulerOverlay.originInHost : bar1Tabs[idx].rulerOriginInHost
         bar1Tabs[idx].rulerAngleDegrees = rulerOverlay.angleDegrees
         bar1Tabs[idx].hasCustomViewport = true
-        // V193 (#15): Do NOT upgrade an unloaded tab to "loaded" just because a placeholder page
-        // exists in the working array. Only a tab whose real pages were read from disk is loaded.
-        let docID = bar1Tabs[idx].documentID
-        let reallyLoaded = DocumentLibraryStore.shared.arePagesFullyLoaded(docID)
-        bar1Tabs[idx].hasLoadedPages = reallyLoaded && !bar1Tabs[idx].pages.isEmpty
-        if reallyLoaded {
-            bar1Tabs[idx].pages = pages
-        }
+        // V195 (#15): the viewport state (page, zoom, pan, ruler, zoom view, sidebar) is ALWAYS
+        // worth persisting — it is exactly what an open tab has to restore verbatim. Only the
+        // page CONTENT above is gated on the document really being loaded.
         DocumentLibraryStore.shared.updateOpenTabState(makePersistedTab(from: bar1Tabs[idx]))
     }
 
@@ -36939,11 +36979,20 @@ extension NotebookView: UITextViewDelegate {
         // `hasLoadedPages = true`), so the next structural auto-save wrote one empty page as the
         // manifest and deleted every real page file of the notebook.
         pages = item.pages
-        if !item.hasLoadedPages {
-            DocumentLibraryStore.shared.markPagesNotFullyLoaded(item.documentID)
+        let restoredWithoutPages = !item.hasLoadedPages || item.pages.isEmpty
+        if restoredWithoutPages {
+            DocumentLibraryStore.shared.markDocumentPagesNotLoaded(item.documentID)
         }
         if pages.isEmpty {
+            // V195 (#15): A visible placeholder sheet is a UI necessity, but it must NEVER be
+            // mistaken for content. The load latch is closed above, so `flushAutoSaveNow()` and
+            // `saveActiveBar1TabState()` refuse to treat this array as the document, and
+            // `ensureActiveRestoredTabLoaded()` replaces it with the real pages.
             pages = [NotebookPage(strokes: [])]
+            if restoredWithoutPages {
+                NSLog("[NotebookView] Placeholder sheet shown for %@ — waiting for the real pages.",
+                      item.documentID.uuidString)
+            }
         }
         activePageIndex = max(0, min(pages.count - 1, item.activePageIndex))
         pageRevisions = Array(repeating: 1, count: pages.count)
@@ -37002,7 +37051,11 @@ extension NotebookView: UITextViewDelegate {
         saveActiveBar1TabState()
         let targetID = bar1Tabs[targetIndex].id
         let targetDocID = bar1Tabs[targetIndex].documentID
-        let alreadyLoaded = bar1Tabs[targetIndex].hasLoadedPages && !bar1Tabs[targetIndex].pages.isEmpty
+        // V195 (#15): Never trust an in-memory page array the store has not confirmed as the
+        // document's complete page set — a lazily restored tab carries only a placeholder sheet.
+        let alreadyLoaded = bar1Tabs[targetIndex].hasLoadedPages
+            && !bar1Tabs[targetIndex].pages.isEmpty
+            && DocumentLibraryStore.shared.arePagesFullyLoaded(targetDocID)
         let cachedPages = bar1Tabs[targetIndex].pages
 
         UIView.performWithoutAnimation {
@@ -37032,7 +37085,7 @@ extension NotebookView: UITextViewDelegate {
             }
             self.bar1Tabs[curIdx].pages = loadedPages
             self.bar1Tabs[curIdx].hasLoadedPages = true
-            DocumentLibraryStore.shared.markPagesFullyLoaded(targetDocID)
+            DocumentLibraryStore.shared.markDocumentPagesLoaded(targetDocID)
             if let meta = DocumentLibraryStore.shared.document(withID: targetDocID) {
                 self.bar1Tabs[curIdx].title = meta.name
                 self.bar1Tabs[curIdx].contentRevision = meta.contentRevision
@@ -37099,6 +37152,10 @@ extension NotebookView: UITextViewDelegate {
             documentID: closedItem.documentID,
             pageIndex: wasActive ? activePageIndex : closedItem.activePageIndex
         )
+        // V195 (#15): Remove it from the persisted SESSION too. Otherwise a window that never
+        // loaded the session at launch (the app starts on Home) kept a stale copy and re-added the
+        // tab on the next `persistTabSessionToStore`, so "closed tabs" came back after relaunch.
+        DocumentLibraryStore.shared.removeOpenTab(tabID: tabID)
 
         bar1Tabs.remove(at: idx)
         let closing = bar1TabViews[idx]
@@ -37171,7 +37228,7 @@ extension NotebookView: UITextViewDelegate {
                     if let ci = self.bar1Tabs.firstIndex(where: { $0.id == tID }) {
                         self.bar1Tabs[ci].pages = loaded
                         self.bar1Tabs[ci].hasLoadedPages = true
-                        DocumentLibraryStore.shared.markPagesFullyLoaded(dID)
+                        DocumentLibraryStore.shared.markDocumentPagesLoaded(dID)
                         let snap = self.bar1Tabs[ci]
                         if self.activeBar1TabID == tID {
                             UIView.performWithoutAnimation {
@@ -37207,6 +37264,7 @@ extension NotebookView: UITextViewDelegate {
         for (i, item) in bar1Tabs.enumerated() where i != keepIdx {
             let pIdx = (item.id == activeBar1TabID) ? activePageIndex : item.activePageIndex
             DocumentLibraryStore.shared.updateLastClosedPageIndex(documentID: item.documentID, pageIndex: pIdx)
+            DocumentLibraryStore.shared.removeOpenTab(tabID: item.id)
         }
         let keptView = bar1TabViews[keepIdx]
         for d in bar1TabDividers { d.removeFromSuperview() }
