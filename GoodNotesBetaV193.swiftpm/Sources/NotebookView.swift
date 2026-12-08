@@ -36198,6 +36198,8 @@ extension NotebookView: UITextViewDelegate {
                 let docRev = DocumentLibraryStore.shared.document(withID: docID)?.contentRevision ?? 1
                 self.bar1Tabs[curIdx].pages = loaded
                 self.bar1Tabs[curIdx].hasLoadedPages = true
+                // V193 (#15): pages are now real -> auto-save is allowed again for this document.
+                DocumentLibraryStore.shared.markPagesFullyLoaded(docID)
                 self.bar1Tabs[curIdx].contentRevision = docRev
                 let snapshot = self.bar1Tabs[curIdx]
                 UIView.performWithoutAnimation {
@@ -36254,6 +36256,7 @@ extension NotebookView: UITextViewDelegate {
                 }
                 self.bar1Tabs[curIdx].pages = loadedPages
                 self.bar1Tabs[curIdx].hasLoadedPages = true
+                DocumentLibraryStore.shared.markPagesFullyLoaded(targetDocID)
                 self.bar1Tabs[curIdx].title = docMeta.name
                 self.bar1Tabs[curIdx].contentRevision = docMeta.contentRevision
                 let snap = self.bar1Tabs[curIdx]
@@ -36301,7 +36304,9 @@ extension NotebookView: UITextViewDelegate {
             documentID: documentID,
             title: docMeta.name,
             pages: preloadedPages ?? [],
-            hasLoadedPages: preloadedPages != nil && !(preloadedPages?.isEmpty ?? true),
+            // V193 (#15): Only preloaded pages count as loaded. A lazily restored tab must stay
+            // `false` until `loadDocumentPages` delivers the document's real pages.
+            hasLoadedPages: !(preloadedPages?.isEmpty ?? true),
             hasCustomViewport: false,
             contentRevision: docMeta.contentRevision,
             activePageIndex: startPage,
@@ -36317,6 +36322,9 @@ extension NotebookView: UITextViewDelegate {
         )
         bar1Tabs.append(newItem)
         activeBar1TabID = newTabID
+        // V193 (#15): Until `loadDocumentPages` delivers the real pages, this document must never
+        // be written back — a structural save would replace the manifest with a blank page.
+        DocumentLibraryStore.shared.markPagesNotFullyLoaded(documentID)
         persistTabSessionToStore(broadcast: true, immediate: true)
 
         let presentLoaded = { [weak self] (loadedPages: [NotebookPage]) in
@@ -36327,6 +36335,7 @@ extension NotebookView: UITextViewDelegate {
             }
             self.bar1Tabs[curIdx].pages = loadedPages
             self.bar1Tabs[curIdx].hasLoadedPages = true
+            DocumentLibraryStore.shared.markPagesFullyLoaded(documentID)
             self.bar1Tabs[curIdx].activePageIndex = max(0, min(loadedPages.count - 1, startPage))
             let snap = self.bar1Tabs[curIdx]
             UIView.performWithoutAnimation {
@@ -36478,6 +36487,16 @@ extension NotebookView: UITextViewDelegate {
             return
         }
         let docID = bar1Tabs[activeIdx].documentID
+        // V193 (#15): Never write pages for a document whose pages are not fully loaded, and never
+        // write a pages array that does not hold the document's real page count. Either write here
+        // would replace the manifest and delete the real page files on disk.
+        guard DocumentLibraryStore.shared.arePagesFullyLoaded(docID) else {
+            NSLog("[NotebookView] Skipped auto-save for %@ — pages are still loading.",
+                  docID.uuidString)
+            pendingAutoSaveStructural = false
+            pendingAutoSaveDirtyPageIDs.removeAll()
+            return
+        }
         let dirty: Set<UUID>? = pendingAutoSaveStructural ? nil : pendingAutoSaveDirtyPageIDs
         let refreshThumb = pendingAutoSaveStructural ||
             (pages.first.map { pendingAutoSaveDirtyPageIDs.contains($0.id) } ?? false)
@@ -36636,6 +36655,7 @@ extension NotebookView: UITextViewDelegate {
         bar1Tabs[activeIdx].pages = pages
         bar1Tabs[activeIdx].contentRevision = payload.revision
         bar1Tabs[activeIdx].hasLoadedPages = true
+        DocumentLibraryStore.shared.markPagesFullyLoaded(payload.documentID)
         documentTemplateVersion &+= 1
         pageRenderCache.invalidateAll()
 
@@ -36764,7 +36784,14 @@ extension NotebookView: UITextViewDelegate {
         bar1Tabs[idx].rulerOriginInHost = isRulerVisible ? rulerOverlay.originInHost : bar1Tabs[idx].rulerOriginInHost
         bar1Tabs[idx].rulerAngleDegrees = rulerOverlay.angleDegrees
         bar1Tabs[idx].hasCustomViewport = true
-        bar1Tabs[idx].hasLoadedPages = true
+        // V193 (#15): Do NOT upgrade an unloaded tab to "loaded" just because a placeholder page
+        // exists in the working array. Only a tab whose real pages were read from disk is loaded.
+        let docID = bar1Tabs[idx].documentID
+        let reallyLoaded = DocumentLibraryStore.shared.arePagesFullyLoaded(docID)
+        bar1Tabs[idx].hasLoadedPages = reallyLoaded && !bar1Tabs[idx].pages.isEmpty
+        if reallyLoaded {
+            bar1Tabs[idx].pages = pages
+        }
         DocumentLibraryStore.shared.updateOpenTabState(makePersistedTab(from: bar1Tabs[idx]))
     }
 
@@ -36904,7 +36931,18 @@ extension NotebookView: UITextViewDelegate {
         cancelActiveScrollAnimationsForDocumentMutation()
 
         activeBar1TabID = item.id
-        pages = item.pages.isEmpty ? [NotebookPage(strokes: [])] : item.pages
+        // V193 (#15): A tab that was restored lazily (`hasLoadedPages == false`) carries NO pages.
+        // It must keep an EMPTY working array — never a synthetic blank A5 page. That placeholder
+        // used to be treated as the real document (`saveActiveBar1TabState()` set
+        // `hasLoadedPages = true`), so the next structural auto-save wrote one empty page as the
+        // manifest and deleted every real page file of the notebook.
+        pages = item.pages
+        if !item.hasLoadedPages {
+            DocumentLibraryStore.shared.markPagesNotFullyLoaded(item.documentID)
+        }
+        if pages.isEmpty {
+            pages = [NotebookPage(strokes: [])]
+        }
         activePageIndex = max(0, min(pages.count - 1, item.activePageIndex))
         pageRevisions = Array(repeating: 1, count: pages.count)
         lastDocumentPageCount = pages.count
@@ -36992,6 +37030,7 @@ extension NotebookView: UITextViewDelegate {
             }
             self.bar1Tabs[curIdx].pages = loadedPages
             self.bar1Tabs[curIdx].hasLoadedPages = true
+            DocumentLibraryStore.shared.markPagesFullyLoaded(targetDocID)
             if let meta = DocumentLibraryStore.shared.document(withID: targetDocID) {
                 self.bar1Tabs[curIdx].title = meta.name
                 self.bar1Tabs[curIdx].contentRevision = meta.contentRevision
@@ -37130,6 +37169,7 @@ extension NotebookView: UITextViewDelegate {
                     if let ci = self.bar1Tabs.firstIndex(where: { $0.id == tID }) {
                         self.bar1Tabs[ci].pages = loaded
                         self.bar1Tabs[ci].hasLoadedPages = true
+                        DocumentLibraryStore.shared.markPagesFullyLoaded(dID)
                         let snap = self.bar1Tabs[ci]
                         if self.activeBar1TabID == tID {
                             UIView.performWithoutAnimation {
