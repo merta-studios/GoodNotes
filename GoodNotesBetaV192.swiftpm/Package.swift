@@ -7,7 +7,7 @@ let package = Package(
     platforms: [.iOS("17.0")],
     products: [
         .iOSApplication(
-            name: "GoodNotesBetaV191",
+            name: "GoodNotesBetaV192",
             targets: ["AppModule"],
             bundleIdentifier: "de.mertastudios.goodnotes.betav29",
             displayVersion: "191",
