@@ -10,7 +10,7 @@ let package = Package(
             name: "GoodNotesBetaV192",
             targets: ["AppModule"],
             bundleIdentifier: "de.mertastudios.goodnotes.betav29",
-            displayVersion: "191",
+            displayVersion: "192",
             bundleVersion: "191",
             appIcon: .asset("AppIcon"),
             accentColor: .presetColor(.green),
