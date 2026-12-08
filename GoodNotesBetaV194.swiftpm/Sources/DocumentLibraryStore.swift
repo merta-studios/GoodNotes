@@ -952,24 +952,6 @@ final class DocumentLibraryStore: @unchecked Sendable {
         return pages.isEmpty ? nil : pages
     }
 
-    /// V193 (#15): Page count the library index remembers for `documentID` (1 when unknown).
-    /// Used to recognise a degraded in-memory snapshot before it can destroy a real notebook.
-    func indexedPageCount(for documentID: UUID) -> Int {
-        stateLock.lock()
-        let count = documents.first(where: { $0.id == documentID })?.pageCount ?? 1
-        stateLock.unlock()
-        return count
-    }
-
-    /// V193 (#15): Readable page files actually present on disk for `documentID`.
-    func persistedPageFileCount(for documentID: UUID) -> Int {
-        let pDir = pagesFolderURL(for: documentID)
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: pDir, includingPropertiesForKeys: nil
-        ) else { return 0 }
-        return files.filter { $0.pathExtension == "json" }.count
-    }
-
     private func readPagesFromDisk(for documentID: UUID) -> [NotebookPage] {
         readPersistedPages(for: documentID) ?? [NotebookPage(strokes: [], template: .defaultBlankA5)]
     }
@@ -1133,41 +1115,10 @@ final class DocumentLibraryStore: @unchecked Sendable {
         try? fm.createDirectory(at: pDir, withIntermediateDirectories: true)
         let enc = makeEncoder()
 
-        // V193 (#15) DATA-LOSS GUARD — the root-cause firewall.
-        // A structural write (`dirtyPageIDs == nil`, e.g. right after importing pages) replaces
-        // `manifest.json` AND sweeps every page file that is not part of `pages`. If the caller
-        // reaches this point with a degraded array (one synthetic blank page while the notebook
-        // really has N pages), the document is collapsed to a single empty sheet and all other
-        // page files are deleted. Both checks below refuse that destructive write.
-        if dirtyPageIDs == nil, pages.count == 1, pages[0].strokes.isEmpty,
-           pages[0].template.isPlainBlankWhite {
-            stateLock.lock()
-            let indexedCount = documents.first(where: { $0.id == documentID })?.pageCount ?? 1
-            stateLock.unlock()
-            if indexedCount > 1 {
-                NSLog("[DocumentLibraryStore] BLOCKED collapsing save for %@ (%ld indexed page(s)).",
-                      documentID.uuidString, indexedCount)
-                return
-            }
-        }
-
-        if dirtyPageIDs == nil {
-            let existingPageCount: Int = {
-                guard let mData = try? Data(contentsOf: self.manifestURL(for: documentID)),
-                      let manifest = try? self.makeDecoder().decode(DocumentPageManifest.self, from: mData)
-                else { return 0 }
-                return manifest.pageIDs.count
-            }()
-            let looksDegraded = pages.count == 1 &&
-                pages[0].strokes.isEmpty &&
-                pages[0].template.isPlainBlankWhite
-            if existingPageCount > 1 && looksDegraded {
-                NSLog("[DocumentLibraryStore] REFUSED destructive write for %@: snapshot has 1 empty page but %ld page(s) exist on disk.",
-                      documentID.uuidString, existingPageCount)
-                return
-            }
-        }
-
+        // V193 (#15): The destructive-write protection lives in `saveDocumentContent`
+        // (see the `pagesNotFullyLoaded` guard there). It is driven by the real load state of the
+        // document — NOT by the shape of the snapshot — because "page count dropped to 1 blank
+        // sheet" is also the legitimate result of the user deleting pages.
         let keepIDs = Set(pages.map(\.id))
         for page in pages {
             let fileURL = pDir.appendingPathComponent("\(page.id.uuidString).json")
