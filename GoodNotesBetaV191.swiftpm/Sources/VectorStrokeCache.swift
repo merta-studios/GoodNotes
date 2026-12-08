@@ -873,6 +873,7 @@ enum VectorStrokeCache {
         includeShapeDecorations: Bool
     ) -> (path: CGPath?, color: CGColor?) {
         guard includeShapeDecorations,
+              let first = points.first,
               let shape = stroke.shape,
               stroke.appearance.fillOpacity > 0,
               [.circle, .ellipse, .rectangle, .polyline].contains(shape.kind),

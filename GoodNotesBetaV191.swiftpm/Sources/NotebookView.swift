@@ -16309,7 +16309,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func presentMovePagesModal(indices: [Int]) {
         let valid = indices.filter { pages.indices.contains($0) }.sorted()
         guard !valid.isEmpty, let srcDocID = activeDocumentID else { return }
-        let preview = PageTemplateRenderer.previewImage(for: pages[valid[0]].template, size: CGSize(width: 80, height: 104))
+        let preview = PageTemplateRenderer.previewImage(for: pages[valid[0]].template, boundingBox: CGSize(width: 80, height: 104))
         let modal = HomeMoveModalOverlay(mode: .pages(sourceDocumentID: srcDocID, pageCount: valid.count, previewImage: preview))
         modal.frame = bounds
         modal.onConfirmMovePages = { [weak self, weak modal] targetDocID in
@@ -16329,15 +16329,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let valid = indices.filter { pages.indices.contains($0) }.sorted()
         guard !valid.isEmpty else { return }
         let moving = valid.map { pages[$0] }
-        DocumentLibraryStore.shared.appendPages(moving, toDocumentID: targetDocID)
         if valid.count < pages.count {
             deletePages(at: valid)
         }
-        if let tabIdx = bar1Tabs.firstIndex(where: { $0.documentID == targetDocID }) {
-            bar1Tabs[tabIdx].hasLoadedPages = false
-            selectBar1Tab(at: tabIdx)
-        } else {
-            openDocument(id: targetDocID)
+        DocumentLibraryStore.shared.appendPages(
+            moving,
+            toDocumentID: targetDocID,
+            sourceWindowID: windowSceneID ?? UUID()
+        ) { [weak self] _, _ in
+            guard let self else { return }
+            if let tabIdx = self.bar1Tabs.firstIndex(where: { $0.documentID == targetDocID }) {
+                self.bar1Tabs[tabIdx].hasLoadedPages = false
+                self.switchBar1Tab(to: self.bar1Tabs[tabIdx].id)
+            } else {
+                self.openDocument(id: targetDocID)
+            }
         }
     }
 
