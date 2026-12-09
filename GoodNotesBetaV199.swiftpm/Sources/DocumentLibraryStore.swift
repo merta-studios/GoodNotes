@@ -232,7 +232,8 @@ final class DocumentLibraryStore: @unchecked Sendable {
 
     private static let lastTemplateDefaultsKey = "goodnotes.notebook.lastUsedTemplate.v190"
 
-    private let stateLock = NSLock()
+    /// Internal (not private): `TrashStore.swift` extends this type and must take the same lock.
+    let stateLock = NSLock()
     /// Serial background queue guaranteeing ordered, non-blocking, atomic file writes.
     private let ioQueue = DispatchQueue(label: "de.mertastudios.goodnotes.library.io", qos: .utility)
     private let thumbQueue = DispatchQueue(label: "de.mertastudios.goodnotes.library.thumb", qos: .userInitiated)
@@ -647,7 +648,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
         return PersistedTabSession(tabs: [], activeTabID: nil)
     }
 
-    private func scheduleSaveIndex(synchronous: Bool = false) {
+    func scheduleSaveIndex(synchronous: Bool = false) {
         stateLock.lock()
         let snapshot = documents
         stateLock.unlock()
@@ -681,7 +682,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
         }
     }
 
-    private func scheduleSaveTabs(immediate: Bool = false) {
+    func scheduleSaveTabs(immediate: Bool = false) {
         stateLock.lock()
         // V196 (#16): no window has adopted the session yet ⇒ the file stays as it is.
         guard tabSessionWritable else { stateLock.unlock(); return }
@@ -1876,6 +1877,43 @@ final class DocumentLibraryStore: @unchecked Sendable {
         }
     }
 
+    /// V199 (#14): Trash needs to drop catalog entries, but the setter must stay private.
+    /// These two intents are the only catalog mutations `TrashStore.swift` is allowed to trigger.
+    @discardableResult
+    func removeDocumentsFromCatalog(ids: Set<UUID>) -> Bool {
+        guard !ids.isEmpty else { return false }
+        stateLock.lock()
+        let before = documents.count
+        documents.removeAll { ids.contains($0.id) }
+        let removed = documents.count != before
+        stateLock.unlock()
+        return removed
+    }
+
+    /// V199 (#14): Flips the trash flag of one catalog entry. The `documents` setter stays private.
+    @discardableResult
+    func setTrashed(_ trashed: Bool, documentID: UUID) -> Bool {
+        var changed = false
+        stateLock.lock()
+        if let idx = documents.firstIndex(where: { $0.id == documentID }),
+           documents[idx].isTrashed != trashed {
+            documents[idx].isTrashed = trashed
+            documents[idx].trashedAt = trashed ? Date() : nil
+            documents[idx].updatedAt = Date()
+            changed = true
+        }
+        stateLock.unlock()
+        return changed
+    }
+
+    /// V199 (#13): Settings → Hilfe → "Alle Dokumente löschen".
+    func resetCatalogAndTabSession() {
+        stateLock.lock()
+        documents.removeAll()
+        tabSession = PersistedTabSession(tabs: [], activeTabID: nil)
+        stateLock.unlock()
+    }
+
     func updateLastClosedPageIndex(documentID: UUID, pageIndex: Int) {
         let clamped = max(0, pageIndex)
         var changed = false
@@ -2176,7 +2214,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
         return cg.bytesPerRow * cg.height
     }
 
-    private func postLibraryChanged(sourceWindowID: UUID?, documentID: UUID?) {
+    func postLibraryChanged(sourceWindowID: UUID?, documentID: UUID?) {
         DispatchQueue.main.async {
             var info: [AnyHashable: Any] = [:]
             if let sourceWindowID { info[Self.sourceWindowIDKey] = sourceWindowID }
@@ -2185,7 +2223,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
         }
     }
 
-    private func postTabsChanged(sourceWindowID: UUID?) {
+    func postTabsChanged(sourceWindowID: UUID?) {
         DispatchQueue.main.async {
             var info: [AnyHashable: Any] = [:]
             if let sourceWindowID { info[Self.sourceWindowIDKey] = sourceWindowID }

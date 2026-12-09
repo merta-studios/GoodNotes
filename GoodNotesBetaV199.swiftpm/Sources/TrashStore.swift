@@ -90,15 +90,7 @@ extension DocumentLibraryStore {
     /// Restores a notebook. Returns `false` when it could not be restored.
     @discardableResult
     func restoreNotebookFromTrash(id: UUID, sourceWindowID: UUID? = nil) -> Bool {
-        var ok = false
-        stateLock.lock()
-        if let idx = documents.firstIndex(where: { $0.id == id }), documents[idx].isTrashed {
-            documents[idx].isTrashed = false
-            documents[idx].trashedAt = nil
-            documents[idx].updatedAt = Date()
-            ok = true
-        }
-        stateLock.unlock()
+        let ok = setTrashed(false, documentID: id)
         if ok {
             scheduleSaveIndex()
             postLibraryChanged(sourceWindowID: sourceWindowID, documentID: id)
@@ -137,12 +129,7 @@ extension DocumentLibraryStore {
         // Its pages go too — they belong to the notebook and can never be restored.
         mutateTrashedPages { $0.removeAll { $0.documentID == id } }
         deleteNotebookFiles(id: id)
-        var changed = false
-        stateLock.lock()
-        let before = documents.count
-        documents.removeAll { $0.id == id }
-        changed = documents.count != before
-        stateLock.unlock()
+        let changed = removeDocumentsFromCatalog(ids: [id])
         if copiedDocumentID == id { copiedDocumentID = nil }
         if changed {
             scheduleSaveIndex(synchronous: true)
@@ -164,11 +151,7 @@ extension DocumentLibraryStore {
         mutateTrashedPages { $0.removeAll() }
         for id in notebooks { deleteNotebookFiles(id: id) }
         for rec in pages { deleteTrashedPageFile(documentID: rec.documentID, pageID: rec.id) }
-        if !notebooks.isEmpty {
-            stateLock.lock()
-            documents.removeAll { notebooks.contains($0.id) }
-            stateLock.unlock()
-        }
+        _ = removeDocumentsFromCatalog(ids: Set(notebooks))
         scheduleSaveIndex(synchronous: true)
         postLibraryChanged(sourceWindowID: sourceWindowID, documentID: nil)
     }
@@ -189,9 +172,8 @@ extension DocumentLibraryStore {
         mutateTrashedPages { $0.removeAll() }
         stateLock.lock()
         let allIDs = documents.map(\.id)
-        documents.removeAll()
-        tabSession = PersistedTabSession(tabs: [], activeTabID: nil)
         stateLock.unlock()
+        resetCatalogAndTabSession()
         for id in allIDs { deleteNotebookFiles(id: id) }
         copiedDocumentID = nil
         scheduleSaveIndex(synchronous: true)
