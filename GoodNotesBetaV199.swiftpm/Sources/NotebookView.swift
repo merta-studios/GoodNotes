@@ -26320,7 +26320,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V188 (#10): Spatial perpendicular distance from Pencil tip to the snapped 45°/90° ray
         // (with gentle hysteresis when already latched on `direction`) instead of a raw angle!
         let perpDistPt = lengthPt * sin(angularDistance)
-        let baseSnapPt: CGFloat = step >= (.pi / 2 - 0.01) ? 13.0 : 10.5
+        // V200 (#40): the angle snap must not fire while the line is still being drawn. A short
+        // line covers little distance, so the same perpendicular tolerance grabbed it almost
+        // immediately ("rastet viel zu früh ein"). The tolerance therefore ramps in with the
+        // drawn length and only reaches full strength once the line is long enough to judge.
+        let ramp = max(0.0, min(1.0, (lengthPt - 16) / 44))
+        let baseSnapPt: CGFloat = (step >= (.pi / 2 - 0.01) ? 13.0 : 10.5) * (0.35 + 0.65 * ramp)
         let effectiveSnapPt: CGFloat = (angleSnapDirection == direction) ? (baseSnapPt * 1.28) : baseSnapPt
         // Cap angle strictly below half-step for very short lines so adjacent 45° rays don't clash.
         let maxAngleCap: CGFloat = min(step * 0.34, 14.0 * .pi / 180.0)
