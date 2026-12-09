@@ -462,7 +462,6 @@ final class DocumentLibraryStore: @unchecked Sendable {
     /// V196 (#16): Writes `data` to `url` and keeps the previous content as `<name>.bak`.
     /// Used for the two small session files where losing the file means losing "what was open".
     private func atomicWriteKeepingGeneration(_ data: Data, to url: URL) {
-        let fm = FileManager.default
         if let existing = try? Data(contentsOf: url), !existing.isEmpty {
             let bak = URL(fileURLWithPath: url.path + ".bak")
             try? existing.write(to: bak, options: .atomic)

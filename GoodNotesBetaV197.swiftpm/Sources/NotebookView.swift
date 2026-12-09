@@ -392,7 +392,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var directTouchNavigationVerdict = false
 
     /// V197 (#1): Feeds one movement sample and keeps the running "is this a swipe?" verdict.
-    private func trackDirectTouchMovement(_ touch: UITouch, at point: CGPoint) -> AppSettingsStore.MovementIntent {
+    private func trackDirectTouchMovement(_ touch: UITouch, at point: CGPoint) -> MovementIntent {
         if touch.phase == .began {
             directTouchStartTime = touch.timestamp
             directTouchStartPoint = point
@@ -419,7 +419,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
         }
-        let verdict = AppSettingsStore.MovementIntent.evaluate(
+        let verdict = MovementIntent.evaluate(
             travelPt: travel,
             elapsed: touch.timestamp - directTouchStartTime,
             directionChanges: directTouchDirectionChanges)
@@ -11967,6 +11967,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func selectionActionsMenu() -> UIMenu {
+            // V197 (#21): same system-clipboard rule as the `…` menu.
+            let canPaste = !clipboard.isEmpty ||
+                SystemClipboard.shared.currentPayload()?.kind == .ink
             func item(_ action: SelectionAction, _ title: String, _ symbol: String,
                       disabled: Bool = false, destructive: Bool = false) -> UIAction {
                 var attributes: UIMenuElement.Attributes = []
@@ -26997,7 +27000,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // been committed yet at that point) and let the pan/pinch take over, so "zooming still
             // feels hard" no longer applies.
             if let activeCap = activeCapacitiveStylusTouch,
-               activeCap.majorRadius >= CapacitiveTouchClassifier.fingerDefiniteRadius ||
+               activeCap.majorRadius >= fingerDefiniteRadiusPt ||
                directTouchNavigationVerdict {
                 discardNascentCapacitiveStroke()
             }

@@ -200,6 +200,43 @@ enum Bar2AccessoryTool: String, CaseIterable, Codable {
     }
 }
 
+/// V197 (#1): Movement evidence gathered before the first ink is committed.
+///
+/// A capacitive pen and a finger are physically indistinguishable to UIKit, so the decision has
+/// to be made from MOTION. Handwriting is slow, short and changes direction constantly;
+/// panning/pinching is fast, long and (initially) straight. These thresholds are deliberately
+/// conservative — a borderline gesture is treated as navigation, because a lost stroke is
+/// recoverable while a stuck viewport is not.
+/// V197 (#1): Contact radius above which a `.direct` touch is definitely a finger.
+/// Fine capacitive pen tips report ~5–22 pt; a normal fingertip is reliably wider.
+let fingerDefiniteRadiusPt: CGFloat = 26.0
+
+enum MovementIntent {
+    /// Slow / short / direction-changing → writing.
+    case undecided
+    /// Fast and/or far without reversing → pan or scroll.
+    case navigation
+
+    /// - Parameters:
+    ///   - travelPt: distance travelled since touch-down, in points.
+    ///   - elapsed: seconds since touch-down.
+    ///   - directionChanges: how often the movement reversed noticeably.
+    var impliesNavigation: Bool {
+        self == .navigation
+    }
+
+    static func evaluate(travelPt: CGFloat,
+                         elapsed: TimeInterval,
+                         directionChanges: Int) -> MovementIntent {
+        guard elapsed > 0.02 else { return .undecided }
+        let speed = travelPt / CGFloat(max(0.02, elapsed))
+        // A deliberate swipe: clearly fast, or already far away while staying straight.
+        if directionChanges <= 1, speed > 900, travelPt > 26 { return .navigation }
+        if directionChanges == 0, travelPt > 110 { return .navigation }
+        return .undecided
+    }
+}
+
 /// Discriminates capacitive third-party styli, human fingers, and palms when
 /// Apple Pencil is not active (`stylusInputMode == .otherStylus`) and all
 /// touch events arrive from UIKit as `.direct`.
@@ -277,46 +314,9 @@ enum CapacitiveTouchClassifier {
         //   • a rather large contact radius is a finger, not a fine pen tip;
         //   • a fast, long travel is a scroll/pinch swipe, not handwriting;
         //   • a second finger landing is ALWAYS navigation (handled at the call sites).
-        if radius >= Self.fingerDefiniteRadius { return .finger }
+        if radius >= fingerDefiniteRadiusPt { return .finger }
         if let intent, intent.impliesNavigation { return .finger }
         return isOnPaper ? .stylus : .finger
-    }
-
-    /// V197 (#1): Contact radius above which a `.direct` touch is definitely a finger.
-    /// Fine capacitive pen tips report ~5–22 pt; a normal fingertip is reliably wider.
-    static let fingerDefiniteRadius: CGFloat = 26.0
-
-    /// V197 (#1): Movement evidence gathered before the first ink is committed.
-    ///
-    /// A capacitive pen and a finger are physically indistinguishable to UIKit, so the decision has
-    /// to be made from MOTION. Handwriting is slow, short and changes direction constantly;
-    /// panning/pinching is fast, long and (initially) straight. These thresholds are deliberately
-    /// conservative — a borderline gesture is treated as navigation, because a lost stroke is
-    /// recoverable while a stuck viewport is not.
-    enum MovementIntent {
-        /// Slow / short / direction-changing → writing.
-        case undecided
-        /// Fast and/or far without reversing → pan or scroll.
-        case navigation
-
-        /// - Parameters:
-        ///   - travelPt: distance travelled since touch-down, in points.
-        ///   - elapsed: seconds since touch-down.
-        ///   - directionChanges: how often the movement reversed noticeably.
-        var impliesNavigation: Bool {
-            self == .navigation
-        }
-
-        static func evaluate(travelPt: CGFloat,
-                             elapsed: TimeInterval,
-                             directionChanges: Int) -> MovementIntent {
-            guard elapsed > 0.02 else { return .undecided }
-            let speed = travelPt / CGFloat(max(0.02, elapsed))
-            // A deliberate swipe: clearly fast, or already far away while staying straight.
-            if directionChanges <= 1, speed > 900, travelPt > 26 { return .navigation }
-            if directionChanges == 0, travelPt > 110 { return .navigation }
-            return .undecided
-        }
     }
 
     static func isStylusOrPencil(_ touch: UITouch,

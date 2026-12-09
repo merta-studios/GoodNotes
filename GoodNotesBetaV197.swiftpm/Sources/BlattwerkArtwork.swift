@@ -32,8 +32,7 @@ enum BlattwerkChevron {
                            lineWidth: CGFloat = 1.6,
                            color: UIColor = .white) -> UIImage {
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
-        return renderer.image { ctx in
-            let c = ctx.cgContext
+        return renderer.image { _ in
             let inset = size * 0.22
             let path = UIBezierPath()
             path.move(to: CGPoint(x: inset, y: inset))
@@ -44,7 +43,6 @@ enum BlattwerkChevron {
             path.lineCapStyle = .butt
             color.setStroke()
             path.stroke()
-            _ = c
         }.withRenderingMode(.alwaysOriginal)
     }
 
