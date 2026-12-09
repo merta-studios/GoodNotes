@@ -12749,11 +12749,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// preserving sticky note parent links) directly after `index`.
     private func duplicatePage(at index: Int) {
         guard pages.indices.contains(index) else { return }
+        // V200 (#8): cloning a dense page is heavy and must not be interruptible.
+        let heavy = pages[index].strokes.count > 120
+        if heavy { beginGlobalLoadingOverlay() }
         let cloned = clonedPageCopy(from: pages[index])
         if index != activePageIndex {
             switchActivePage(to: index, scrollToVisible: false)
         }
         insertNewPages([cloned], at: .afterCurrent)
+        if heavy { endGlobalLoadingOverlay() }
     }
 
     @discardableResult
@@ -16489,6 +16493,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let valid = indices.filter { pages.indices.contains($0) }.sorted()
         guard !valid.isEmpty else { return }
         let moving = valid.map { pages[$0] }
+        // V200 (#8): moving pages rewrites both documents on disk — block the UI until it's done.
+        beginGlobalLoadingOverlay()
+        var overlayFinished = false
+        let finishOverlay = { [weak self] in
+            guard !overlayFinished else { return }
+            overlayFinished = true
+            self?.endGlobalLoadingOverlay()
+        }
         if valid.count < pages.count {
             deletePages(at: valid)
         }
@@ -16498,6 +16510,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             sourceWindowID: UUID()
         ) { [weak self] _, _ in
             guard let self else { return }
+            finishOverlay()
             if let tabIdx = self.bar1Tabs.firstIndex(where: { $0.documentID == targetDocID }) {
                 self.bar1Tabs[tabIdx].hasLoadedPages = false
                 self.switchBar1Tab(to: self.bar1Tabs[tabIdx].id)
@@ -16539,6 +16552,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             deletePage(at: valid[0])
             return
         }
+        // V200 (#8): removing several pages rebuilds the whole stack + all thumbnails.
+        let useOverlay = valid.count > 2
+        if useOverlay { beginGlobalLoadingOverlay() }
+        defer { if useOverlay { endGlobalLoadingOverlay() } }
         cancelActiveScrollAnimationsForDocumentMutation()
         if editingTextStrokeID != nil {
             commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
