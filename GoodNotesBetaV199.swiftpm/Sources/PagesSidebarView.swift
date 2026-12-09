@@ -137,6 +137,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let strokes: [InkStroke]
         let isBookmarked: Bool
         let outlineTitle: String?
+        /// V200 (#29): page 1 of a notebook is its bound cover.
+        var isCoverPage: Bool = false
     }
 
     private struct ThumbCacheKey: Hashable {
@@ -439,7 +441,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 template: pages[i].template,
                 strokes: pages[i].strokes,
                 isBookmarked: pages[i].isBookmarked,
-                outlineTitle: pages[i].outlineTitle))
+                outlineTitle: pages[i].isCoverPage ? "Umschlag" : pages[i].outlineTitle,
+                isCoverPage: pages[i].isCoverPage))
         }
         let oldIDs = cardViews.compactMap { card -> UUID? in
             card.accessibilityIdentifier.flatMap(UUID.init(uuidString:))

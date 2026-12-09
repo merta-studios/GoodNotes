@@ -429,6 +429,16 @@ final class DocumentLibraryStore: @unchecked Sendable {
         pagesFolderURL(for: documentID).appendingPathComponent("\(pageID.uuidString).json.bak")
     }
 
+    /// V200 (#29): the stored full cover artwork of a notebook (used to restore the cover
+    /// onto page 1 when the user switches the cover page back to „Umschlag").
+    func coverImage(for item: HomeDocumentItem) -> UIImage? {
+        guard item.hasCover else { return nil }
+        let key = thumbCacheKey(for: item.id, hasCover: true, rev: item.contentRevision)
+        if let hit = thumbnailCache.object(forKey: key as NSString) { return hit }
+        guard let data = try? Data(contentsOf: coverFileURL(for: item.id)) else { return nil }
+        return UIImage(data: data)
+    }
+
     private func coverFileURL(for id: UUID) -> URL {
         documentFolderURL(for: id).appendingPathComponent("cover.jpg")
     }

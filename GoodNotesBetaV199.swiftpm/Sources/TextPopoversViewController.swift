@@ -2669,6 +2669,8 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
     var onDeletePage: (() -> Void)?
     /// Hides the top navigation bars (along with any open sidebar).
     var onHideTopBars: (() -> Void)?
+    /// V200 (#29): page 1 can be switched between „Umschlag" and „Papier".
+    var onToggleCoverPageMode: (() -> Void)?
     /// Prompts adding/editing the active page's outline entry ("Gliederung").
     var onAddToOutline: (() -> Void)?
     /// V109 (#11): Opens the large centered square `"Einstellungen"` modal window.

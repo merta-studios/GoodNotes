@@ -12542,6 +12542,57 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         overlay.presentAnimated(in: self)
     }
 
+    // MARK: - V200 (#29): Umschlag/Papier-Umschalter auf der Cover-Seite
+
+    /// True while the ACTIVE page is the notebook cover (page 1 of a freshly created book).
+    private var activePageIsCover: Bool {
+        pages.indices.contains(activePageIndex) && pages[activePageIndex].isCoverPage
+    }
+
+    /// Lets the user switch the cover page between „Umschlag" (the cover artwork) and
+    /// „Papier" (a normal writable page) without leaving the notebook.
+    func presentCoverPageModeSheet() {
+        guard activePageIsCover, let host = hostViewController ?? window?.rootViewController else { return }
+        closePopover(animated: false)
+        let sheet = UIAlertController(title: "Seite 1", message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Als Umschlag", style: .default) { [weak self] _ in
+            self?.showCoverArtworkOnActivePage()
+        })
+        sheet.addAction(UIAlertAction(title: "Als Papier", style: .default) { [weak self] _ in
+            self?.convertCoverPageToPaper()
+        })
+        sheet.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = self
+            pop.sourceRect = CGRect(x: bounds.midX - 20, y: bounds.midY - 20, width: 40, height: 40)
+            pop.permittedArrowDirections = [.any]
+        }
+        host.present(sheet, animated: true)
+    }
+
+    /// Re-draws the stored cover artwork onto page 1 („Als Umschlag").
+    private func showCoverArtworkOnActivePage() {
+        guard pages.indices.contains(activePageIndex), let docID = activeDocumentID,
+              let doc = DocumentLibraryStore.shared.document(withID: docID),
+              doc.hasCover,
+              let cover = DocumentLibraryStore.shared.coverImage(for: doc) else { return }
+        guard let tpl = DocumentLibraryStore.coverPageTemplate(from: cover) else { return }
+        beginGlobalLoadingOverlay()
+        applyTemplateToActivePage(tpl, scaleExistingContent: false)
+        pages[activePageIndex].isCoverPage = true
+        endGlobalLoadingOverlay()
+        showNotice("Umschlag auf Seite 1")
+    }
+
+    /// Turns page 1 into a regular paper page („Als Papier").
+    private func convertCoverPageToPaper() {
+        guard pages.indices.contains(activePageIndex) else { return }
+        let tpl = DocumentLibraryStore.shared.lastUsedNotebookTemplate
+        applyTemplateToActivePage(tpl, scaleExistingContent: false)
+        pages[activePageIndex].isCoverPage = false
+        showNotice("Seite 1 ist jetzt Papier")
+    }
+
     private func startCustomTemplateImport(source: AddPageImportSource, categoryID: String) {
         guard let host = hostViewController ?? window?.rootViewController else { return }
         pendingCustomTemplateImportCategoryID = categoryID
@@ -14987,7 +15038,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self?.confirmAndDeletePage(at: targetPageIndex)
         }
         panel.onChangeTemplate = { [weak self] in
-            self?.presentMoreTemplatesOverlay(changeCurrentPage: true)
+            guard let self else { return }
+            // V200 (#29): page 1 is the cover — switching it belongs to the cover/papier switch.
+            if self.activePageIsCover {
+                self.presentCoverPageModeSheet()
+            } else {
+                self.presentMoreTemplatesOverlay(changeCurrentPage: true)
+            }
         }
         panel.onRotatePage = { [weak self] direction in
             self?.rotateActivePage(by: direction)

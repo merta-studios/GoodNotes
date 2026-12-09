@@ -1848,6 +1848,13 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
             selectionCountLabel.text = "\(totalSelected) ausgewählt"
         }
 
+        // V200 (#10): with a filter active, say WHY „Alle" only reaches the visible items.
+        if totalVisible == 0 {
+            selectionCountLabel.text = emptyMessageForCurrentState()
+        } else if totalSelected == 0 && selectedFilter != .all {
+            selectionCountLabel.text = "Auswählen · Filter „\(selectedFilter.rawValue)\""
+        }
+
         let hasAny = totalSelected > 0
         for (btn, container) in [
             (selCopyButton, selCopyPillContainer),
