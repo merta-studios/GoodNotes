@@ -2779,10 +2779,10 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        isTearingDown = true
         if goToPageField.isFirstResponder {
             goToPageField.resignFirstResponder()
         }
+        isTearingDown = true
     }
 
     private var mainContentHeight: CGFloat {
@@ -3483,6 +3483,12 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         return true
     }
 
+    /// V200 (#37 crash): the field can end editing while the popover is already being torn
+    /// down (dismiss -> resign -> didEndEditing -> dismiss ...). Everything is resolved ONCE,
+    /// the dismiss is never re-entered, and the jump is deferred so it can never run in the
+    /// middle of the popover's own teardown or a half-applied page switch.
+    private var hasHandledGoToPage = false
+
     func textFieldDidEndEditing(_ textField: UITextField) {
         let raw = (textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
@@ -3490,9 +3496,18 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
             textField.text = ""
             return
         }
+        guard !hasHandledGoToPage else { return }
+        hasHandledGoToPage = true
+        textField.text = ""
+        let targetIndex = pageNumber - 1
+        let callback = onGoToPage
         if !isTearingDown {
+            isTearingDown = true
             PopoverChrome.dismiss(self)
-            onGoToPage?(pageNumber - 1)
+        }
+        // Next runloop: the bubble teardown owns this frame.
+        DispatchQueue.main.async {
+            callback?(targetIndex)
         }
     }
 
@@ -5419,6 +5434,7 @@ final class SettingsModalOverlayView: UIView {
         case lasso
         case stylus
         case stylusSensitivity
+        case hoverPreview
         case doubleTapAction
         case squeezeAction
         case paletteQuickActions
@@ -5436,6 +5452,7 @@ final class SettingsModalOverlayView: UIView {
             case .lasso: return "Lasso"
             case .stylus: return "Eingabestift"
             case .stylusSensitivity: return "Empfindlichkeit"
+            case .hoverPreview: return "Strichvorschau beim Hovern"
             case .doubleTapAction: return "Doppeltippen"
             case .squeezeAction: return "Zusammendrücken des Stifts"
             case .paletteQuickActions: return "Schnellaktionen anpassen"
@@ -5701,7 +5718,29 @@ final class SettingsModalOverlayView: UIView {
     private let stylusHoverSectionLabel = UILabel()
     private let stylusHoverPreviewCard = UIView()
     private let stylusHoverPreviewLabel = UILabel()
+    private let stylusHoverPreviewDivider = UIView()
     private let stylusHoverPreviewSwitch = PencilSwitch(frame: .zero)
+    /// V200 (#34): row on the Eingabestift page that opens the „Strichvorschau beim Hovern" sub-menu.
+    private let stylusHoverPreviewRow = RoundedActionButton(frame: .zero)
+    // V200 (#34): sub-menu „Strichvorschau beim Hovern"
+    private let hoverPreviewScroll = BubbleScrollView()
+    private let hoverMasterCard = UIView()
+    private let hoverMasterLabel = UILabel()
+    private let hoverMasterSwitch = PencilSwitch(frame: .zero)
+    private let hoverAppearanceLabel = UILabel()
+    private var hoverAppearanceButtons: [(value: HoverPreviewAppearance, button: RoundedActionButton, divider: UIView?)] = []
+    private let hoverVisibilityLabel = UILabel()
+    private let hoverVisibilityCard = UIView()
+    private let hoverVisibilityTitle = UILabel()
+    private let hoverVisibilityValue = UILabel()
+    private let hoverVisibilitySlider = UISlider()
+    private let hoverVisibilityHint = UILabel()
+    private let hoverFilterCard = UIView()
+    private let hoverFilterTitle = UILabel()
+    private let hoverFilterSwitch = PencilSwitch(frame: .zero)
+    private let hoverFilterHint = UILabel()
+    private var hoverToolRows: [(tool: HoverPreviewTool, card: UIView, icon: UIImageView,
+                                label: UILabel, toggle: PencilSwitch, divider: UIView)] = []
 
     // Eingabestift - Apple Pencil 2 & Pro
     private let stylusDoubleTapSectionContainer = UIView()
@@ -5852,6 +5891,19 @@ final class SettingsModalOverlayView: UIView {
             self.stylusHapticsCard.backgroundColor = AppTheme.modeRest
             self.stylusSqueezeRotationCard.backgroundColor = AppTheme.modeRest
             self.squeezeAllAddedLabel.backgroundColor = AppTheme.modeRest
+            self.stylusHoverPreviewDivider.backgroundColor = AppTheme.border
+            self.hoverMasterCard.backgroundColor = AppTheme.modeRest
+            self.hoverVisibilityCard.backgroundColor = AppTheme.modeRest
+            self.hoverFilterCard.backgroundColor = AppTheme.modeRest
+            for row in self.hoverToolRows {
+                row.card.backgroundColor = AppTheme.modeRest
+                row.divider.backgroundColor = AppTheme.border
+                row.label.textColor = AppTheme.ink
+                row.icon.tintColor = AppTheme.ink
+            }
+            self.hoverAppearanceLabel.textColor = AppTheme.muted
+            self.hoverVisibilityLabel.textColor = AppTheme.muted
+            for item in self.hoverAppearanceButtons { item.divider?.backgroundColor = AppTheme.border }
             for item in self.sensitivityButtons { item.divider?.backgroundColor = AppTheme.border }
             for item in self.doubleTapButtons { item.divider?.backgroundColor = AppTheme.border }
             for item in self.squeezeButtons { item.divider?.backgroundColor = AppTheme.border }
@@ -5889,7 +5941,7 @@ final class SettingsModalOverlayView: UIView {
     private func buildPages() {
         for scroll in [rootScroll, languageScroll, helpScroll, templatesHubScroll,
                        docEditScroll, toolbarScroll, lassoScroll,
-                       stylusScroll, sensitivityScroll, doubleTapScroll, squeezeScroll,
+                       stylusScroll, sensitivityScroll, hoverPreviewScroll, doubleTapScroll, squeezeScroll,
                        paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll] {
             scroll.showsVerticalScrollIndicator = true
             scroll.showsHorizontalScrollIndicator = false
@@ -6184,6 +6236,22 @@ final class SettingsModalOverlayView: UIView {
         stylusHoverPreviewSwitch.accessibilityLabel = "Strichvorschau beim Hovern"
         stylusHoverPreviewSwitch.addTarget(self, action: #selector(stylusHoverPreviewChanged(_:)), for: .valueChanged)
         stylusHoverPreviewCard.addSubview(stylusHoverPreviewSwitch)
+
+        // V200 (#34): the master toggle stays exactly where it was; the extended settings live
+        // one level deeper so the Eingabestift page does not turn into a wall of controls.
+        stylusHoverPreviewDivider.backgroundColor = AppTheme.border
+        stylusHoverPreviewDivider.isUserInteractionEnabled = false
+        stylusHoverPreviewCard.addSubview(stylusHoverPreviewDivider)
+        configureGroupedButton(stylusHoverPreviewRow,
+                               title: "Einstellungen",
+                               showsArrow: true,
+                               maskedCorners: nil)
+        stylusHoverPreviewRow.customCornerRadius = 0
+        stylusHoverPreviewRow.usesFullPillCorners = false
+        stylusHoverPreviewRow.addTarget(self, action: #selector(openHoverPreviewSubpage), for: .touchUpInside)
+        stylusHoverPreviewCard.addSubview(stylusHoverPreviewRow)
+
+        buildHoverPreviewPage()
 
         // Section: Apple Pencil 2 & Pro (Doppeltippen -> subpage)
         stylusScroll.addSubview(stylusDoubleTapSectionContainer)
@@ -6983,6 +7051,7 @@ final class SettingsModalOverlayView: UIView {
         case .lasso: return lassoScroll
         case .stylus: return stylusScroll
         case .stylusSensitivity: return sensitivityScroll
+        case .hoverPreview: return hoverPreviewScroll
         case .doubleTapAction: return doubleTapScroll
         case .squeezeAction: return squeezeScroll
         case .paletteQuickActions: return paletteQuickActionsScroll
@@ -7015,6 +7084,9 @@ final class SettingsModalOverlayView: UIView {
 
         stylusHoverPreviewSwitch.isOn = store.pencilHoverToolPreviewEnabled
         stylusHoverPreviewSwitch.isEnabled = connected
+        stylusHoverPreviewRow.setDetailValue(store.hoverPreviewAppearance.title)
+        // V200 (#34): the sub-menu reflects the store whenever a change lands.
+        if currentPageView === hoverPreviewScroll { refreshHoverPreviewPage() }
         stylusHoverSectionContainer.alpha = connected ? 1.0 : 0.42
         stylusHoverSectionContainer.isUserInteractionEnabled = connected
 
@@ -7094,7 +7166,7 @@ final class SettingsModalOverlayView: UIView {
 
         for scroll in [rootScroll, languageScroll, helpScroll, templatesHubScroll,
                        docEditScroll, toolbarScroll, lassoScroll,
-                       stylusScroll, sensitivityScroll, doubleTapScroll, squeezeScroll,
+                       stylusScroll, sensitivityScroll, hoverPreviewScroll, doubleTapScroll, squeezeScroll,
                        paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll] {
             if scroll.transform == .identity {
                 scroll.frame = bounds
@@ -7249,15 +7321,21 @@ final class SettingsModalOverlayView: UIView {
 
         // Section 2: Apple Pencil USB-C, 2 & Pro -> NUR Strichvorschau beim Hovern
         let hHdrH = headerHeight(stylusHoverSectionLabel)
-        let hSecH = hHdrH + 8 + switchRowH
+        // V200 (#34): master toggle + „Einstellungen" row inside one connected card.
+        let hoverCardH = switchRowH * 2
+        let hSecH = hHdrH + 8 + hoverCardH
         stylusHoverSectionContainer.frame = CGRect(x: pad, y: sy, width: listW, height: hSecH)
         stylusHoverSectionLabel.frame = CGRect(x: 12, y: 0, width: headerMaxW, height: hHdrH)
-        stylusHoverPreviewCard.frame = CGRect(x: 0, y: hHdrH + 8, width: listW, height: switchRowH)
+        stylusHoverPreviewCard.frame = CGRect(x: 0, y: hHdrH + 8, width: listW, height: hoverCardH)
         let hoverTextW = max(80, listW - 17 - switchW - 28)
         stylusHoverPreviewLabel.frame = CGRect(x: 17, y: 0, width: hoverTextW, height: switchRowH)
         stylusHoverPreviewSwitch.frame = CGRect(x: listW - 14 - switchW,
                                                 y: round((switchRowH - switchH) * 0.5),
                                                 width: switchW, height: switchH)
+        stylusHoverPreviewDivider.frame = CGRect(x: 0, y: switchRowH - 0.5, width: listW, height: 0.6)
+        stylusHoverPreviewRow.setRestingFrame(CGRect(x: 0, y: switchRowH, width: listW, height: switchRowH))
+        layoutHoverPreviewPage(in: bounds, pad: pad, listW: listW, rowH: rowH,
+                               switchRowH: switchRowH, switchW: switchW, switchH: switchH)
         sy += hSecH + 22
 
         // Section 3: Apple Pencil 2 & Pro -> Doppeltippen
@@ -7412,6 +7490,14 @@ final class SettingsModalOverlayView: UIView {
 
     private func navigate(to route: Route, forward: Bool) {
         guard let outgoing = currentPageView else { return }
+        // V200 (#34): leaving the hover sub-menu with no tool ticked resets the filter so the
+        // settings collapse back to the single master toggle.
+        if currentPageView === hoverPreviewScroll {
+            let store = AppSettingsStore.shared
+            if store.hoverPreviewToolFilterEnabled && store.hoverPreviewDisabledTools.isEmpty {
+                store.hoverPreviewToolFilterEnabled = false
+            }
+        }
         let incoming = view(for: route)
         guard outgoing !== incoming else { return }
 
@@ -7675,6 +7761,326 @@ final class SettingsModalOverlayView: UIView {
     @objc private func stylusHoverPreviewChanged(_ sender: PencilSwitch) {
         onInteraction?(sender, sender.wasPressedByPencil)
         AppSettingsStore.shared.pencilHoverToolPreviewEnabled = sender.isOn
+    }
+
+
+    // MARK: - V200 (#34) „Strichvorschau beim Hovern" sub-menu
+
+    private func buildHoverPreviewPage() {
+        hoverPreviewScroll.alwaysBounceVertical = true
+        hoverMasterCard.backgroundColor = AppTheme.modeRest
+        hoverMasterCard.layer.cornerRadius = 22
+        hoverMasterCard.layer.cornerCurve = .continuous
+        hoverMasterCard.clipsToBounds = true
+        hoverPreviewScroll.addSubview(hoverMasterCard)
+
+        hoverMasterLabel.text = "Strichvorschau beim Hovern"
+        hoverMasterLabel.font = AppTheme.futuraDemi(15)
+        hoverMasterLabel.textColor = AppTheme.ink
+        hoverMasterLabel.adjustsFontSizeToFitWidth = true
+        hoverMasterLabel.minimumScaleFactor = 0.8
+        hoverMasterCard.addSubview(hoverMasterLabel)
+
+        hoverMasterSwitch.onTintColor = .systemGreen
+        hoverMasterSwitch.accessibilityLabel = "Strichvorschau beim Hovern"
+        hoverMasterSwitch.addTarget(self, action: #selector(hoverMasterSwitchChanged(_:)), for: .valueChanged)
+        hoverMasterCard.addSubview(hoverMasterSwitch)
+
+        // Kategorie „Auftauchen"
+        hoverAppearanceLabel.text = "AUFTAUCHEN"
+        hoverAppearanceLabel.font = AppTheme.futuraDemi(11.5)
+        hoverAppearanceLabel.textColor = AppTheme.muted
+        hoverPreviewScroll.addSubview(hoverAppearanceLabel)
+
+        let appearances = HoverPreviewAppearance.allCases
+        for (idx, item) in appearances.enumerated() {
+            let btn = RoundedActionButton(frame: .zero)
+            configureGroupedButton(btn,
+                                   title: item.hint.isEmpty ? item.title : "\(item.title) (\(item.hint))",
+                                   showsArrow: false,
+                                   maskedCorners: cornerMaskForRow(index: idx, count: appearances.count))
+            btn.tag = idx
+            btn.addTarget(self, action: #selector(hoverAppearanceTapped(_:)), for: .touchUpInside)
+            hoverPreviewScroll.addSubview(btn)
+            var div: UIView?
+            if idx > 0 {
+                let d = UIView()
+                d.backgroundColor = AppTheme.border
+                d.isUserInteractionEnabled = false
+                hoverPreviewScroll.addSubview(d)
+                div = d
+            }
+            hoverAppearanceButtons.append((item, btn, div))
+        }
+
+        // Kategorie „Sichtbarkeit"
+        hoverVisibilityLabel.text = "SICHTBARKEIT"
+        hoverVisibilityLabel.font = AppTheme.futuraDemi(11.5)
+        hoverVisibilityLabel.textColor = AppTheme.muted
+        hoverPreviewScroll.addSubview(hoverVisibilityLabel)
+
+        hoverVisibilityCard.backgroundColor = AppTheme.modeRest
+        hoverVisibilityCard.layer.cornerRadius = 22
+        hoverVisibilityCard.layer.cornerCurve = .continuous
+        hoverVisibilityCard.clipsToBounds = true
+        hoverPreviewScroll.addSubview(hoverVisibilityCard)
+
+        hoverVisibilityTitle.text = "Deckkraft"
+        hoverVisibilityTitle.font = AppTheme.futuraDemi(15)
+        hoverVisibilityTitle.textColor = AppTheme.ink
+        hoverVisibilityCard.addSubview(hoverVisibilityTitle)
+
+        hoverVisibilityValue.font = AppTheme.futuraDemi(15)
+        hoverVisibilityValue.textColor = AppTheme.muted
+        hoverVisibilityValue.textAlignment = .right
+        hoverVisibilityCard.addSubview(hoverVisibilityValue)
+
+        hoverVisibilitySlider.minimumValue = 1
+        hoverVisibilitySlider.maximumValue = 4
+        hoverVisibilitySlider.isContinuous = true
+        hoverVisibilitySlider.tintColor = AppTheme.penSelection
+        hoverVisibilitySlider.addTarget(self, action: #selector(hoverVisibilityChanged(_:)), for: .valueChanged)
+        hoverVisibilityCard.addSubview(hoverVisibilitySlider)
+
+        hoverVisibilityHint.text = "Betrifft nur Stift, Draw Shape und Formen."
+        hoverVisibilityHint.font = AppTheme.futuraMedium(12.5)
+        hoverVisibilityHint.textColor = AppTheme.muted
+        hoverVisibilityHint.numberOfLines = 2
+        hoverVisibilityCard.addSubview(hoverVisibilityHint)
+
+        // Filter
+        hoverFilterCard.backgroundColor = AppTheme.modeRest
+        hoverFilterCard.layer.cornerRadius = 22
+        hoverFilterCard.layer.cornerCurve = .continuous
+        hoverFilterCard.clipsToBounds = true
+        hoverPreviewScroll.addSubview(hoverFilterCard)
+
+        hoverFilterTitle.text = "Nur mit bestimmten Werkzeugen"
+        hoverFilterTitle.font = AppTheme.futuraDemi(15)
+        hoverFilterTitle.textColor = AppTheme.ink
+        hoverFilterTitle.numberOfLines = 2
+        hoverFilterCard.addSubview(hoverFilterTitle)
+
+        hoverFilterSwitch.onTintColor = .systemGreen
+        hoverFilterSwitch.accessibilityLabel = "Nur mit bestimmten Werkzeugen"
+        hoverFilterSwitch.addTarget(self, action: #selector(hoverFilterSwitchChanged(_:)), for: .valueChanged)
+        hoverFilterCard.addSubview(hoverFilterSwitch)
+
+        hoverFilterHint.text = "Welche Werkzeuge sollen keine Strichvorschau haben?"
+        hoverFilterHint.font = AppTheme.futuraMedium(13)
+        hoverFilterHint.textColor = AppTheme.muted
+        hoverFilterHint.numberOfLines = 2
+        hoverFilterCard.addSubview(hoverFilterHint)
+
+        for (idx, tool) in HoverPreviewTool.allCases.enumerated() {
+            let card = UIView()
+            card.backgroundColor = AppTheme.modeRest
+            card.layer.cornerRadius = 0
+            card.clipsToBounds = true
+            hoverFilterCard.addSubview(card)
+
+            let icon = UIImageView()
+            if let image = UIImage(named: tool.assetName, in: .module, compatibleWith: nil) {
+                icon.image = image.withRenderingMode(.alwaysTemplate)
+                icon.tintColor = AppTheme.ink
+            }
+            icon.contentMode = .scaleAspectFit
+            card.addSubview(icon)
+
+            let label = UILabel()
+            label.text = tool.title
+            label.font = AppTheme.futuraDemi(15)
+            label.textColor = AppTheme.ink
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.8
+            card.addSubview(label)
+
+            let toggle = PencilSwitch(frame: .zero)
+            toggle.onTintColor = .systemGreen
+            toggle.accessibilityLabel = tool.title
+            toggle.tag = idx
+            toggle.addTarget(self, action: #selector(hoverToolToggleChanged(_:)), for: .valueChanged)
+            card.addSubview(toggle)
+
+            let divider = UIView()
+            divider.backgroundColor = AppTheme.border
+            divider.isUserInteractionEnabled = false
+            hoverFilterCard.addSubview(divider)
+
+            hoverToolRows.append((tool, card, icon, label, toggle, divider))
+        }
+    }
+
+    /// V200 (#34): the tool list replaces the „Nur mit bestimmten Werkzeugen" toggle row.
+    private var hoverToolListVisible: Bool {
+        let store = AppSettingsStore.shared
+        return store.pencilHoverToolPreviewEnabled &&
+            store.hoverPreviewToolFilterEnabled &&
+            !store.hoverPreviewDisabledTools.isEmpty
+    }
+
+    /// Re-evaluates which sub-controls are visible: master off -> everything below is dimmed.
+    private func refreshHoverPreviewPage() {
+        let store = AppSettingsStore.shared
+        hoverMasterSwitch.isOn = store.pencilHoverToolPreviewEnabled
+        let masterOn = store.pencilHoverToolPreviewEnabled
+        // When “Nur mit bestimmten Werkzeugen” is on, the toggle row disappears and the list shows.
+        let filterOn = masterOn && store.hoverPreviewToolFilterEnabled
+        // No tool ticked = no restriction -> the sub-menu falls back to just the master toggle.
+        let showToolList = hoverToolListVisible
+        hoverFilterSwitch.isOn = store.hoverPreviewToolFilterEnabled
+
+        for item in hoverAppearanceButtons {
+            item.button.showsCheckmark = (item.value == store.hoverPreviewAppearance)
+        }
+        let step = max(1, min(4, Int((Float(store.hoverPreviewVisibilityPercent) / 25).rounded())))
+        hoverVisibilitySlider.value = Float(step)
+        hoverVisibilityValue.text = "\(store.hoverPreviewVisibilityPercent) %"
+
+        for part in [hoverAppearanceLabel, hoverMasterCard] { part.alpha = 1 }
+        var dimmedViews: [UIView] = [hoverAppearanceLabel, hoverVisibilityLabel, hoverVisibilityCard]
+        dimmedViews.append(contentsOf: hoverAppearanceButtons.map { $0.button })
+        dimmedViews.append(contentsOf: hoverAppearanceButtons.compactMap { $0.divider })
+        dimmedViews.append(hoverFilterCard)
+        for v in dimmedViews {
+            v.alpha = masterOn ? 1 : 0.42
+            v.isUserInteractionEnabled = masterOn
+        }
+        hoverFilterHint.isHidden = !filterOn || showToolList
+        hoverFilterSwitch.isHidden = showToolList
+        hoverFilterTitle.isHidden = showToolList
+        hoverToolRows.forEach { row in
+            row.card.isHidden = !showToolList
+            row.divider.isHidden = !showToolList
+            row.toggle.isOn = store.hoverPreviewDisabledTools.contains(row.tool)
+            row.card.alpha = masterOn ? 1 : 0.42
+            row.icon.alpha = masterOn ? 1 : 0.6
+        }
+        hoverMasterCard.alpha = 1
+        hoverMasterSwitch.isEnabled = store.isApplePencilConnected
+        setNeedsLayoutRefresh()
+    }
+
+    /// `SettingsModalOverlayView` is a plain UIView (`view` is the route lookup here), so a
+    /// refresh only has to schedule its own next layout pass.
+    private func setNeedsLayoutRefresh() {
+        setNeedsLayout()
+    }
+
+    private func layoutHoverPreviewPage(in bounds: CGRect, pad: CGFloat, listW: CGFloat,
+                                        rowH: CGFloat, switchRowH: CGFloat,
+                                        switchW: CGFloat, switchH: CGFloat) {
+        let w = bounds.width
+        let h = bounds.height
+        let headerMaxW = max(80, listW - 24)
+        var y: CGFloat = 20
+        func headerHeight(_ lbl: UILabel) -> CGFloat {
+            max(16, ceil(lbl.sizeThatFits(CGSize(width: headerMaxW, height: 120)).height))
+        }
+        let textMaxW = max(80, listW - 17 - switchW - 28)
+
+        // Master toggle
+        hoverMasterCard.frame = CGRect(x: pad, y: y, width: listW, height: switchRowH)
+        hoverMasterLabel.frame = CGRect(x: 17, y: 0, width: textMaxW, height: switchRowH)
+        hoverMasterSwitch.frame = CGRect(x: listW - 14 - switchW,
+                                         y: round((switchRowH - switchH) * 0.5),
+                                         width: switchW, height: switchH)
+        y += switchRowH + 22
+
+        // Auftauchen
+        let apHdrH = headerHeight(hoverAppearanceLabel)
+        hoverAppearanceLabel.frame = CGRect(x: pad + 12, y: y, width: headerMaxW, height: apHdrH)
+        y += apHdrH + 8
+        for (idx, item) in hoverAppearanceButtons.enumerated() {
+            item.button.setRestingFrame(CGRect(x: pad, y: y, width: listW, height: rowH))
+            item.divider?.frame = CGRect(x: pad, y: y - 0.5, width: listW, height: 0.6)
+            y += rowH
+            _ = idx
+        }
+        y += 22
+
+        // Sichtbarkeit
+        let visHdrH = headerHeight(hoverVisibilityLabel)
+        hoverVisibilityLabel.frame = CGRect(x: pad + 12, y: y, width: headerMaxW, height: visHdrH)
+        y += visHdrH + 8
+        let visCardH: CGFloat = 118
+        hoverVisibilityCard.frame = CGRect(x: pad, y: y, width: listW, height: visCardH)
+        hoverVisibilityTitle.frame = CGRect(x: 17, y: 16, width: max(60, listW - 120), height: 22)
+        hoverVisibilityValue.frame = CGRect(x: listW - 110, y: 16, width: 93, height: 22)
+        hoverVisibilitySlider.frame = CGRect(x: 17, y: 42, width: max(60, listW - 34), height: 28)
+        hoverVisibilityHint.frame = CGRect(x: 17, y: 78, width: max(60, listW - 34), height: 32)
+        y += visCardH + 22
+
+        // Werkzeug-Filter
+        let filterHdrH = headerHeight(hoverFilterTitle)
+        let hintH = ceil(hoverFilterHint.sizeThatFits(CGSize(width: textMaxW, height: 80)).height)
+        let showToolList = hoverToolListVisible
+        let filterCardH: CGFloat = switchRowH + hintH + 14 + (showToolList ? rowH * CGFloat(hoverToolRows.count) : 0)
+        hoverFilterCard.frame = CGRect(x: pad, y: y, width: listW, height: filterCardH)
+        hoverFilterTitle.frame = CGRect(x: 17, y: round((switchRowH - max(22, filterHdrH)) * 0.5),
+                                        width: max(80, textMaxW - 20), height: max(22, filterHdrH))
+        hoverFilterSwitch.frame = CGRect(x: listW - 14 - switchW,
+                                         y: round((switchRowH - switchH) * 0.5),
+                                         width: switchW, height: switchH)
+        hoverFilterHint.frame = CGRect(x: 17, y: switchRowH + 14, width: textMaxW, height: hintH)
+        var rowY = switchRowH + hintH + 14
+        let iconSize: CGFloat = 22
+        for (idx, row) in hoverToolRows.enumerated() {
+            row.card.frame = CGRect(x: 0, y: rowY, width: listW, height: rowH)
+            row.icon.frame = CGRect(x: 17, y: round((rowH - iconSize) * 0.5),
+                                    width: iconSize, height: iconSize)
+            row.label.frame = CGRect(x: 17 + iconSize + 12, y: 0,
+                                     width: max(60, listW - 17 - iconSize - 12 - switchW - 28),
+                                     height: rowH)
+            row.toggle.frame = CGRect(x: listW - 14 - switchW,
+                                      y: round((rowH - switchH) * 0.5),
+                                      width: switchW, height: switchH)
+            row.divider.frame = CGRect(x: 0, y: rowY - 0.5, width: listW, height: 0.6)
+            row.divider.isHidden = !showToolList || idx == 0
+            rowY += rowH
+        }
+        y += filterCardH + 24
+        hoverPreviewScroll.contentSize = CGSize(width: w, height: max(h + 1, y))
+    }
+
+    @objc private func openHoverPreviewSubpage() {
+        onInteraction?(stylusHoverPreviewRow, stylusHoverPreviewRow.wasPressedByPencil)
+        refreshHoverPreviewPage()
+        navigate(to: .hoverPreview, forward: true)
+    }
+
+    @objc private func hoverMasterSwitchChanged(_ sender: PencilSwitch) {
+        AppSettingsStore.shared.pencilHoverToolPreviewEnabled = sender.isOn
+        refreshHoverPreviewPage()
+    }
+
+    @objc private func hoverAppearanceTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        let all = HoverPreviewAppearance.allCases
+        guard all.indices.contains(sender.tag) else { return }
+        AppSettingsStore.shared.hoverPreviewAppearance = all[sender.tag]
+        refreshHoverPreviewPage()
+    }
+
+    @objc private func hoverVisibilityChanged(_ sender: UISlider) {
+        let step = max(1, min(4, Int(sender.value.rounded())))
+        sender.value = Float(step)
+        AppSettingsStore.shared.hoverPreviewVisibilityPercent = step * 25
+        hoverVisibilityValue.text = "\(step * 25) %"
+    }
+
+    @objc private func hoverFilterSwitchChanged(_ sender: PencilSwitch) {
+        AppSettingsStore.shared.hoverPreviewToolFilterEnabled = sender.isOn
+        refreshHoverPreviewPage()
+    }
+
+    @objc private func hoverToolToggleChanged(_ sender: PencilSwitch) {
+        let tools = HoverPreviewTool.allCases
+        guard tools.indices.contains(sender.tag) else { return }
+        var set = AppSettingsStore.shared.hoverPreviewDisabledTools
+        if sender.isOn { set.insert(tools[sender.tag]) } else { set.remove(tools[sender.tag]) }
+        AppSettingsStore.shared.hoverPreviewDisabledTools = set
+        refreshHoverPreviewPage()
     }
 
     @objc private func sensitivityOptionTapped(_ sender: RoundedActionButton) {

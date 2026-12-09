@@ -876,6 +876,14 @@ enum DynamicCurveGeometry {
         }
 
         corners = sanitizedElbowCorners(corners, collapseCollinear: true)
+        // V200 (#40): a 2-point "elbow" from a wobbly freehand stroke rendered as a plain line and
+        // lost the orthogonal character the user intended. Reject the degenerate result so the
+        // caller falls back to a Dynamic Curve instead of a fake straight connector.
+        if corners.count == 2 {
+            let ddx = abs(corners[1].x - corners[0].x)
+            let ddy = abs(corners[1].y - corners[0].y) * aspect
+            if min(ddx, ddy) > 0.012 { return nil }
+        }
         guard corners.count >= 2 else { return nil }
         return InkShape(kind: .dynamicElbow,
                         start: corners[0],

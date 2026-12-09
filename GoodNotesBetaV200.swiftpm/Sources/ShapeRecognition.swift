@@ -233,6 +233,27 @@ enum ShapeRecognition {
         return verts
     }
 
+    /// V200 (#40): How many corners of a closed polygon are actually crisp (>= `degrees`)?
+    /// A deliberately squared-off rectangle has four; a sloppily closed oval/rounded blob has
+    /// none or two. This separates "hand corner" from "curved outline" instead of relying on
+    /// a single geometric threshold.
+    private static func crispCornerCount(_ verts: [CGPoint], degrees: CGFloat = 30) -> Int {
+        guard verts.count >= 3 else { return 0 }
+        let minTurn = degrees * .pi / 180
+        var count = 0
+        for i in 0..<verts.count {
+            let prev = verts[(i - 1 + verts.count) % verts.count]
+            let curr = verts[i]
+            let next = verts[(i + 1) % verts.count]
+            let ax = curr.x - prev.x, ay = curr.y - prev.y
+            let bx = next.x - curr.x, by = next.y - curr.y
+            guard hypot(ax, ay) > 0.0001, hypot(bx, by) > 0.0001 else { continue }
+            let turn = abs(atan2(ax * by - ay * bx, ax * bx + ay * by))
+            if turn >= minTurn { count += 1 }
+        }
+        return count
+    }
+
     /// Finds the maximum-area inscribed triangle on a uniformly resampled closed loop
     /// and refines its 3 vertices locally, then evaluates exact physical boundary error.
     /// Reliable even when a hand-drawn triangle has slightly rounded corners or overdrawn seam.
@@ -560,6 +581,18 @@ enum ShapeRecognition {
 
     /// Snaps recognized Draw & Hold lines, rectangles, ovals, and individual
     /// polyline segments to exact 90° horizontal/vertical angles when close.
+    /// V200 (#32): The thicker the stroke, the more of the drawn line is covered by ink — a
+    /// snap that is visible on a hairline is invisible on a thick marker. The tolerance
+    /// therefore grows with the physical stroke width instead of being a fixed point value.
+    static func widthAwareSnapTolerance(strokeWidthMM: CGFloat,
+                                        pageWidth: CGFloat,
+                                        basePoints: CGFloat = 11.5) -> CGFloat {
+        let safePageW = max(120, pageWidth)
+        let strokePt = max(0.5, strokeWidthMM / max(0.01, InkGeometry.pageWidthMM) * safePageW)
+        // Base tolerance plus roughly one stroke width of extra slack.
+        return basePoints + strokePt * 1.15
+    }
+
     static func snapRightAngles(_ shape: InkShape,
                                 thresholdDegrees: CGFloat = 8,
                                 pageWidth: CGFloat = 720,
@@ -718,8 +751,13 @@ enum ShapeRecognition {
         for i in 1..<points.count { pathLength += distance(points[i], points[i - 1]) }
         let rawEndDist = distance(points[0], points[points.count - 1])
         // V191 (#2): ONLY produce a closed/filled shape when the stroke ends DIRECTLY on
-        // the start point (<= 2.6 pt, capped at 3.5% of shape size) — never beside it!
-        let maxCloseDist = min(size * 0.035, 2.6 / pageWidth)
+        // the start point — never beside it.
+        // V200 (#40): the allowed gap now scales with the shape. A hand-drawn circle of 400 pt
+        // diameter lands 4–5 pt off its own start point far more often than a 40 pt square, and
+        // the old hard 2.6 pt cap rejected those big shapes while still accepting tiny sloppy
+        // ones. The upper bound keeps "ends beside the start" a hard no.
+        let sizeScaledClose = size * 0.032
+        let maxCloseDist = min(max(2.6 / pageWidth, sizeScaledClose), 7.0 / pageWidth)
         let trimmed = rawEndDist <= maxCloseDist
             ? trimClosedOvershoot(points, size: size)
             : points
@@ -758,7 +796,9 @@ enum ShapeRecognition {
 
             // 1. Concave custom shapes (stars, arrows, L-shapes, crosses, hearts, crescents):
             // NEVER force concave shapes into rectangles or ovals!
-            if solidity < 0.865 {
+            // V200 (#40): threshold aligned with the rect/oval gate above so there is no gap
+            // between "too concave for rect/oval" and "concave branch".
+            if solidity < 0.855 {
                 let concaveVerts = cleanClosedPolygonVertices(
                     trimmed, size: size, pageWidth: pageWidth,
                     rdpFactor: 0.025, minTurnDegrees: 18)
@@ -768,10 +808,14 @@ enum ShapeRecognition {
             }
 
             // 2. Evaluate all candidate convex models in identical `distance / size` units.
-            let rectFit = solidity >= 0.88
+            // V200 (#40): a hand-drawn rectangle or oval routinely comes back with one corner
+            // slightly dented (solidity ~0.86), which used to drop BOTH models and fall back to
+            // an arbitrary polygon. The gate is a little looser now — the per-model corner/edge
+            // evidence below still rejects real concave shapes (stars, L-shapes, arrows).
+            let rectFit = solidity >= 0.855
                 ? rectangle(uniform, polyArea: polyArea, size: size, pageWidth: pageWidth, end: end)
                 : nil
-            let ovalFit = solidity >= 0.88
+            let ovalFit = solidity >= 0.855
                 ? fitOrientedOval(uniform, polyArea: polyArea, size: size)
                 : nil
             let triFit = fitTriangle(uniform, size: size)
@@ -803,21 +847,12 @@ enum ShapeRecognition {
             if polyVerts.count >= 5 {
                 let ovalErr = ovalFit?.physMeanErr ?? .greatestFiniteMagnitude
                 let rectErr = rectFit?.meanErr ?? .greatestFiniteMagnitude
-                // Count how many vertices have genuinely crisp polygon corners (>= 30°).
-                var crispCorners = 0
-                for i in 0..<polyVerts.count {
-                    let prev = polyVerts[(i - 1 + polyVerts.count) % polyVerts.count]
-                    let curr = polyVerts[i]
-                    let next = polyVerts[(i + 1) % polyVerts.count]
-                    let ax = curr.x - prev.x, ay = curr.y - prev.y
-                    let bx = next.x - curr.x, by = next.y - curr.y
-                    let turn = abs(atan2(ax * by - ay * bx, ax * bx + ay * by))
-                    if turn >= 30 * .pi / 180 { crispCorners += 1 }
-                }
+                // V200 (#40): shared crisp-corner measure (see `crispCornerCount`).
+                let crispCorners = crispCornerCount(polyVerts)
                 if crispCorners >= 4,
-                   polyErr.mean < 0.036,
-                   polyErr.mean < ovalErr * 0.68,
-                   (rectFit == nil || polyErr.mean < rectErr * 0.68) {
+                   polyErr.mean < 0.040,
+                   polyErr.mean < ovalErr * 0.72,
+                   (rectFit == nil || polyErr.mean < rectErr * 0.72) {
                     return closedPolyline(polyVerts)
                 }
             } else if polyVerts.count == 4, rectFit == nil {
@@ -832,9 +867,16 @@ enum ShapeRecognition {
             // 5. Direct Rectangle vs Oriented Oval/Circle showdown using physical distance,
             //    area-fill ratio (rect ~0.95 vs oval ~0.785), and 4-corner coverage.
             if let rectFit, let ovalFit {
+                // V200 (#40): a hand-drawn square and a hand-drawn circle are closest to each
+                // other exactly when both fits are mediocre. The decisive evidence is the
+                // CORNERS: four crisp polygon corners mean the user meant a rectangle, a
+                // smooth outline means an oval. That evidence now breaks the tie.
+                let crispQuad = polyVerts.count == 4 && crispCornerCount(polyVerts) == 4
+                let crispBias: CGFloat = crispQuad ? 0.006 : 0
                 let rectScore = rectFit.meanErr
                     + max(0, 0.89 - rectFit.areaFill) * 0.18
                     + max(0, rectFit.avgCornerRatio - 0.10) * 0.25
+                    - crispBias
                 let ovalScore = ovalFit.physMeanErr
                     + abs(rectFit.areaFill - 0.785) * 0.14
                 return rectScore <= ovalScore ? rectFit.shape : ovalFit.shape

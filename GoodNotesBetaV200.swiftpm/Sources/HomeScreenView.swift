@@ -2066,7 +2066,13 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
               let pdfPage = doc.page(at: 1) else { return nil }
         let box = pdfPage.getBoxRect(.mediaBox)
         guard box.width > 1, box.height > 1 else { return nil }
-        let targetScale = min(3.0, 2600.0 / max(box.width, box.height))
+        // V200 (#11): import at the same ~300 dpi as every other PDF path — the old
+        // `min(3.0, 2600 / side)` ceiling turned an A4 sheet into a ~216 dpi raster that
+        // looked soft as soon as the page was zoomed.
+        let targetDPI: CGFloat = 300
+        let maxSide: CGFloat = 4400
+        let targetScale = min(max(2.6, targetDPI / 72.0),
+                              maxSide / max(1, max(box.width, box.height)))
         let size = CGSize(width: round(box.width * targetScale), height: round(box.height * targetScale))
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1

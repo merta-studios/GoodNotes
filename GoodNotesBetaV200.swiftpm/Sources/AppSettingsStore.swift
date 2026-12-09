@@ -12,6 +12,78 @@ enum StylusInputMode: String, CaseIterable {
     }
 }
 
+/// V200 (#34): „Auftauchen" — how long the Apple Pencil must hover still before the stroke
+/// preview appears. The parenthetical durations are hints shown in the settings UI.
+enum HoverPreviewAppearance: String, CaseIterable {
+    case immediate = "immediate"
+    case delayed = "delayed"
+    case slow = "slow"
+    case slowest = "slowest"
+    case onSecondHover = "onSecondHover"
+
+    var title: String {
+        switch self {
+        case .immediate: return "Sofort"
+        case .delayed: return "Verzögert"
+        case .slow: return "Langsam"
+        case .slowest: return "Am Langsamsten"
+        case .onSecondHover: return "Erst nach erneutem Hover"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .immediate: return ""
+        case .delayed: return "0,25 s"
+        case .slow: return "0,5 s"
+        case .slowest: return "1 s"
+        case .onSecondHover: return "erneut hovern"
+        }
+    }
+
+    /// Delay (seconds) the pencil has to stay still before the preview fades in.
+    /// `.onSecondHover` is handled separately (it needs a hover cancel in between).
+    var delay: TimeInterval {
+        switch self {
+        case .immediate: return 0
+        case .delayed: return 0.25
+        case .slow: return 0.5
+        case .slowest: return 1.0
+        case .onSecondHover: return 0
+        }
+    }
+}
+
+/// V200 (#34): Tools that can own a hover stroke preview. Used by the
+/// „Nur mit bestimmten Werkzeugen" exclusion list.
+enum HoverPreviewTool: String, CaseIterable {
+    case pen, highlighter, crayon, tape, drawShape, forms, laser
+
+    var title: String {
+        switch self {
+        case .pen: return "Stift"
+        case .highlighter: return "Textmarker"
+        case .crayon: return "Buntstift"
+        case .tape: return "Tape"
+        case .drawShape: return "Draw Shape"
+        case .forms: return "Formen"
+        case .laser: return "Laser Pointer"
+        }
+    }
+
+    var assetName: String {
+        switch self {
+        case .pen: return "BWPenBlack"
+        case .highlighter: return "BWHighlighterBlack"
+        case .crayon: return "BWPencilBlack"
+        case .tape: return "BWTapeBlack"
+        case .drawShape: return "BWDrawShapeBlack"
+        case .forms: return "BWFormsToolBlack"
+        case .laser: return "BWLaserBlack"
+        }
+    }
+}
+
 enum StylusSensitivity: String, CaseIterable {
     case low = "low"
     case medium = "medium"
@@ -364,6 +436,11 @@ final class AppSettingsStore {
         static let pencilProShadowEnabled = "goodnotes.settings.pencilProShadowEnabled"
         static let visiblePenTools = "goodnotes.pen.visibleTools"
         static let pullToAddPage = "goodnotes.settings.pullToAddPage"
+        // V200 (#34): extended stroke-preview settings.
+        static let hoverPreviewAppearance = "goodnotes.settings.hoverPreviewAppearance"
+        static let hoverPreviewVisibility = "goodnotes.settings.hoverPreviewVisibility"
+        static let hoverPreviewToolFilterEnabled = "goodnotes.settings.hoverPreviewToolFilterEnabled"
+        static let hoverPreviewDisabledTools = "goodnotes.settings.hoverPreviewDisabledTools"
     }
 
     private let defaults: UserDefaults
@@ -390,6 +467,60 @@ final class AppSettingsStore {
             defaults.set(pencilHoverToolPreviewEnabled, forKey: Keys.pencilHoverToolPreviewEnabled)
             NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         }
+    }
+
+    /// V200 (#34): „Auftauchen" — delay before the hover stroke preview appears.
+    var hoverPreviewAppearance: HoverPreviewAppearance {
+        didSet {
+            guard oldValue != hoverPreviewAppearance else { return }
+            defaults.set(hoverPreviewAppearance.rawValue, forKey: Keys.hoverPreviewAppearance)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    /// V200 (#34): „Sichtbarkeit" — opacity step of the hover dot in percent (25/50/75/100).
+    var hoverPreviewVisibilityPercent: Int {
+        didSet {
+            let clamped = min(100, max(25, hoverPreviewVisibilityPercent))
+            if clamped != hoverPreviewVisibilityPercent {
+                hoverPreviewVisibilityPercent = clamped
+                return
+            }
+            guard oldValue != hoverPreviewVisibilityPercent else { return }
+            defaults.set(hoverPreviewVisibilityPercent, forKey: Keys.hoverPreviewVisibility)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var hoverPreviewVisibility: CGFloat { CGFloat(hoverPreviewVisibilityPercent) / 100.0 }
+
+    /// V200 (#34): „Nur mit bestimmten Werkzeugen" — when on, the tools in
+    /// `hoverPreviewDisabledTools` get no stroke preview at all.
+    var hoverPreviewToolFilterEnabled: Bool {
+        didSet {
+            guard oldValue != hoverPreviewToolFilterEnabled else { return }
+            defaults.set(hoverPreviewToolFilterEnabled, forKey: Keys.hoverPreviewToolFilterEnabled)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    /// Tools that should NOT show a stroke preview (only honoured while the filter is on).
+    var hoverPreviewDisabledTools: Set<HoverPreviewTool> {
+        didSet {
+            guard oldValue != hoverPreviewDisabledTools else { return }
+            defaults.set(hoverPreviewDisabledTools.map(\.rawValue).sorted(),
+                         forKey: Keys.hoverPreviewDisabledTools)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    /// Returns whether the hover preview is allowed for `tool` (ignores the master toggle).
+    func hoverPreviewAllowed(for tool: HoverPreviewTool?) -> Bool {
+        guard let tool else { return true }
+        guard hoverPreviewToolFilterEnabled else { return true }
+        // Nothing ticked = no restriction (the sub-menu collapses back to the master row).
+        guard !hoverPreviewDisabledTools.isEmpty else { return true }
+        return !hoverPreviewDisabledTools.contains(tool)
     }
 
     var pencilDoubleTapAction: PencilActionOption {
@@ -501,6 +632,22 @@ final class AppSettingsStore {
         }
         self.pencilHoverToolPreviewEnabled = defaults.object(forKey: Keys.pencilHoverToolPreviewEnabled) == nil
             ? true : defaults.bool(forKey: Keys.pencilHoverToolPreviewEnabled)
+        if let raw = defaults.string(forKey: Keys.hoverPreviewAppearance),
+           let appearance = HoverPreviewAppearance(rawValue: raw) {
+            self.hoverPreviewAppearance = appearance
+        } else {
+            self.hoverPreviewAppearance = .immediate
+        }
+        if defaults.object(forKey: Keys.hoverPreviewVisibility) == nil {
+            self.hoverPreviewVisibilityPercent = 100
+        } else {
+            self.hoverPreviewVisibilityPercent = min(100, max(25, defaults.integer(forKey: Keys.hoverPreviewVisibility)))
+        }
+        self.hoverPreviewToolFilterEnabled =
+            defaults.object(forKey: Keys.hoverPreviewToolFilterEnabled) == nil
+            ? false : defaults.bool(forKey: Keys.hoverPreviewToolFilterEnabled)
+        let disabledRaw = defaults.stringArray(forKey: Keys.hoverPreviewDisabledTools) ?? []
+        self.hoverPreviewDisabledTools = Set(disabledRaw.compactMap(HoverPreviewTool.init(rawValue:)))
         if let rawDT = defaults.string(forKey: Keys.pencilDoubleTapAction),
            let dt = PencilActionOption.migrateLegacyDoubleTap(rawDT) {
             self.pencilDoubleTapAction = dt
@@ -587,6 +734,10 @@ final class AppSettingsStore {
         lassoPencilProRotationEnabled = true
         stylusSensitivity = .medium
         pencilHoverToolPreviewEnabled = true
+        hoverPreviewAppearance = .immediate
+        hoverPreviewVisibilityPercent = 100
+        hoverPreviewToolFilterEnabled = false
+        hoverPreviewDisabledTools = []
         pencilDoubleTapAction = .switchEraserAndLastTool
         pencilProSqueezeAction = .showToolPalette
         pencilProHapticsEnabled = true

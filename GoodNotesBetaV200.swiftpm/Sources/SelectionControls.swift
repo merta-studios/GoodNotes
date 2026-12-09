@@ -59,8 +59,19 @@ enum SelectionGlyph {
             }.withRenderingMode(.alwaysOriginal)
         }
         if action == .fold || action == .unfold {
-            return UIImage(named: action == .fold ? "NoteFold" : "NoteUnfold",
-                           in: .module, compatibleWith: nil)
+            // V200 (#39): scaled down to the same optical size as every other Lasso icon —
+            // the raw asset used to fill the button and get clipped by its circle.
+            guard let raw = UIImage(named: action == .fold ? "NoteFold" : "NoteUnfold",
+                                    in: .module, compatibleWith: nil) else { return nil }
+            let side: CGFloat = 21
+            let format = UIGraphicsImageRendererFormat.default()
+            format.opaque = false
+            return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
+                let ratio = raw.size.width / max(1, raw.size.height)
+                var w = side, h = side
+                if ratio > 1 { h = side / ratio } else if ratio > 0 { w = side * ratio }
+                raw.draw(in: CGRect(x: (side - w) * 0.5, y: (side - h) * 0.5, width: w, height: h))
+            }.withRenderingMode(.alwaysOriginal)
         }
         if action == .strokeSettings { return UIImage(named: "B05Thickness", in: .module, compatibleWith: nil) }
         if action == .pointsMode || action == .convertTableToLines {
