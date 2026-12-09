@@ -381,7 +381,13 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
         let rawName = (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = rawName.isEmpty ? "Unbenanntes Notizbuch" : rawName
         let tpl = selectedPaperTemplate
-        let coverDesc = selectedCover
+        // V200 (#29): a cover is mandatory when creating a notebook — „Ohne Umschlag" silently
+        // falls back to the last used real cover instead of creating a coverless book.
+        var coverDesc = selectedCover
+        if coverDesc.isNoCover {
+            let fallback = CoverTemplateStore.shared.lastUsedCover
+            coverDesc = fallback.isNoCover ? (CoverTemplateStore.shared.defaultCover) : fallback
+        }
         DocumentLibraryStore.shared.lastUsedNotebookTemplate = tpl
         PageTemplateStore.shared.recordUsed(tpl)
         CoverTemplateStore.shared.recordUsed(coverDesc)

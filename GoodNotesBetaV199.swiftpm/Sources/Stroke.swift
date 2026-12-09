@@ -806,9 +806,13 @@ struct NotebookPage: Codable {
     var strokes: [InkStroke] = []
     var isBookmarked: Bool = false
     var outlineTitle: String? = nil
+    /// V200 (#29): this page is the notebook cover (page 1). It keeps its full-bleed cover
+    /// template when the paper template of the other pages changes.
+    var isCoverPage: Bool = false
 
     private enum CodingKeys: String, CodingKey {
         case id, widthMillimeters, heightMillimeters, template, strokes, isBookmarked, outlineTitle
+        case isCoverPage
     }
 
     init(id: UUID = UUID(),
@@ -817,7 +821,8 @@ struct NotebookPage: Codable {
          template: PageTemplateDescriptor = .defaultBlankA5,
          strokes: [InkStroke] = [],
          isBookmarked: Bool = false,
-         outlineTitle: String? = nil) {
+         outlineTitle: String? = nil,
+         isCoverPage: Bool = false) {
         self.id = id
         self.widthMillimeters = widthMillimeters
         self.heightMillimeters = heightMillimeters
@@ -825,9 +830,11 @@ struct NotebookPage: Codable {
         self.strokes = strokes
         self.isBookmarked = isBookmarked
         self.outlineTitle = outlineTitle
+        self.isCoverPage = isCoverPage
     }
 
-    init(id: UUID = UUID(), strokes: [InkStroke], template: PageTemplateDescriptor, isBookmarked: Bool = false, outlineTitle: String? = nil) {
+    init(id: UUID = UUID(), strokes: [InkStroke], template: PageTemplateDescriptor,
+         isBookmarked: Bool = false, outlineTitle: String? = nil, isCoverPage: Bool = false) {
         self.id = id
         self.widthMillimeters = template.widthMillimeters
         self.heightMillimeters = template.heightMillimeters
@@ -835,6 +842,7 @@ struct NotebookPage: Codable {
         self.strokes = strokes
         self.isBookmarked = isBookmarked
         self.outlineTitle = outlineTitle
+        self.isCoverPage = isCoverPage
     }
 
     init(from decoder: Decoder) throws {
@@ -846,6 +854,7 @@ struct NotebookPage: Codable {
         strokes = (try? c.decodeIfPresent([InkStroke].self, forKey: .strokes)) ?? []
         isBookmarked = (try? c.decodeIfPresent(Bool.self, forKey: .isBookmarked)) ?? false
         outlineTitle = try? c.decodeIfPresent(String.self, forKey: .outlineTitle)
+        isCoverPage = (try? c.decodeIfPresent(Bool.self, forKey: .isCoverPage)) ?? false
     }
 
     static func make(from template: PageTemplateDescriptor) -> NotebookPage {

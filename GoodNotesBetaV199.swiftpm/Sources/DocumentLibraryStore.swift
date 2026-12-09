@@ -842,6 +842,28 @@ final class DocumentLibraryStore: @unchecked Sendable {
     // MARK: - Create / Import Notebook
 
     @discardableResult
+    /// V200 (#29): builds the full-bleed cover template for page 1 out of the rendered cover
+    /// artwork, so the cover is a real first page instead of a separate artwork layer.
+    static func coverPageTemplate(from coverImage: UIImage) -> PageTemplateDescriptor? {
+        guard coverImage.size.width > 1, coverImage.size.height > 1 else { return nil }
+        let aspect = coverImage.size.height / coverImage.size.width
+        let widthMM = 148.0
+        let heightMM = max(40, min(400, widthMM * Double(aspect)))
+        let assetID = UUID()
+        ImageAssetStore.shared.register(coverImage, withID: assetID)
+        return PageTemplateDescriptor(
+            paperSize: .custom,
+            widthMillimeters: widthMM,
+            heightMillimeters: heightMM,
+            orientation: heightMM >= widthMM ? .portrait : .landscape,
+            pattern: .importedImage,
+            paperColor: .white,
+            importedImageID: assetID,
+            borderless: true,
+            lineWidthMultiplier: 1.0
+        )
+    }
+
     func createNotebook(name: String,
                         template: PageTemplateDescriptor,
                         coverImage: UIImage? = nil,
@@ -851,11 +873,32 @@ final class DocumentLibraryStore: @unchecked Sendable {
         let cleanName = sanitizeName(name)
         let now = Date()
         let docID = UUID()
-        let pagesToSave: [NotebookPage]
+        var pagesToSave: [NotebookPage]
         if let initialPages, !initialPages.isEmpty {
             pagesToSave = initialPages
         } else {
-            pagesToSave = [NotebookPage(strokes: [], template: template)]
+            // V200 (#29): every new notebook starts with TWO usable start pages. Only the cover
+            // page (page 1) is drawn from the cover template later on; page 2 is the first paper.
+            pagesToSave = [NotebookPage(strokes: [], template: template),
+                           NotebookPage(strokes: [], template: template)]
+        }
+        var hasCoverArtwork = (coverImage != nil)
+        // V200 (#29): page 1 of a freshly created notebook always IS its cover — a full-bleed
+        // cover template (no rules, no margin) so the cover can never be missing.
+        if initialPages == nil, let coverImage,
+           let coverTemplate = Self.coverPageTemplate(from: coverImage) {
+            var coverPage = NotebookPage(strokes: [], template: coverTemplate)
+            // V200 (#29): the cover page is protected like a real bound cover.
+            coverPage.isCoverPage = true
+            pagesToSave[0] = coverPage
+            // The cover lives only on page 1; the Home grid must keep using the cover artwork.
+            hasCoverArtwork = true
+        }
+        // V200 (#29): a notebook consists of its cover + at least one writable page, so
+        // deleting/dragging can never leave a cover-only book behind. That keeps the existing
+        // „at least one page" rule identical to „at least one paper page".
+        if coverImage != nil, initialPages == nil, pagesToSave.count < 2 {
+            pagesToSave.append(NotebookPage(strokes: [], template: template))
         }
         lastUsedNotebookTemplate = template
         PageTemplateStore.shared.recordUsed(template)
@@ -878,7 +921,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
             createdAt: now,
             updatedAt: now,
             pageCount: pagesToSave.count,
-            hasCover: coverImage != nil,
+            hasCover: hasCoverArtwork,
             coverAspectRatio: coverAspect,
             firstPageAspectRatio: firstAspect,
             lastClosedPageIndex: 0,

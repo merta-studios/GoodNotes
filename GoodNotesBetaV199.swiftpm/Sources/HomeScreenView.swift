@@ -220,7 +220,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
 
         lowerSheetView.layer.cornerRadius = 28
         lowerSheetView.layer.cornerCurve = .continuous
-        lowerSheetView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        // V200 (#10): the sheet is flush with the left screen edge — square there, rounded right.
+        lowerSheetView.layer.maskedCorners = [.layerMaxXMinYCorner]
         lowerSheetView.layer.shadowColor = UIColor.black.cgColor
         lowerSheetView.layer.shadowRadius = 18
         lowerSheetView.layer.shadowOffset = CGSize(width: 0, height: -4)
@@ -230,7 +231,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         lowerSheetTopHairline.isUserInteractionEnabled = false
         lowerSheetTopHairline.layer.cornerRadius = 28
         lowerSheetTopHairline.layer.cornerCurve = .continuous
-        lowerSheetTopHairline.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        lowerSheetTopHairline.layer.maskedCorners = [.layerMaxXMinYCorner]
         lowerSheetTopHairline.layer.borderWidth = 0.75
         lowerSheetTopHairline.backgroundColor = .clear
         lowerSheetView.addSubview(lowerSheetTopHairline)
