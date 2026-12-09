@@ -560,6 +560,18 @@ enum ShapeRecognition {
 
     /// Snaps recognized Draw & Hold lines, rectangles, ovals, and individual
     /// polyline segments to exact 90° horizontal/vertical angles when close.
+    /// V200 (#32): The thicker the stroke, the more of the drawn line is covered by ink — a
+    /// snap that is visible on a hairline is invisible on a thick marker. The tolerance
+    /// therefore grows with the physical stroke width instead of being a fixed point value.
+    static func widthAwareSnapTolerance(strokeWidthMM: CGFloat,
+                                        pageWidth: CGFloat,
+                                        basePoints: CGFloat = 11.5) -> CGFloat {
+        let safePageW = max(120, pageWidth)
+        let strokePt = max(0.5, strokeWidthMM / max(0.01, InkGeometry.pageWidthMM) * safePageW)
+        // Base tolerance plus roughly one stroke width of extra slack.
+        return basePoints + strokePt * 1.15
+    }
+
     static func snapRightAngles(_ shape: InkShape,
                                 thresholdDegrees: CGFloat = 8,
                                 pageWidth: CGFloat = 720,

@@ -5868,7 +5868,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     }
                 }
                 if recognized.kind != .line {
-                    recognized = ShapeRecognition.snapRightAngles(recognized, thresholdDegrees: 9)
+                    // V200 (#32): width-aware snap (thicker stroke = more slack, thinner = tighter).
+                    let drawWidthMM = page.strokes[index].appearance.widthMM
+                    recognized = ShapeRecognition.snapRightAngles(
+                        recognized,
+                        thresholdDegrees: 9,
+                        pageWidth: pageFrame.width,
+                        maxEndpointSnapPoints: ShapeRecognition.widthAwareSnapTolerance(
+                            strokeWidthMM: drawWidthMM, pageWidth: pageFrame.width, basePoints: 9.5))
                 }
                 let filteredAnchors: [CGPoint]
                 if recognized.kind == .line && alignEnabled {
@@ -9024,10 +9031,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V97 (#15): Dynamic Curve vertex drag with silent snapping (NO merge, NO Pencil haptics).
             if shape.vertices.indices.contains(handle) {
                 let isEndpoint = (handle == 0 || handle == shape.vertices.count - 1)
+                // V200 (#32): a thick stroke reaches much further than a thin one, so the
+                // magnetic radius follows the stroke width instead of snapping far too early.
+                let curveSnapTolerance = ShapeRecognition.widthAwareSnapTolerance(
+                    strokeWidthMM: original.appearance.widthMM, pageWidth: pageFrame.width)
                 let snapPt: CGPoint? = isEndpoint
                     ? DynamicCurveGeometry.snapEndpoint(
                         for: point, excluding: original.id, in: page.strokes,
-                        paperWidth: pageFrame.width, screenTolerance: 14)
+                        paperWidth: pageFrame.width, screenTolerance: curveSnapTolerance)
                     : nil
                 let dest = snapPt ?? point
                 shape.vertices[handle] = dest
@@ -9047,12 +9058,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     shape.end = updatedVerts.last ?? shape.end
                 } else {
                     let isEnd = (handle == grips.count - 1 && handle > 0)
+                    // V200 (#32): width-aware magnetic radius for elbow endpoints too.
+                    let elbowSnapTolerance = ShapeRecognition.widthAwareSnapTolerance(
+                        strokeWidthMM: original.appearance.widthMM, pageWidth: pageFrame.width)
                     let snapPt = DynamicCurveGeometry.snapEndpoint(
                         for: point, excluding: original.id, in: page.strokes,
-                        paperWidth: pageFrame.width, screenTolerance: 14)
+                        paperWidth: pageFrame.width, screenTolerance: elbowSnapTolerance)
                     let dest = snapPt ?? point
                     let updatedVerts = DynamicCurveGeometry.moveElbowEndpoint(
-                        corners: shape.vertices, isEnd: isEnd, to: dest)
+                        corners: shape.vertices, isEnd: isEnd, to: dest,
+                        snapThreshold: elbowSnapTolerance / max(1, pageFrame.width))
                     shape.vertices = updatedVerts
                     shape.start = updatedVerts.first ?? dest
                     shape.end = updatedVerts.last ?? dest
@@ -27143,7 +27158,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                fitted?.kind != .circle && fitted?.kind != .ellipse {
                 rawShape = polygon
             } else { rawShape = fitted ?? polygon }
-            shape = rawShape.map { ShapeRecognition.snapRightAngles($0, thresholdDegrees: 11, pageWidth: activeDrawW) }
+            // V200 (#32): the end-point snap tolerance now depends on the physical stroke width.
+            let holdWidthMM = self.page.strokes[index].appearance.widthMM
+            let snapTolerance = ShapeRecognition.widthAwareSnapTolerance(
+                strokeWidthMM: holdWidthMM, pageWidth: activeDrawW)
+            shape = rawShape.map {
+                ShapeRecognition.snapRightAngles($0, thresholdDegrees: 11,
+                                                 pageWidth: activeDrawW,
+                                                 maxEndpointSnapPoints: snapTolerance)
+            }
             if var recognizedShape = shape,
                recognizedShape.kind.supportsShapeSnapping {
                 let strokeTool = self.page.strokes[index].tool
