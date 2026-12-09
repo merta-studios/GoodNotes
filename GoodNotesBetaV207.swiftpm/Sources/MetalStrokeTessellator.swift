@@ -1201,8 +1201,13 @@ enum MetalStrokeTessellator {
                 : rawPoints
             let tapeRolls: [CGFloat]
             if appearance.straightTape && tapePoints.count > 1 {
-                let angle = atan2(tapePoints[1].y - tapePoints[0].y, tapePoints[1].x - tapePoints[0].x)
-                tapeRolls = [angle, angle]
+                // V207 (#35): line angle + Pencil-roll delta (spec „Standardrotation + Delta") —
+                // kept identical to the CG renderer in NotebookView so both paths agree.
+                let angle = atan2(tapePoints[1].y - tapePoints[0].y,
+                                  tapePoints[1].x - tapePoints[0].x)
+                let delta = appearance.reactToRotation
+                    ? -CGFloat(stroke.samples.last?.roll ?? 0) : 0
+                tapeRolls = [angle + delta, angle + delta]
             } else {
                 tapeRolls = TapeNib.stabilizedRolls(rolls)
             }

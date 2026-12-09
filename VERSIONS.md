@@ -1,4 +1,14 @@
-**Aktuelle Version: 206** (`VERSION` ist maßgeblich). **Home/Bar-UI-Bündel: Ordner-Fenster (#5), Zwischenablage-Zeile (#6), Tab-Längen-Animation (#7), Barrel-Dreh-Snap (#36), Lasso-Fold-Icon (#39)** — Runde 6 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+**Aktuelle Version: 207** (`VERSION` ist maßgeblich). **Tape-Gerade-Ausrichtung (#35), grünes App-Logo (#25), #23 + #28 als code-fertig verifiziert** — Runde 7 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+
+**#35 Tape „Gerade Linie":** Eval „beim Ansetzen wird die Linie jetzt immer gerade statt gedreht." Beweis: V200 erzwang im CG-Pfad `upright + π/2` als Roll — jede geradete Tape-Strich wurde **horizontal** gerendert, während der Metal-Tessellator (GPU-Referenz) schon den **Linienwinkel** `atan2(Δ)` nutzte — die beiden Pfade widersprachen sich. **Fix V207:** CG nutzt wie Metal den Linienwinkel + Roll-Delta (Spec „Standardrotation + Delta"), Metal bekommt dasselbe Delta → beide Pfade identisch, das Band liegt in Linienrichtung mit EINER festen Drehung. „Erst nach Loslassen bei ansatzweise gerader Linie" (V200) bleibt unverändert.
+
+**#25 App-Logo:** Eval „das ist das blaue, es sollte das grüne sein." **Fix V207:** `634FB38A-1934-4713-823E-58895DF789B6.png` aus dem BlattwerkIcons-Repo geholt, in die Slots 256/512/768 eingesetzt (blaues Logo ersetzt).
+
+**#23 Bar-1-Icons + #28 Menü:** Code-Verifikation: Tab-Pfeil/-Kreuz sind seit V197 Blattwerk (kein SF-Überschreiben in `updateAppearance`); „Dokument anpassen"/„Dokument bearbeiten" sind raus, Titel inline editierbar, alle verbleibenden Zeilen verkabelt (Home: rename/export/move/copy/paste/delete; Tab: Titel/neues Fenster/andere schließen). Beide → ✅ Code, Bestätigung beim Gesamt-Gerätetest.
+
+Kein iPad-Laufzeittest — Gerätebestätigung am Ende (Nutzer-Wunsch).
+
+**Version 206** (`VERSION` ist maßgeblich). **Home/Bar-UI-Bündel: Ordner-Fenster (#5), Zwischenablage-Zeile (#6), Tab-Längen-Animation (#7), Barrel-Dreh-Snap (#36), Lasso-Fold-Icon (#39)** — Runde 6 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
 
 **#5 Ordner erstellen:** Eval „Regenbogenkreis ist so groß, soll so groß wie die anderen sein. Icons sind immer noch nicht größer." **Fix V206:** Rainbow-Image 28 → **23** (exakt der `PenSwatchButton`-Punkt 23×23; Ring-Ecke 14.5, Deckkraft 62 % und neutral-grauer Ring aus V197 bleiben) und Ordner-Cover-Icon `0.44` → **0.50**.
 
