@@ -293,12 +293,14 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         multiSelectActionsScroll.isHidden = true
         addSubview(multiSelectActionsScroll)
 
+        // V197 (#9): Only FOUR actions fit the bar properly. Rotate and delete moved into the
+        // "Mehr" menu (same icon as Bar 2's right-most button), which keeps every action reachable
+        // without a cramped fifth slot.
         let actionSpecs: [(asset: String, fallback: String, title: String, destructive: Bool)] = [
             ("B01Copy", "doc.on.doc", "Kopieren", false),
-            ("G13RotatePageGreen", "rotate.right", "Drehen", false),
             ("B04MoveBookGreen", "folder", "Bewegen", false),
             ("G15ExportPageGreen", "square.and.arrow.up", "Exportieren", false),
-            ("G08DeleteRed", "trash", "Löschen", true)
+            ("B01MoreColor", "ellipsis", "Mehr", false)
         ]
         for (idx, spec) in actionSpecs.enumerated() {
             let btn = MultiSelectPlaceholderActionButton(
@@ -663,9 +665,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     private func updateMultiSelectActionButtonsState() {
         let count = selectedPageIndices.count
         let hasSelection = count > 0
-        let canDelete = hasSelection && (pageSummaries.count - count >= 1)
         for btn in multiSelectActionButtons {
-            let enabled = (btn.tag == 4) ? canDelete : hasSelection
+            // V197 (#9): "Mehr" is always usable while something is selected; the trash entry
+            // inside it carries the "at least one page must remain" guard.
+            let enabled = hasSelection
             btn.isEnabled = enabled
             btn.alpha = enabled ? 1.0 : 0.36
         }
@@ -1195,17 +1198,38 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             // V185 (#4): Keep multi-select mode and selected pages active after copying.
             onCopySelectedPages?(sorted)
         case 1:
-            onRotateSelectedPages?(sorted)
-        case 2:
             onMoveSelectedPages?(sorted, sender)
-        case 3:
+        case 2:
             onExportSelectedPages?(sorted, sender)
-        case 4:
-            guard pageSummaries.count - sorted.count >= 1 else { return }
-            onDeleteSelectedPages?(sorted, sender)
+        case 3:
+            presentMoreActions(from: sender, pageIndices: sorted)
         default:
             break
         }
+    }
+
+    /// V197 (#9): Apple-style menu behind the "Mehr" button: Drehen and Papierkorb.
+    private func presentMoreActions(from source: UIView, pageIndices: [Int]) {
+        let canTrash = pageSummaries.count - pageIndices.count >= 1
+        let rotate = UIAction(title: "Drehen",
+                              image: UIImage(named: "G13RotatePageGreen", in: .module,
+                                             compatibleWith: traitCollection)
+                                  ?? UIImage(systemName: "rotate.right")) { [weak self] _ in
+            self?.onRotateSelectedPages?(pageIndices)
+        }
+        let trash = UIAction(title: "Papierkorb",
+                             image: UIImage(named: "G08DeleteRed", in: .module,
+                                            compatibleWith: traitCollection)
+                                 ?? UIImage(systemName: "trash"),
+                             attributes: canTrash ? [.destructive] : [.destructive, .disabled]) { [weak self] _ in
+            guard let self, self.pageSummaries.count - pageIndices.count >= 1 else { return }
+            self.onDeleteSelectedPages?(pageIndices, source)
+        }
+        let menu = UIMenu(title: "", options: [.displayInline], children: [rotate, trash])
+        // Long-press keeps the normal tap action working, so the menu cannot swallow the
+        // "Mehr" button's own press animation.
+        (source as? MultiSelectPlaceholderActionButton)?.contextMenu = menu
+        UISelectionFeedbackGenerator().selectionChanged()
     }
 
     // MARK: - Long-Press Drag-and-Drop Reordering (PenPaletteViewController-style Live Empty Gap)
@@ -1840,8 +1864,17 @@ private final class GlassSelectAllPillButton: UIButton {
 
 // MARK: - Multi-Select Placeholder Action Button (Icon + Label + Hover/Press Animations)
 
-private final class MultiSelectPlaceholderActionButton: UIControl {
+private final class MultiSelectPlaceholderActionButton: UIControl, UIContextMenuInteractionDelegate {
     var wasPressedByPencil = false
+    /// V197 (#9): Apple menu shown on tap (long-press free), configured by the sidebar.
+    var contextMenu: UIMenu? {
+        didSet {
+            guard contextMenu != nil, !hasMenuInteraction else { return }
+            hasMenuInteraction = true
+            addInteraction(UIContextMenuInteraction(delegate: self))
+        }
+    }
+    private var hasMenuInteraction = false
     private var isPencilHovered = false
     private let iconView = UIImageView()
     private let label = UILabel()
@@ -1878,6 +1911,14 @@ private final class MultiSelectPlaceholderActionButton: UIControl {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(assetName:fallbackSymbol:title:isDestructive:)") }
+
+    // MARK: UIContextMenuInteractionDelegate
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let contextMenu else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in contextMenu }
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
