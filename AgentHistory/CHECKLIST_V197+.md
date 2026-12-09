@@ -39,7 +39,7 @@ Legende: ✅ im Code umgesetzt und gemergt · 🟡 teilweise · ⬜ offen
 | 18 | Mehrseiten-Dokument: Apple-Scrollbar rechts, Zoom-adaptiv, ziehbar; nur Seitenhöhen cachen | ⬜ |
 | 19 | Timer: Segmented „Zeit ab jetzt"/„Bis zu einer Uhrzeit", zwei Räder, Umrechnung, Min. 5 Min., nicht persistiert, transparentes Fenster während Lauf | ⬜ |
 | 20 | Textfeld-Zwischenablage: Einfügen-Icon in der Bar, Cursor-Einfügen, Kopieren des ganzen Textfelds, iPad-Clipboard verknüpft, Long-Press „einsetzen" | 🟡 (System-Clipboard steht, Textfeld-UI fehlt) |
-| 22 | Bewegen-Fenster: gleiche Animation/Größe, nichts gedimmt, kein „eigener Ordner", Pfad expandiert+zentriert, bessere Expand-Animation, Blattwerk-Pfeil, Seite direkt verschiebbar | ⬜ |
+| 22 | Bewegen-Fenster: gleiche Animation/Größe, nichts gedimmt, kein „eigener Ordner", Pfad expandiert+zentriert, bessere Expand-Animation, Blattwerk-Pfeil, Seite direkt verschiebbar | ✅ |
 | 24 | Export-Fenster: Icon nicht grau bei unselektiertem Typ, leerer Dateiname mit Platzhalter, Scrollen bei Tastatur | ⬜ |
 | 26 | Eigener Dateityp `.goodnotesadvanced` (Export + „Seite hinzufügen"), nur Seiten importierbar | ⬜ |
 | 27 | Notizbuch-Auswahl/Cover: Name tiefer+dünn, Cover-Picker im Stil der Papier-Vorlagen-Seite | ⬜ |

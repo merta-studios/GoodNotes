@@ -50,6 +50,8 @@ final class HomeMoveModalOverlay: UIView {
 
     // Tree state
     private var expandedFolderIDs: Set<UUID> = []
+    /// Row count before the last rebuild — lets the expand animation only animate new rows.
+    private var previouslyVisibleRowCount = 0
     private enum Selection: Equatable {
         case rootFolder
         case folder(UUID)
@@ -81,6 +83,7 @@ final class HomeMoveModalOverlay: UIView {
         preExpandRelevantBranches()
         buildUI()
         configureSummary()
+        enablePageDragging()
         rebuildTreeRows(animated: false)
         updateMoveButtonState()
     }
@@ -118,7 +121,10 @@ final class HomeMoveModalOverlay: UIView {
 
     private func buildUI() {
         backgroundColor = .clear
-        backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.36)
+        // V200 (#22): nothing is dimmed — the move window sits on the same un-dimmed sheet as
+        // the other embedded modals, so the library stays readable behind it.
+        backdropView.backgroundColor = .clear
+        backdropView.isUserInteractionEnabled = true
         addSubview(backdropView)
 
         panel.backgroundColor = AppTheme.surface
@@ -201,7 +207,8 @@ final class HomeMoveModalOverlay: UIView {
         summaryDivider.backgroundColor = AppTheme.border
         summaryBox.addSubview(summaryDivider)
 
-        treeScroll.backgroundColor = AppTheme.surface
+        // V200 (#22): one shared background — the list sits directly on the panel surface.
+        treeScroll.backgroundColor = .clear
         treeScroll.showsHorizontalScrollIndicator = false
         treeScroll.alwaysBounceVertical = true
         panel.addSubview(treeScroll)
@@ -228,7 +235,7 @@ final class HomeMoveModalOverlay: UIView {
         switch mode {
         case .pages(_, let count, let previewImage):
             summaryTitleLabel.text = count == 1 ? "1 Seite" : "\(count) Seiten"
-            summarySubLabel.text = "Ziel-Notizbuch auswählen (wird am Ende angehängt)"
+            summarySubLabel.text = "Ziel-Notizbuch auswählen"
             previewFolderGraphic.isHidden = true
             previewCard.isHidden = false
             previewImageView.image = previewImage
@@ -305,7 +312,9 @@ final class HomeMoveModalOverlay: UIView {
         case .libraryItems(let fIDs, _):
             for fid in fIDs {
                 if !HomeFolderStore.shared.canMoveFolder(id: fid, into: targetFolderID) {
-                    return (false, "Eigener Ordner")
+                    // V200 (#22): no "Eigener Ordner" wording — the row just reads as the
+                    // current place, which is the honest reason it cannot be dropped there.
+                    return (false, "Aktueller Ort")
                 }
             }
             if allItemsAlreadyDirectlyIn(targetFolderID) {
@@ -470,19 +479,72 @@ final class HomeMoveModalOverlay: UIView {
                     self.rebuildTreeRows(animated: false)
                     UISelectionFeedbackGenerator().selectionChanged()
                 }
+                // V200 (#22): a page dragged from the summary can be dropped straight here.
+                if case .pages = mode {
+                    row.onDropHover = { [weak row] hovering in
+                        row?.setDropHighlight(hovering)
+                    }
+                    row.onDropDocument = { [weak self] did in
+                        self?.acceptPageDrop(on: did)
+                    }
+                }
             }
             treeScroll.addSubview(row)
             rowControls.append(row)
         }
 
         if animated {
-            UIView.animate(withDuration: 0.22, delay: 0,
-                           usingSpringWithDamping: 0.88, initialSpringVelocity: 0,
+            // V200 (#22): the freshly revealed branch glides in from the left instead of
+            // snapping — a real expand animation, not just repositioned rows.
+            for (idx, row) in rowControls.enumerated() {
+                row.alpha = idx < previouslyVisibleRowCount ? 1 : 0
+                if idx >= previouslyVisibleRowCount {
+                    row.transform = CGAffineTransform(translationX: -14, y: 0)
+                }
+            }
+            UIView.animate(withDuration: 0.26, delay: 0,
+                           usingSpringWithDamping: 0.9, initialSpringVelocity: 0.1,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.layoutTreeRows()
+                for (idx, row) in self.rowControls.enumerated() where idx >= self.previouslyVisibleRowCount {
+                    row.alpha = 1
+                    row.transform = .identity
+                }
             }
         } else {
             layoutTreeRows()
+        }
+        previouslyVisibleRowCount = rowControls.count
+        scrollPathIntoViewCentered(animated: animated)
+    }
+
+    /// V200 (#22): the expanded path is scrolled into the middle of the list so the user always
+    /// sees where the item currently lives, even in a deep hierarchy.
+    private func scrollPathIntoViewCentered(animated: Bool) {
+        guard let selector = selection ?? preferredPathFolderID().map({ Selection.folder($0) }) else { return }
+        let index: Int?
+        switch selector {
+        case .rootFolder: index = 0
+        case .folder(let id): index = rowControls.firstIndex { $0.representedFolderID == id }
+        case .document(let id): index = rowControls.firstIndex { $0.representedDocumentID == id }
+        }
+        guard let index, rowControls.indices.contains(index) else { return }
+        let row = rowControls[index]
+        let target = max(0, min(treeScroll.contentSize.height - treeScroll.bounds.height,
+                                row.frame.midY - treeScroll.bounds.height * 0.5))
+        guard target >= 0 else { return }
+        treeScroll.setContentOffset(CGPoint(x: 0, y: target), animated: animated)
+    }
+
+    /// The folder whose branch should be visible when nothing is selected yet.
+    private func preferredPathFolderID() -> UUID? {
+        switch mode {
+        case .pages(let srcID, _, _):
+            return DocumentLibraryStore.shared.document(withID: srcID)?.parentID
+        case .libraryItems(let fIDs, let dIDs):
+            if let fid = fIDs.first { return HomeFolderStore.shared.folder(withID: fid)?.parentID }
+            if let did = dIDs.first { return DocumentLibraryStore.shared.document(withID: did)?.parentID }
+            return nil
         }
     }
 
@@ -503,19 +565,49 @@ final class HomeMoveModalOverlay: UIView {
         }
     }
 
+    // MARK: - V200 (#22): Seite direkt ins Ziel-Notizbuch ziehen
+
+    /// In page mode the preview stack is a drag source, so the user can pull the page(s) straight
+    /// onto a notebook row in the tree instead of tapping the row and then „Bewegen“.
+    private func enablePageDragging() {
+        guard case .pages = mode else { return }
+        previewStackWrap.isUserInteractionEnabled = true
+        previewStackWrap.addInteraction(UIDragInteraction(delegate: self))
+    }
+
+    fileprivate func makePageDragItem() -> UIDragItem {
+        let identifier = NSItemProvider(object: "goodnotes-page-move" as NSString)
+        let item = UIDragItem(itemProvider: identifier)
+        item.localObject = "goodnotes-page-move"
+        return item
+    }
+
+    fileprivate func previewForPageDrag() -> UITargetedDragPreview? {
+        let params = UIDragPreviewParameters()
+        params.backgroundColor = .clear
+        return UITargetedDragPreview(view: previewStackWrap, parameters: params)
+    }
+
+    fileprivate func acceptPageDrop(on documentID: UUID) {
+        HomePencilHaptics.confirmImpact(in: panel)
+        selection = .document(documentID)
+        rebuildTreeRows(animated: false)
+        moveTapped()
+    }
+
     // MARK: - Animations & Actions
 
     func presentAnimated() {
         layoutIfNeeded()
+        // V200 (#22): same presentation as every other embedded modal — pure opacity fade,
+        // no scale pop, and the same 0.22 s ease-out curve.
         backdropView.alpha = 0
         panel.alpha = 0
-        panel.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
-        UIView.animate(withDuration: 0.26, delay: 0,
-                       usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+        panel.transform = .identity
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             self.backdropView.alpha = 1
             self.panel.alpha = 1
-            self.panel.transform = .identity
         }
     }
 
@@ -524,7 +616,6 @@ final class HomeMoveModalOverlay: UIView {
                        options: [.beginFromCurrentState, .curveEaseIn]) {
             self.backdropView.alpha = 0
             self.panel.alpha = 0
-            self.panel.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
         } completion: { _ in
             self.removeFromSuperview()
             completion()
@@ -552,16 +643,19 @@ final class HomeMoveModalOverlay: UIView {
         }
     }
 
-    // MARK: - Layout (Square Modal!)
+    // MARK: - Layout (V200 #22: 760 × 740 sheet, same as the other embedded modals)
 
     override func layoutSubviews() {
         super.layoutSubviews()
         backdropView.frame = bounds
-        let side = min(520, max(300, min(bounds.width - 36, bounds.height - 44)))
+        // V200 (#22): identical size & placement as the other embedded modals
+        // (760×740, clamped) instead of a small 520 pt square.
+        let side = min(bounds.width - 36, 760)
+        let panelH = min(bounds.height - 40, 740)
         panel.frame = CGRect(
             x: round((bounds.width - side) * 0.5),
-            y: round((bounds.height - side) * 0.5),
-            width: side, height: side
+            y: round((bounds.height - panelH) * 0.5),
+            width: side, height: panelH
         )
 
         let headerH: CGFloat = 56
@@ -577,7 +671,15 @@ final class HomeMoveModalOverlay: UIView {
 
         let prevW: CGFloat = 46
         let prevH: CGFloat = 56
-        previewStackWrap.frame = CGRect(x: 20, y: (summaryH - prevH) * 0.5, width: prevW + 10, height: prevH)
+        // V200 (#22): preview + text form a centred group instead of hugging the left edge.
+        let previewBlockW = prevW + 10
+        let textMaxW = max(140, side - previewBlockW - 80)
+        let titleW = min(textMaxW, ceil(summaryTitleLabel.intrinsicContentSize.width) + 2)
+        let subW = min(textMaxW, ceil(summarySubLabel.intrinsicContentSize.width) + 2)
+        let textW = max(titleW, subW)
+        let groupW = previewBlockW + 14 + textW
+        let groupX = max(18, round((side - groupW) * 0.5))
+        previewStackWrap.frame = CGRect(x: groupX, y: (summaryH - prevH) * 0.5, width: previewBlockW, height: prevH)
         previewCard.frame = CGRect(x: 0, y: 2, width: prevW - 2, height: prevH - 4)
         previewImageView.frame = previewCard.bounds
         previewCard.layer.shadowPath = UIBezierPath(roundedRect: previewCard.bounds, cornerRadius: 6).cgPath
@@ -586,15 +688,18 @@ final class HomeMoveModalOverlay: UIView {
         previewFolderGraphic.frame = CGRect(x: -2, y: 6, width: prevW + 8, height: prevH - 12)
 
         let tx = previewStackWrap.frame.maxX + 14
-        summaryTitleLabel.frame = CGRect(x: tx, y: 18, width: side - tx - 18, height: 22)
-        summarySubLabel.frame = CGRect(x: tx, y: 41, width: side - tx - 18, height: 18)
+        summaryTitleLabel.frame = CGRect(x: tx, y: 18, width: textW, height: 22)
+        summarySubLabel.frame = CGRect(x: tx, y: 41, width: textW, height: 18)
+        // V200 (#22): the summary reads as one centred block, not as ragged-left text.
+        summaryTitleLabel.textAlignment = .center
+        summarySubLabel.textAlignment = .center
 
         let footerH: CGFloat = 76
-        footerDivider.frame = CGRect(x: 0, y: side - footerH, width: side, height: 0.6)
-        moveButton.frame = CGRect(x: 20, y: side - footerH + 14, width: side - 40, height: 48)
+        footerDivider.frame = CGRect(x: 0, y: panelH - footerH, width: side, height: 0.6)
+        moveButton.frame = CGRect(x: 20, y: panelH - footerH + 14, width: side - 40, height: 48)
 
         let listTop = summaryBox.frame.maxY
-        treeScroll.frame = CGRect(x: 0, y: listTop, width: side, height: max(40, side - footerH - listTop))
+        treeScroll.frame = CGRect(x: 0, y: listTop, width: side, height: max(40, panelH - footerH - listTop))
         layoutTreeRows()
     }
 
@@ -613,6 +718,15 @@ final class HomeMoveModalOverlay: UIView {
 private final class MoveTreeRowControl: UIControl {
     var onTapRow: (() -> Void)?
     var onTapChevron: (() -> Void)?
+    /// V200 (#22): identity so the list can scroll a specific branch into view.
+    var representedFolderID: UUID?
+    var representedDocumentID: UUID?
+    /// Whether this row can currently receive a dragged page (used by the drop delegate).
+    fileprivate(set) var isSelectableRow = false
+    /// Called while a dragged page hovers this row, to tint it.
+    var onDropHover: ((Bool) -> Void)?
+    /// Called when a dragged page is dropped on this notebook row.
+    var onDropDocument: ((UUID) -> Void)?
 
     private var depth: Int = 0
     private var showsIcon: Bool = true
@@ -633,6 +747,8 @@ private final class MoveTreeRowControl: UIControl {
         layer.cornerRadius = 13
         layer.cornerCurve = .continuous
         addTarget(self, action: #selector(rowTapped), for: .touchUpInside)
+        // V200 (#22): notebook rows accept a page dragged out of the summary preview.
+        addInteraction(UIDropInteraction(delegate: self))
 
         folderIcon.isUserInteractionEnabled = false
         addSubview(folderIcon)
@@ -670,10 +786,13 @@ private final class MoveTreeRowControl: UIControl {
         checkView.isHidden = true
         addSubview(checkView)
 
-        chevronButton.setImage(UIImage(systemName: "chevron.right",
-                                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)),
-                               for: .normal)
-        chevronButton.tintColor = .secondaryLabel
+        // V200 (#22): Blattwerk arrow like the pages sidebar, not an SF Symbol.
+        chevronButton.setImage(Self.blattwerkChevron(dark: false), for: .normal)
+        chevronButton.tintColor = AppTheme.muted
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (row: Self, traits: UITraitCollection) in
+            row.chevronButton.setImage(Self.blattwerkChevron(dark: traits.userInterfaceStyle == .dark),
+                                       for: .normal)
+        }
         chevronButton.addTarget(self, action: #selector(chevronTapped), for: .touchUpInside)
         addSubview(chevronButton)
     }
@@ -681,9 +800,12 @@ private final class MoveTreeRowControl: UIControl {
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
     func configureRoot(title: String, selectable: Bool, selected: Bool, badgeText: String?) {
+        isSelectableRow = selectable
         depth = 0
         showsIcon = false
         hasChevron = false
+        representedFolderID = nil
+        representedDocumentID = nil
         folderIcon.isHidden = true
         docThumbWrap.isHidden = true
         chevronButton.isHidden = true
@@ -698,10 +820,13 @@ private final class MoveTreeRowControl: UIControl {
     func configureFolder(_ folder: HomeFolderItem, depth: Int, hasChildren: Bool,
                          expanded: Bool, selectable: Bool, selected: Bool, badgeText: String?) {
         self.depth = depth
+        isSelectableRow = selectable
         showsIcon = true
         isFolderIcon = true
         hasChevron = hasChildren
         folderIcon.isHidden = false
+        representedFolderID = folder.id
+        representedDocumentID = nil
         folderIcon.colorHex = folder.colorHex
         folderIcon.iconName = folder.iconName
         docThumbWrap.isHidden = true
@@ -718,10 +843,13 @@ private final class MoveTreeRowControl: UIControl {
     func configureDocument(_ doc: HomeDocumentItem, depth: Int, selectable: Bool,
                            selected: Bool, dimmed: Bool, badgeText: String?) {
         self.depth = depth
+        isSelectableRow = selectable
         showsIcon = true
         isFolderIcon = false
         hasChevron = false
         folderIcon.isHidden = true
+        representedFolderID = nil
+        representedDocumentID = doc.id
         docThumbWrap.isHidden = false
         chevronButton.isHidden = true
         nameLabel.text = doc.name
@@ -765,7 +893,35 @@ private final class MoveTreeRowControl: UIControl {
         }
     }
 
+    /// V200 (#22): rows that can receive a dragged page glow while the page hovers them.
+    func setDropHighlight(_ on: Bool) {
+        guard !isSelectedRow else { return }
+        backgroundColor = on ? AppTheme.penSelection.withAlphaComponent(0.14) : .clear
+        layer.borderWidth = on ? 1.4 : 0
+        layer.borderColor = on ? AppTheme.penSelection.cgColor : nil
+    }
+
     @objc private func rowTapped() { onTapRow?() }
+    /// V200 (#22): crisp thin Blattwerk-style chevron, identical to the pages sidebar arrow.
+    private static func blattwerkChevron(dark: Bool) -> UIImage {
+        let size = CGSize(width: 14, height: 14)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.opaque = false
+        format.scale = UIScreen.main.scale
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let cg = ctx.cgContext
+            let color = dark ? UIColor(white: 0.86, alpha: 1) : UIColor(white: 0.25, alpha: 1)
+            cg.setStrokeColor(color.cgColor)
+            cg.setLineWidth(1.9)
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+            cg.move(to: CGPoint(x: 4.0, y: 2.6))
+            cg.addLine(to: CGPoint(x: 10.2, y: 7.0))
+            cg.addLine(to: CGPoint(x: 4.0, y: 11.4))
+            cg.strokePath()
+        }.withRenderingMode(.alwaysOriginal)
+    }
+
     @objc private func chevronTapped() { onTapChevron?() }
 
     override func layoutSubviews() {
@@ -797,5 +953,49 @@ private final class MoveTreeRowControl: UIControl {
             rightX = badgeLabel.frame.minX - 8
         }
         nameLabel.frame = CGRect(x: x, y: 0, width: max(40, rightX - x), height: h)
+    }
+}
+
+// MARK: - V200 (#22): drag a page onto a notebook row
+
+extension HomeMoveModalOverlay: UIDragInteractionDelegate {
+    func dragInteraction(_ interaction: UIDragInteraction,
+                         itemsForBeginning session: UIDragSession) -> [UIDragItem] {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        return [makePageDragItem()]
+    }
+
+    func dragInteraction(_ interaction: UIDragInteraction,
+                         previewForLifting item: UIDragItem,
+                         session: UIDragSession) -> UITargetedDragPreview? {
+        previewForPageDrag()
+    }
+}
+
+extension MoveTreeRowControl: UIDropInteractionDelegate {
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+        representedDocumentID != nil && isSelectableRow && session.canLoadObjects(ofClass: NSString.self)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction,
+                         sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        let inside = bounds.contains(session.location(in: self))
+        onDropHover?(inside)
+        return UIDropProposal(operation: inside ? .copy : .cancel)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) {
+        onDropHover?(false)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
+        onDropHover?(false)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) -> Bool {
+        guard let did = representedDocumentID, isSelectableRow else { return false }
+        onDropHover?(false)
+        onDropDocument?(did)
+        return true
     }
 }
