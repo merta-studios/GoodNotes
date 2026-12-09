@@ -9142,7 +9142,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let signedBeyond = accumulatedRoll - barrelRotationOriginRoll
                 if abs(signedBeyond) > 0.18 { barrelRotationHasMovedOffStart = true }
                 rotate = true
-                angle = -signedBeyond
+                // V200 (#36): the selection now needs TWICE as much Pencil rotation for the same
+                // turn, so it can be adjusted finely and stops jittering. The 90° snap-in above
+                // (arming) is deliberately untouched.
+                angle = -signedBeyond * 0.5
             }
         }
         if transformRotation && !barrelRotationActive {
@@ -9179,10 +9182,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 hypot((point.x - center.x) * pageFrame.width,
                       (point.y - center.y) * pageFrame.height)
             )
+            // V200 (#36): the barrel angle is halved, so the snap windows are halved as well —
+            // the physical rotation needed to snap (and to leave a snap) stays exactly as before.
             let arcDistPt = abs(angle - nearest) * handleRadiusPt
-            let maxRotAngle: CGFloat = 0.14
+            let snapArcLimitPt: CGFloat = barrelRotationActive ? 6.25 : 12.5
+            let maxRotAngle: CGFloat = barrelRotationActive ? 0.07 : 0.14
             if (!barrelRotationActive || barrelRotationHasMovedOffStart) &&
-               arcDistPt <= 12.5 && abs(angle - nearest) < maxRotAngle {
+               arcDistPt <= snapArcLimitPt && abs(angle - nearest) < maxRotAngle {
                 angle = nearest
                 if lastRotationSnap != sector {
                     lastRotationSnap = sector
