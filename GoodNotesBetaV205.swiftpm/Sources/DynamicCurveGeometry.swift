@@ -721,27 +721,40 @@ enum DynamicCurveGeometry {
     // MARK: - 3. Freehand Fitting & Smart `.mixed` Forms Classification
 
     /// Converts a freehand stroke into a smooth `.dynamicCurve` with simplified control points.
+    /// V205 (#32): physical stroke width in page-normalized x-units, so fitting
+    /// tolerances grow with the ink the stroke actually covers (a thick marker hides
+    /// deviation a hairline shows).
+    private static func widthSlack(_ strokeWidthMM: CGFloat) -> CGFloat {
+        max(0, strokeWidthMM) / max(1, InkGeometry.pageWidthMM)
+    }
+
     static func fitDynamicCurve(samples: [StrokeSample],
                                 startArrow: FormsArrowheadStyle = .none,
-                                endArrow: FormsArrowheadStyle = .none) -> InkShape? {
+                                endArrow: FormsArrowheadStyle = .none,
+                                strokeWidthMM: CGFloat = 0) -> InkShape? {
         guard samples.count >= 2 else { return nil }
         let aspect = InkGeometry.pageAspect
         let pts = samples.map(\.point)
         let totalLen = polylineLength(pts)
         guard totalLen >= 0.014 else { return nil } // Ignore simple taps / micro-dots
+        let wSlack = widthSlack(strokeWidthMM)
 
         // Check if essentially a straight line -> 2 clean control points!
+        // V205 (#32): tighter base (was 0.008 / chord*0.055) so a gently curved stroke
+        // is not converted to a straight line too early; thick strokes get their slack back.
         let first = pts[0], last = pts[pts.count - 1]
         let chord = hypot(last.x - first.x, (last.y - first.y) * aspect)
         let maxDev = maxDeviationFromSegment(pts, a: first, b: last)
-        if chord > 0.012 && maxDev < max(0.008, chord * 0.055) && totalLen < chord * 1.15 {
+        if chord > 0.012 && maxDev < max(0.006, chord * 0.045) + wSlack * 0.6
+            && totalLen < chord * 1.15 {
             return InkShape(kind: .dynamicCurve, start: first, end: last,
                             vertices: [first, last],
                             startArrowhead: startArrow, endArrowhead: endArrow)
         }
 
         // Simplify with adaptive RDP tolerance so natural bends stay smooth with clean handle count.
-        var tol: CGFloat = max(0.011, min(0.028, totalLen * 0.032))
+        // V205 (#32): tolerance now scales with the stroke width (+0.5 × width slack).
+        var tol: CGFloat = max(0.011, min(0.028, totalLen * 0.032)) + wSlack * 0.5
         var simplified = rdpSimplify(pts, tolerance: tol)
         // Ensure we never end up with too many cluttered handles (cap gracefully at 12)
         while simplified.count > 12 && tol < 0.12 {
@@ -766,12 +779,14 @@ enum DynamicCurveGeometry {
     /// Converts a freehand stroke into a `.dynamicElbow` (90°-only orthogonal connector).
     static func fitDynamicElbow(samples: [StrokeSample],
                                 startArrow: FormsArrowheadStyle = .none,
-                                endArrow: FormsArrowheadStyle = .none) -> InkShape? {
+                                endArrow: FormsArrowheadStyle = .none,
+                                strokeWidthMM: CGFloat = 0) -> InkShape? {
         guard samples.count >= 2 else { return nil }
         let aspect = InkGeometry.pageAspect
         let pts = samples.map(\.point)
         let totalLen = polylineLength(pts)
         guard totalLen >= 0.014 else { return nil } // Ignore simple taps
+        let wSlack = widthSlack(strokeWidthMM)
 
         let first = pts[0], last = pts[pts.count - 1]
         let dx = abs(last.x - first.x)
@@ -780,7 +795,10 @@ enum DynamicCurveGeometry {
         let maxDev = maxDeviationFromSegment(pts, a: first, b: last)
 
         // 1. Nearly straight stroke:
-        if chord > 0.012 && maxDev < max(0.014, chord * 0.09) && totalLen < chord * 1.18 {
+        // V205 (#32): tighter base (was 0.014 / chord*0.09) — "Einrasten nicht zu früh";
+        // thick strokes get their visibility slack back via wSlack.
+        if chord > 0.012 && maxDev < max(0.010, chord * 0.07) + wSlack * 0.6
+            && totalLen < chord * 1.18 {
             let angle = atan2(dy, dx)
             // Within 16° of horizontal or vertical -> clean straight orthogonal line
             if angle < 16 * .pi / 180 {
@@ -807,7 +825,9 @@ enum DynamicCurveGeometry {
         }
 
         // 2. Multi-segment stroke: extract dominant H/V segments via RDP and orthogonalize!
-        let simplified = rdpSimplify(pts, tolerance: max(0.014, min(0.032, totalLen * 0.045)))
+        // V205 (#32): slightly tighter base + width-dependent slack.
+        let simplified = rdpSimplify(pts,
+            tolerance: max(0.011, min(0.030, totalLen * 0.040)) + wSlack * 0.5)
         guard simplified.count >= 2 else { return nil }
         var corners: [CGPoint] = [simplified[0]]
         var lastWasHorizontal: Bool? = nil
@@ -902,7 +922,8 @@ enum DynamicCurveGeometry {
         pageWidth: CGFloat,
         rounding: CGFloat,
         startArrow: FormsArrowheadStyle,
-        endArrow: FormsArrowheadStyle
+        endArrow: FormsArrowheadStyle,
+        strokeWidthMM: CGFloat = 0
     ) -> InkShape? {
         guard samples.count >= 2 else { return nil }
         let pts = samples.map(\.point)
@@ -941,14 +962,16 @@ enum DynamicCurveGeometry {
             samples: samples,
             totalLen: totalLen,
             startArrow: startArrow,
-            endArrow: endArrow
+            endArrow: endArrow,
+            strokeWidthMM: strokeWidthMM
         ) {
             return elbowCandidate
         }
 
         // 3. Open stroke fallback: Dynamic Curve (never composite open polyline).
         return fitDynamicCurve(samples: samples,
-                               startArrow: startArrow, endArrow: endArrow)
+                               startArrow: startArrow, endArrow: endArrow,
+                               strokeWidthMM: strokeWidthMM)
     }
 
     /// V102 (#2): Strict physical-space orthogonal elbow detector for `.mixed` ("Beides") mode.
@@ -959,10 +982,13 @@ enum DynamicCurveGeometry {
         samples: [StrokeSample],
         totalLen: CGFloat,
         startArrow: FormsArrowheadStyle,
-        endArrow: FormsArrowheadStyle
+        endArrow: FormsArrowheadStyle,
+        strokeWidthMM: CGFloat = 0
     ) -> InkShape? {
         guard samples.count >= 6 else { return nil }
         let aspect = InkGeometry.pageAspect
+        // V205 (#32): width slack shared by the fit gates below.
+        let wSlack = widthSlack(strokeWidthMM) * 0.6
 
         // 1. Convert to physical-aspect space and resample uniformly into 64 points.
         let rawPhys: [CGPoint] = samples.map { CGPoint(x: $0.x, y: $0.y * aspect) }
@@ -1001,7 +1027,8 @@ enum DynamicCurveGeometry {
         guard maxChordDev >= max(0.020, chord * 0.12) else { return nil }
 
         // 3. Simplify in physical space and require 2..7 crisp legs strictly near H or V (<= 17°).
-        let rdpTol = max(0.012, min(0.025, physTotal * 0.04))
+        // V205 (#32): width-dependent slack on the simplification tolerance.
+        let rdpTol = max(0.012, min(0.025, physTotal * 0.04)) + wSlack * 0.5
         let simplified = rdpSimplifyPhysical(physPts, tolerance: rdpTol)
         guard simplified.count >= 3 && simplified.count <= 8 else { return nil }
 
@@ -1069,8 +1096,9 @@ enum DynamicCurveGeometry {
             if best > maxDist { maxDist = best }
         }
         let meanDist = sumDist / CGFloat(physPts.count)
-        let maxAllowedMean = max(0.009, min(0.015, physTotal * 0.024))
-        let maxAllowedPeak = max(0.022, min(0.040, physTotal * 0.072))
+        // V205 (#32): hug tolerances grow with the physical stroke width.
+        let maxAllowedMean = max(0.009, min(0.015, physTotal * 0.024)) + wSlack * 0.5
+        let maxAllowedPeak = max(0.022, min(0.040, physTotal * 0.072)) + wSlack * 0.7
         guard meanDist <= maxAllowedMean && maxDist <= maxAllowedPeak else { return nil }
 
         // 7. KEY CORNER SHARPNESS CHECK: The actual drawn stroke MUST approach close to
@@ -1091,7 +1119,7 @@ enum DynamicCurveGeometry {
                     bestIdx = idx
                 }
             }
-            let cornerLimit = min(0.024, shortLeg * 0.20)
+            let cornerLimit = min(0.024, shortLeg * 0.20) + wSlack * 0.5
             guard minCornerDist <= cornerLimit else { return nil }
             cornerIndices.append(bestIdx)
         }
@@ -1114,7 +1142,8 @@ enum DynamicCurveGeometry {
                     for idx in m0...m1 {
                         midMaxDev = max(midMaxDev, InkGeometry.distance(physPts[idx], to: legStart, legEnd))
                     }
-                    guard (midMaxDev / midLen) <= 0.065 else { return nil }
+                    // V205 (#32): straightness budget = ratio + absolute width slack.
+                    guard midMaxDev <= 0.065 * midLen + wSlack else { return nil }
                 }
             }
         }
@@ -1122,7 +1151,8 @@ enum DynamicCurveGeometry {
         // Confirmed intentional orthogonal connector — build the Dynamic Elbow!
         guard let elbow = fitDynamicElbow(samples: samples,
                                           startArrow: startArrow,
-                                          endArrow: endArrow),
+                                          endArrow: endArrow,
+                                          strokeWidthMM: strokeWidthMM),
               elbow.vertices.count >= 3 else { return nil }
         return elbow
     }
