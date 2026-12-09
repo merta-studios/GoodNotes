@@ -1578,12 +1578,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var pinchStartScale: CGFloat = 1
     private var pinchStartDistance: CGFloat = 0
 
-    // At maximum zoom only 30 % of the sheet width remains visible. Derive it
-    // from the real viewport instead of assuming the page fills the canvas.
-    private var effectiveMaximumZoom: CGFloat {
-        guard pageSize.width > 0, canvasRect.width > 0 else { return 1 / 0.30 }
-        return max(1 / 0.30, canvasRect.width / (pageSize.width * 0.30))
-    }
+    // V201 (#41): A page's size must NEVER change how far the user can zoom in.
+    // The old rule derived the ceiling from `pageSize.width` (30 % of the sheet
+    // still visible at max), so a narrow page allowed more zoom-in than a wide
+    // one — and in mixed-size documents the cap snapped the zoom when scrolling
+    // between pages. One uniform ceiling for every page — 100×, far beyond any
+    // practical writing magnification and identical for all page sizes.
+    private var effectiveMaximumZoom: CGFloat { 100 }
 
     private func visibleFitMinimumZoom(forZoom z: CGFloat? = nil, offsetY: CGFloat? = nil) -> CGFloat {
         let layout = documentLayout
@@ -14452,6 +14453,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         floatingBar.layer.removeAllAnimations()
+        // V201 (#1): never trust a stale sibling order — whichever direction it
+        // travels, Bar 3 must always slide from BEHIND Bar 2 (`barContainer`).
+        insertSubview(floatingBar, belowSubview: barContainer)
         animatingFloatingVisibility = true
         floatingVisibilityEpoch += 1
         let epoch = floatingVisibilityEpoch
@@ -16939,6 +16943,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             historyBar.isUserInteractionEnabled = showHistoryAfter
         }
 
+        // V201 (#1): Reveal prep runs BEFORE the animation so Bar 3 slides down
+        // together with the green bars — emerging from BEHIND Bar 2 (clipped by
+        // it) instead of popping in at its final position while Bar 2 is still
+        // descending (the V200 #15 regression the user saw).
+        if !hidden {
+            // Descending bars must be opaque for the whole slide.
+            barContainer.alpha = 1
+            prepareBar3ForTopBarsReveal()
+        }
         let apply = {
             self.revealTopBarButton.alpha = hidden ? 1 : 0
             if closedDockedSidebar {
@@ -16963,6 +16976,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.animatingTopBarsHidden = false
                 if !self.isTopBarsHidden {
                     self.revealTopBarButton.isHidden = true
+                } else if hidden {
+                    // V201 (#1): This hide-slide is over — Bar 3 has travelled up
+                    // BEHIND Bar 2, so both may disappear now (never mid-slide:
+                    // fading the green early would let Bar 3 show through it).
+                    self.barContainer.alpha = 0
+                    if !self.compactStickyActive { self.floatingBar.isHidden = true }
                 }
                 if closedDockedSidebar && !self.isSidebarOpen && self.sidebarAnimToken == closingSidebarToken {
                     self.pagesSidebar.isHidden = true
@@ -16990,8 +17009,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 historyBar.transform = .identity
             }
         }
-        // V200 (#15): revealing the top bars brings back the *tool bar state* the user left.
-        if !hidden { restoreBar3AfterTopBarsReveal() }
+        // V201 (#1): Bar 3 was already prepared before the animation started
+        // (`prepareBar3ForTopBarsReveal`) so it rides the same slide as Bar 2.
         updateHoverCursor()
     }
 
@@ -17004,10 +17023,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return !floatingHidden && !floatingBar.isHidden
     }
 
-    /// V200 (#15): restores Bar 3 after the top bars come back without ever overriding a choice
-    /// the user made while the bars were hidden (they could not interact with the editor then,
-    /// so the stored flag is still authoritative).
-    private func restoreBar3AfterTopBarsReveal() {
+    /// V201 (#1): Prepares Bar 3 BEFORE the top-bar reveal animation starts, so
+    /// `layoutSubviews` (inside the animation) moves it from the off-screen dock
+    /// origin TOGETHER with `barContainer` — it slides out from BEHIND Bar 2 and
+    /// is clipped by it the whole way. The V200 #15 version restored it AFTER the
+    /// animation setup: it killed the in-flight slide (`removeAllAnimations`) and
+    /// jumped Bar 3 to its final position while Bar 2 was still descending, so
+    /// Bar 3 was never behind Bar 2 — exactly the reported regression.
+    /// Never overrides a choice the user made while the bars were hidden (they
+    /// could not interact with the editor then, so the stored flag stays
+    /// authoritative).
+    private func prepareBar3ForTopBarsReveal() {
         guard bar3HiddenByTopBars else { return }
         bar3HiddenByTopBars = false
         guard !floatingHidden, tool != .lasso,
@@ -17020,9 +17046,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         floatingBar.layer.removeAllAnimations()
         floatingBar.isHidden = false
         configureFloating(square: false, edge: floatingDock)
-        floatingBar.center = dockCenter(floatingDock)
+        // Model starts off-screen; the reveal animation's `layoutIfNeeded`
+        // then animates it down to the dock behind the descending green bars.
+        floatingBar.center = offscreenCenter(for: floatingDock)
         floatingVisibilityEpoch += 1
         animatingFloatingVisibility = false
+        enforceCanvasOverlayZOrder()
         setNeedsLayout()
     }
 
@@ -17785,7 +17814,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let topBarY: CGFloat = isTopBarsHidden ? -(toolbarHeight + radius + 8) : 0
         barContainer.frame = CGRect(x: 0, y: topBarY, width: bounds.width,
                                     height: toolbarHeight + radius)
-        barContainer.alpha = isTopBarsHidden ? 0 : 1
+        // V201 (#1): during a hide/show slide the green must stay opaque so
+        // Bar 3 passes BEHIND it; the alpha flip happens only outside the
+        // animation (hide completion / non-animated layout / reveal start).
+        if !animatingTopBarsHidden {
+            barContainer.alpha = isTopBarsHidden ? 0 : 1
+        }
         barContainer.isUserInteractionEnabled = !isTopBarsHidden
         upperBar.frame = CGRect(x: 0, y: 0, width: bounds.width,
                                 height: upperHeight + radius)
@@ -18226,7 +18260,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 historyBar.transform = .identity
                 historyBar.isUserInteractionEnabled = !hideHistory
             }
-            if isTopBarsHidden || tool == .lasso || (preparedTool != nil && !preparedTool!.hasEmptyDock) {
+            // V201 (#1): while the top-bar hide animation runs, Bar 3 stays
+            // visible and slides up BEHIND Bar 2; the animation's completion
+            // hides it for good once it has travelled behind the green.
+            if (isTopBarsHidden && !animatingTopBarsHidden) || tool == .lasso ||
+                (preparedTool != nil && !preparedTool!.hasEmptyDock) {
                 floatingBar.isHidden = true
             }
         }
