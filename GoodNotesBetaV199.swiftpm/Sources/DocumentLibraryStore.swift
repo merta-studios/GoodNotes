@@ -286,6 +286,12 @@ final class DocumentLibraryStore: @unchecked Sendable {
     /// never written, so a window that never loaded the session cannot erase "what was open".
     private var tabSessionWritable = false
 
+    // MARK: - V199 (#14) Trash state (pages)
+    /// Trashed page records, persisted in `trashed_pages_v1.json` (with a `.bak` generation).
+    /// `trashPages` lives in `TrashStore.swift` — kept here so the lock protects it.
+    var trashedPagesCache: [TrashedPageRecord] = []
+    var hasLoadedTrashList = false
+
     /// Called by the window that owns the live session once it has restored it.
     func enableTabSessionWrites() {
         stateLock.lock()
@@ -318,7 +324,8 @@ final class DocumentLibraryStore: @unchecked Sendable {
     }
 
     private let rootURL: URL
-    private let documentsDirURL: URL
+    /// V199 (#14): `TrashStore.swift` extends this type and needs the paths.
+    let documentsDirURL: URL
     private let assetsDirURL: URL
     private let indexFileURL: URL
     private let tabsFileURL: URL
@@ -400,11 +407,11 @@ final class DocumentLibraryStore: @unchecked Sendable {
         FileManager.default.fileExists(atPath: url.path)
     }
 
-    private func documentFolderURL(for id: UUID) -> URL {
+    func documentFolderURL(for id: UUID) -> URL {
         documentsDirURL.appendingPathComponent(id.uuidString, isDirectory: true)
     }
 
-    private func pagesFolderURL(for id: UUID) -> URL {
+    func pagesFolderURL(for id: UUID) -> URL {
         documentFolderURL(for: id).appendingPathComponent("pages", isDirectory: true)
     }
 
@@ -412,12 +419,12 @@ final class DocumentLibraryStore: @unchecked Sendable {
         documentFolderURL(for: id).appendingPathComponent("manifest.json")
     }
 
-    private func pageFileURL(documentID: UUID, pageID: UUID) -> URL {
+    func pageFileURL(documentID: UUID, pageID: UUID) -> URL {
         pagesFolderURL(for: documentID).appendingPathComponent("\(pageID.uuidString).json")
     }
 
     /// V195 (#15): Previous generation of a page file, written by `backupExistingPageFiles`.
-    private func pDir_bakURL(documentID: UUID, pageID: UUID) -> URL {
+    func pDir_bakURL(documentID: UUID, pageID: UUID) -> URL {
         pagesFolderURL(for: documentID).appendingPathComponent("\(pageID.uuidString).json.bak")
     }
 

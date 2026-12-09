@@ -6,7 +6,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV198App: App {
+struct GoodNotesBetaV199App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
@@ -38,6 +38,8 @@ private final class NotebookHostViewController: UIViewController {
     private weak var homeSettingsOverlay: SettingsModalOverlayView?
     private weak var homeMoreTemplatesOverlay: MoreTemplatesOverlayView?
     private weak var homeCoverTemplatesOverlay: CoverTemplatesOverlayView?
+    /// V199 (#14): Papierkorb window.
+    private weak var homeTrashOverlay: TrashOverlayView?
     private weak var importModalOverlay: ImportModalOverlayView?
     private var shareURLObserver: NSObjectProtocol?
     private var isShowingEditor = false
@@ -114,6 +116,7 @@ private final class NotebookHostViewController: UIViewController {
         homeSettingsOverlay?.frame = b
         homeMoreTemplatesOverlay?.frame = b
         homeCoverTemplatesOverlay?.frame = b
+        homeTrashOverlay?.frame = b
         importModalOverlay?.frame = b
 
         if !hasPlayedInitialHomeAnimation && !isShowingEditor {
@@ -194,6 +197,8 @@ private final class NotebookHostViewController: UIViewController {
         homeScreenView.dismissPopovers(animated: false)
         homeSettingsOverlay?.removeFromSuperview()
         homeSettingsOverlay = nil
+        homeTrashOverlay?.removeFromSuperview()
+        homeTrashOverlay = nil
         homeMoreTemplatesOverlay?.removeFromSuperview()
         homeMoreTemplatesOverlay = nil
 
@@ -348,9 +353,40 @@ private final class NotebookHostViewController: UIViewController {
             }
             self?.presentHomeManageCoverTemplatesOverlay()
         }
+        // V199 (#13): Papierkorb opens from Settings → Anderes.
+        overlay.onOpenTrash = { [weak self] in
+            self?.homeSettingsOverlay?.removeFromSuperview()
+            self?.homeSettingsOverlay = nil
+            self?.presentTrashOverlay()
+        }
+        // V199 (#13): Hilfe → "Alle Dokumente löschen".
+        overlay.onDeleteAllDocuments = { [weak self] in
+            // V199 (#13): Deletes every notebook AND every folder, then lets Home rebuild from
+            // the (now empty) library store via its normal change notification.
+            _ = self
+            HomeFolderStore.shared.deleteAllFolders()
+            DocumentLibraryStore.shared.deleteAllDocumentsAndFolders(sourceWindowID: nil)
+        }
         rootView.addSubview(overlay)
         homeSettingsOverlay = overlay
         overlay.presentAnimated()
+    }
+
+    /// V199 (#14): Papierkorb window (grid, actions, „…"-menu).
+    private func presentTrashOverlay() {
+        homeTrashOverlay?.removeFromSuperview()
+        let overlay = TrashOverlayView(frame: rootView.bounds)
+        overlay.onDismiss = { [weak self, weak overlay] in
+            overlay?.dismissAnimated {
+                if self?.homeTrashOverlay === overlay { self?.homeTrashOverlay = nil }
+            }
+        }
+        overlay.onInteraction = { _, _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        rootView.addSubview(overlay)
+        homeTrashOverlay = overlay
+        overlay.presentAnimated(in: rootView)
     }
 
     private func presentHomeManageCoverTemplatesOverlay() {

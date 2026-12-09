@@ -1,0 +1,55 @@
+# V197–V199 Checkliste (Runde C) — Stand: laufend aktualisiert
+
+Legende: ✅ im Code umgesetzt und gemergt · 🟡 teilweise · ⬜ offen
+
+## Bereits ausgelieferte Runden
+
+### V197 (PR #296, IPA Run 48265451742 → success, `GoodNotesBetaV197-ipa` 6 702 097 B)
+| # | Punkt | Status |
+|---|---|---|
+| 1 | Stift-Erkennung ohne Pencil: Bewegungskriterium (Radius ≥ 26 pt = Finger, schnelle/lange Bewegung = Wischen), naszierender Strich wird abgebrochen | ✅ |
+| 1 | **Strich verschwindet nach dem Abheben** — `cancelActiveCapacitiveStylusForNavigation` committet jetzt statt zurückzurollen; Abbruch rollt nur noch den Radierer zurück | ✅ |
+| 2 | **Füllung nur bei exakt eingerasteter geschlossener Form** — `InkStroke.isSnappedClosedForm`, in allen vier Füll-Pfaden erzwungen | ✅ |
+| 6 | Textformatierung/Farbe ohne Markierung wirkt auf den **ganzen** Text | ✅ |
+| 7 | Tastatur bleibt nicht mehr hängen: beim Backgrounding wird committet + First Responder freigegeben | ✅ |
+| 5 | Bar-1-Tabs: dynamische Breite (min 156 pt … max halbe Breite), kein Scrollen bis alle am Minimum; nur aktiver Tab zeigt den Pfeil | ✅ |
+| 23 | Pfeil/✕ in Bar 1 = dünner eckiger Blattwerk-Stil (`BlattwerkChevron`) | ✅ |
+| 21 | Zwischenablage = **System**-Zwischenablage (`SystemClipboard`, UIPasteboard + UTType + Relaunch-Spiegel) für Tinte **und** Ordner | ✅ |
+| 3 | Ordner-Fenster: Regenbogen 62 % Deckkraft, Rahmen neutral grau (nicht farbig), Ordner-Icon 0,36 → 0,44 | ✅ |
+| 28 | „Dokument anpassen" (Home) und „Dokument bearbeiten" (Tab-Menü) entfernt | ✅ |
+| 24/25 | App-Icon = Blattwerk `IMG_9667`, neues `AppLogo` = `634FB38A…` | ✅ |
+
+### V198 (PR #298, IPA Run 48271291040)
+| # | Punkt | Status |
+|---|---|---|
+| 9 | Seitenleisten-Aktionsleiste: **4** Einträge (Kopieren, Bewegen, Exportieren, **Mehr** mit `B01MoreColor`); Drehen + Papierkorb im „Mehr"-Menü | ✅ |
+| 11 | Import-Qualität: PDF ~300 dpi (statt 2048-px-Deckel), Vorlagen-PDF ebenso, Bild-Assets JPEG 0,96 | 🟡 (PDF/Bilder ja, weitere Pfade folgen) |
+| 16 | Letzte Seite wird gemerkt (`updateLastClosedPageIndex`) + Autosave **vor** dem Background-Snapshot | ✅ |
+
+## Noch offen (Reihenfolge = Arbeitsreihenfolge)
+
+| # | Punkt | Status |
+|---|---|---|
+| 13 | Einstellungen: „Vorlagen verwalten" mit Untermenü Papier/Umschlag; „Alle Dokumente löschen" unter Hilfe; Papierkorb-Eintrag über Hilfe | ⬜ |
+| 14 | Papierkorb: Grid, Datum (Heute/Gestern/Vorgestern + Uhrzeit), Wiederherstellen/Endgültig löschen, „…"-Menü (Alles löschen/wiederherstellen/Auswählen), persistiert | ⬜ |
+| 15 | Bar 3 (obere Seitenleiste) Zustand merken und beim Wiederanzeigen wiederherstellen | ⬜ |
+| 4 | Neues Home-Fenster: kein grauer Hintergrund für Notizbuch/Ordner, „Zwischenablage"-Bereich, keine Trennlinien unter „Dokumente" | ⬜ |
+| 10 | Home-Design: Sternposition, Sortieren, Ecken links eckig, ein gemeinsamer Hintergrund, Finger-Press-Effekt, Sternfarbe auf dunklen Covern, Button-Animationen, Auswahlkreis, „Alle auswählen/abwählen", Leerzustände, Ordner-Animationen | ⬜ |
+| 17 | „In neuem Fenster öffnen" → echtes neues App-Fenster | ⬜ |
+| 18 | Mehrseiten-Dokument: Apple-Scrollbar rechts, Zoom-adaptiv, ziehbar; nur Seitenhöhen cachen | ⬜ |
+| 19 | Timer: Segmented „Zeit ab jetzt"/„Bis zu einer Uhrzeit", zwei Räder, Umrechnung, Min. 5 Min., nicht persistiert, transparentes Fenster während Lauf | ⬜ |
+| 20 | Textfeld-Zwischenablage: Einfügen-Icon in der Bar, Cursor-Einfügen, Kopieren des ganzen Textfelds, iPad-Clipboard verknüpft, Long-Press „einsetzen" | 🟡 (System-Clipboard steht, Textfeld-UI fehlt) |
+| 22 | Bewegen-Fenster: gleiche Animation/Größe, nichts gedimmt, kein „eigener Ordner", Pfad expandiert+zentriert, bessere Expand-Animation, Blattwerk-Pfeil, Seite direkt verschiebbar | ⬜ |
+| 24 | Export-Fenster: Icon nicht grau bei unselektiertem Typ, leerer Dateiname mit Platzhalter, Scrollen bei Tastatur | ⬜ |
+| 26 | Eigener Dateityp `.goodnotesadvanced` (Export + „Seite hinzufügen"), nur Seiten importierbar | ⬜ |
+| 27 | Notizbuch-Auswahl/Cover: Name tiefer+dünn, Cover-Picker im Stil der Papier-Vorlagen-Seite | ⬜ |
+| 29 | Neues Cover-System: Pflicht-Cover beim Anlegen, 2 Startseiten, Cover = Seite 1, umsortierbar/löschbar, Umschlag/Papier-Umschalter | ⬜ |
+| 30 | Standard-Cover-Vorlagen neu gestalten | ⬜ |
+| 12 | Speichersystem-Hinweise im Agent-File | ✅ (Agent18) |
+| 8 | Blockierendes dunkles Overlay + Apple-Spinner für lange Aktionen | ⬜ |
+| 2 | Letzte Bestätigung am Gerät nötig (Füllung darf wirklich erst bei geschlossener Form erscheinen) | 🟡 Code fertig, Gerätetest offen |
+
+## Arbeitsweise
+- Pro Runde: implementieren → `check_version.py` + `check_geometry.py` + Klammerbilanz → PR → CI (0 Fehler) → `gh pr merge` → ggf. IPA-Trigger.
+- Version +1 pro Runde, Projektordner `GoodNotesBetaVNNN.swiftpm`.
+- Nichts als „erledigt" melden, ohne den Code gelesen zu haben.

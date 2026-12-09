@@ -1503,6 +1503,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }()
     private var autoDeselectEraser = UserDefaults.standard.bool(forKey: PreferenceKey.autoDeselect)
     private var floatingHidden = false // Transient: intentionally NEVER persisted.
+    /// V199 (#15): Bar 3 was hidden by the user *because* the pages sidebar was open. Opening the
+    /// sidebar folds Bar 3 away; closing it used to leave Bar 3 gone forever. This remembers the
+    /// pre-sidebar state so it is restored exactly (Bar 3 only — the Dock itself is untouched).
+    private var bar3HiddenBySidebar = false
     private var animatingFloatingVisibility = false
     private var floatingVisibilityEpoch = 0
     // Zoom-independent screen diameters: 1.25× of the 28/50/80 pt Bar-3 rings
@@ -12257,6 +12261,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    /// V199 (#15): Re-shows Bar 3 after the pages sidebar closed, but only when it was visible
+    /// before the sidebar opened. Never forces it on for users who had hidden it themselves.
+    private func restoreBar3AfterSidebarClose() {
+        guard !isSidebarOpen, bar3HiddenBySidebar else { return }
+        bar3HiddenBySidebar = false
+        floatingBar.isHidden = false
+        floatingHidden = false
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+
     private func updateSidebarTilePress() {
         guard isSidebarOpen else {
             sidebarSelectedTile.transform = .identity
@@ -13442,6 +13457,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             syncingFingerScrollView = false
         }
         adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
+        // V199 (#15): remember whether Bar 3 was visible before the sidebar folded it away.
+        if open {
+            if compactStickyActive {
+                bar3HiddenBySidebar = false   // sticky Bar 3 hides itself while the sidebar is open
+            } else if !floatingBar.isHidden && !floatingHidden {
+                bar3HiddenBySidebar = true
+            }
+        }
         isSidebarOpen = open
         updateBar2NavIcons()
         let asWindow = (pagesSidebar.displayMode == .window)
@@ -13545,6 +13568,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     self.insertSubview(self.pagesSidebar, belowSubview: self.barContainer)
                 }
                 self.updateFingerScrollViewTouchPolicy()
+                self.restoreBar3AfterSidebarClose()
             }
             if animated {
                 let slideY = sidebarSheetBubble.frame.height + 24
@@ -13583,6 +13607,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             sidebarSelectedTile.alpha = open ? 1 : 0
             sidebarSelectedTile.transform = .identity
             pagesSidebar.isHidden = !open
+            if !open { restoreBar3AfterSidebarClose() }
             if pageSize.width > 0, canvasRect.width > 0 {
                 lastDocumentScreenOriginBeforeLayout =
                     fingerScrollView.convert(fingerScrollContent.frame, to: self).origin
@@ -13815,6 +13840,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             stopSidebarTransition()
             if !isSidebarOpen {
                 pagesSidebar.isHidden = true
+                // V199 (#15): the sidebar finished closing — bring Bar 3 back if it was open.
+                restoreBar3AfterSidebarClose()
             }
             var needsDeferredMetalFinish = false
             CATransaction.begin()
