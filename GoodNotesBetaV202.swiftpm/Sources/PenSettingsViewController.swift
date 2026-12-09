@@ -1490,3 +1490,238 @@ final class CornerRoundingSlider: UIControl {
         }
     }
 }
+
+/// V202 (#34): discrete percentage slider in the app's typical slider style —
+/// the same uniform grey bar, white grip with caption-above-while-dragging,
+/// per-step haptic feedback and elastic snap as `CornerRoundingSlider`, but on
+/// an arbitrary set of stops (Strichvorschau deckkraft: 25 / 50 / 75 / 100 %).
+/// A plain `UISlider` looked foreign in the settings card.
+final class StepPercentSlider: UIControl {
+    /// Ascending discrete stop values in percent (default `25, 50, 75, 100`).
+    var steps: [Int] = [25, 50, 75, 100] {
+        didSet {
+            if steps.isEmpty { steps = [100]; return }
+            stepIndex = min(stepIndex, steps.count - 1)
+        }
+    }
+    /// Index into `steps`; clamped automatically.
+    var stepIndex: Int = 2 {
+        didSet {
+            let clamped = max(0, min(steps.count - 1, stepIndex))
+            if clamped != stepIndex { stepIndex = clamped; return }
+            layoutThumb(animated: !isDraggingThumb ? false : true, springSnap: isDraggingThumb)
+        }
+    }
+    /// Current stop value in percent (e. `75`).
+    var percent: Int { steps[max(0, min(steps.count - 1, stepIndex))] }
+    var onDraggingChanged: ((Bool) -> Void)?
+    private(set) var wasPressedByPencil = false
+    var isDraggingThumb: Bool { dragging }
+
+    private let thumb = UIView()
+    private let caption = UILabel()
+    private let inkDot = UIView()
+    private var elasticOffsetX: CGFloat = 0
+    private var dragging = false {
+        didSet {
+            caption.isHidden = false
+            layoutThumb(animated: true, springSnap: true)
+            if oldValue != dragging { onDraggingChanged?(dragging) }
+        }
+    }
+    private var canvasFeedbackStorage: UIFeedbackGenerator?
+    @available(iOS 17.5, *)
+    private var canvasFeedback: UICanvasFeedbackGenerator {
+        if let cached = canvasFeedbackStorage as? UICanvasFeedbackGenerator { return cached }
+        let gen = UICanvasFeedbackGenerator(view: self)
+        canvasFeedbackStorage = gen
+        return gen
+    }
+    private lazy var selectionFeedback: UISelectionFeedbackGenerator = {
+        if #available(iOS 17.5, *) { return UISelectionFeedbackGenerator(view: self) }
+        return UISelectionFeedbackGenerator()
+    }()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isAccessibilityElement = true
+        accessibilityTraits = [.adjustable]
+        backgroundColor = .clear
+        clipsToBounds = false
+
+        thumb.backgroundColor = .white
+        thumb.layer.borderWidth = 1
+        thumb.layer.borderColor = UIColor.systemGray2.cgColor
+        thumb.layer.shadowColor = UIColor.black.cgColor
+        thumb.layer.shadowOpacity = 0.26
+        thumb.layer.shadowRadius = 4
+        thumb.layer.shadowOffset = CGSize(width: 0, height: 2)
+        thumb.isUserInteractionEnabled = false
+        addSubview(thumb)
+
+        caption.font = AppTheme.futuraDemi(11)
+        caption.textColor = .black
+        caption.textAlignment = .center
+        caption.adjustsFontSizeToFitWidth = true
+        caption.minimumScaleFactor = 0.7
+        caption.alpha = 0
+        thumb.addSubview(caption)
+
+        inkDot.backgroundColor = .black
+        inkDot.isUserInteractionEnabled = false
+        thumb.addSubview(inkDot)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    func setStepIndex(_ index: Int, animated: Bool) {
+        stepIndex = index
+        elasticOffsetX = 0
+        layoutThumb(animated: animated, springSnap: animated)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutThumb(animated: false)
+    }
+
+    private var thumbInset: CGFloat { 21 }
+
+    private func layoutThumb(animated: Bool = false, springSnap: Bool = false) {
+        let inset = thumbInset
+        let span = max(1, bounds.width - inset * 2)
+        let frac = steps.count > 1 ? CGFloat(stepIndex) / CGFloat(steps.count - 1) : 0
+        let x = inset + frac * span + (dragging ? elasticOffsetX : 0)
+
+        let width: CGFloat = dragging ? 82 : 42
+        let height: CGFloat = dragging ? 110 : 42
+        let bottom = bounds.midY + (dragging ? 25 : 21)
+        let target = CGRect(x: x - width / 2, y: bottom - height, width: width, height: height)
+        caption.text = "\(percent)%"
+        accessibilityValue = "\(percent)%"
+        accessibilityHint = nil
+
+        let changes = {
+            self.thumb.frame = target
+            self.thumb.layer.cornerRadius = width / 2
+            self.caption.frame = CGRect(x: 2, y: self.dragging ? 24 : 8,
+                                        width: width - 4, height: 20)
+            self.caption.alpha = self.dragging ? 1 : 0
+            // Ink dot grows with the selected stop, like `PenThicknessSlider`.
+            let dot: CGFloat = max(5, min(22, 5 + frac * 17))
+            self.inkDot.frame = CGRect(x: (width - dot) / 2,
+                                       y: height * (self.dragging ? 0.73 : 0.5) - dot / 2,
+                                       width: dot, height: dot)
+            self.inkDot.layer.cornerRadius = dot / 2
+        }
+        if animated {
+            if springSnap {
+                UIView.animate(withDuration: 0.24, delay: 0,
+                               usingSpringWithDamping: 0.64, initialSpringVelocity: 0.35,
+                               options: [.beginFromCurrentState, .allowUserInteraction],
+                               animations: changes)
+            } else {
+                UIView.animate(withDuration: 0.16, delay: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction],
+                               animations: changes)
+            }
+        } else {
+            changes()
+        }
+    }
+
+    private func update(from touch: UITouch, isInitial: Bool = false) {
+        guard steps.count > 1 else { return }
+        let inset = thumbInset
+        let span = max(1, bounds.width - inset * 2)
+        let rawLoc = touch.location(in: self).x
+        let rawFrac = max(0, min(1, (rawLoc - inset) / span))
+        // Nearest stop on an evenly spaced grid of the configured values.
+        let scaled = rawFrac * CGFloat(steps.count - 1)
+        let nearest = max(0, min(steps.count - 1, Int(scaled.rounded())))
+        let stepWidth = span / CGFloat(steps.count - 1)
+        let deltaSteps = scaled - CGFloat(nearest)
+        elasticOffsetX = deltaSteps * stepWidth * 0.22
+
+        if nearest != stepIndex {
+            stepIndex = nearest
+            if wasPressedByPencil, #available(iOS 17.5, *) {
+                canvasFeedback.alignmentOccurred(at: touch.location(in: self))
+                canvasFeedback.prepare()
+            } else {
+                selectionFeedback.selectionChanged()
+                selectionFeedback.prepare()
+            }
+            sendActions(for: .valueChanged)
+        } else if !isInitial {
+            layoutThumb(animated: false)
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard isEnabled, let first = touches.first else { return }
+        wasPressedByPencil = touches.contains { $0.type == .pencil }
+        if wasPressedByPencil, #available(iOS 17.5, *) {
+            canvasFeedback.prepare()
+        } else {
+            selectionFeedback.prepare()
+        }
+        sendActions(for: .touchDown)
+        update(from: first, isInitial: true)
+        dragging = true
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard isEnabled, dragging, let first = touches.first else { return }
+        update(from: first)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard dragging else { return }
+        if let first = touches.first { update(from: first) }
+        elasticOffsetX = 0
+        dragging = false
+        sendActions(for: .touchUpInside)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard dragging else { return }
+        elasticOffsetX = 0
+        dragging = false
+        sendActions(for: .touchCancel)
+    }
+
+    override func accessibilityIncrement() {
+        guard stepIndex < steps.count - 1 else { return }
+        stepIndex += 1
+        sendActions(for: .valueChanged)
+    }
+
+    override func accessibilityDecrement() {
+        guard stepIndex > 0 else { return }
+        stepIndex -= 1
+        sendActions(for: .valueChanged)
+    }
+
+    override func draw(_ rect: CGRect) {
+        let inset: CGFloat = 16
+        let barH: CGFloat = 24
+        let barRect = CGRect(x: inset, y: bounds.midY - barH * 0.5,
+                             width: max(4, bounds.width - inset * 2), height: barH)
+        // Uniform-height grey rounded bar — the app's standard slider track.
+        let track = UIBezierPath(roundedRect: barRect, cornerRadius: barH * 0.5)
+        UIColor.systemGray3.setFill()
+        track.fill()
+
+        // Detent dot at every configured stop.
+        let thumbInset = self.thumbInset
+        let span = max(1, bounds.width - thumbInset * 2)
+        UIColor.systemGray2.withAlphaComponent(0.75).setFill()
+        for i in 0..<steps.count {
+            let frac = steps.count > 1 ? CGFloat(i) / CGFloat(steps.count - 1) : 0
+            let dotX = thumbInset + frac * span
+            let dotR: CGFloat = 1.6
+            UIBezierPath(ovalIn: CGRect(x: dotX - dotR, y: bounds.midY - dotR,
+                                        width: dotR * 2, height: dotR * 2)).fill()
+        }
+    }
+}

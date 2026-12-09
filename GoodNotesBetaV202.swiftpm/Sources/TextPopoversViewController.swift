@@ -4573,7 +4573,10 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         // V200 (#24): an empty file name shows a readable placeholder (the old tertiaryLabel
         // was almost invisible on the light panel, so the row looked broken when empty).
         fileNameField.attributedPlaceholder = NSAttributedString(
-            string: "Dokument",
+            // V202 (#24): the grey placeholder must show the DOCUMENT name (the user's
+            // original spec), not the generic word „Dokument" — it is exactly what will
+            // be used when the field stays empty.
+            string: defaultFileName,
             attributes: [
                 .foregroundColor: AppTheme.unavailableInk,
                 .font: AppTheme.futuraMedium(14.5)
@@ -5732,8 +5735,9 @@ final class SettingsModalOverlayView: UIView {
     private let hoverVisibilityLabel = UILabel()
     private let hoverVisibilityCard = UIView()
     private let hoverVisibilityTitle = UILabel()
-    private let hoverVisibilityValue = UILabel()
-    private let hoverVisibilitySlider = UISlider()
+    // V202 (#34): app-typical stepped slider (CornerRoundingSlider style) instead of a
+    // plain UISlider — the Deckkraft value now lives in the row title, not a right-side label.
+    private let hoverVisibilitySlider = StepPercentSlider(frame: .zero)
     private let hoverVisibilityHint = UILabel()
     private let hoverFilterCard = UIView()
     private let hoverFilterTitle = UILabel()
@@ -7795,8 +7799,12 @@ final class SettingsModalOverlayView: UIView {
         let appearances = HoverPreviewAppearance.allCases
         for (idx, item) in appearances.enumerated() {
             let btn = RoundedActionButton(frame: .zero)
+            // V202 (#34): no brackets — the spec demands „keine Klammern". Times stay
+            // readable as a „·" suffix; „Erst nach erneutem Hover" needs no extra text.
+            let title = (item.hint.isEmpty || item == .onSecondHover)
+                ? item.title : "\(item.title) · \(item.hint)"
             configureGroupedButton(btn,
-                                   title: item.hint.isEmpty ? item.title : "\(item.title) (\(item.hint))",
+                                   title: title,
                                    showsArrow: false,
                                    maskedCorners: cornerMaskForRow(index: idx, count: appearances.count))
             btn.tag = idx
@@ -7830,15 +7838,11 @@ final class SettingsModalOverlayView: UIView {
         hoverVisibilityTitle.textColor = AppTheme.ink
         hoverVisibilityCard.addSubview(hoverVisibilityTitle)
 
-        hoverVisibilityValue.font = AppTheme.futuraDemi(15)
-        hoverVisibilityValue.textColor = AppTheme.muted
-        hoverVisibilityValue.textAlignment = .right
-        hoverVisibilityCard.addSubview(hoverVisibilityValue)
-
-        hoverVisibilitySlider.minimumValue = 1
-        hoverVisibilitySlider.maximumValue = 4
-        hoverVisibilitySlider.isContinuous = true
-        hoverVisibilitySlider.tintColor = AppTheme.penSelection
+        // V202 (#34): 25 / 50 / 75 / 100 % — same stops as the spec, on the app's own slider.
+        hoverVisibilitySlider.steps = [25, 50, 75, 100]
+        hoverVisibilitySlider.onDraggingChanged = { [weak self] _ in
+            self?.updateHoverVisibilityTitle()
+        }
         hoverVisibilitySlider.addTarget(self, action: #selector(hoverVisibilityChanged(_:)), for: .valueChanged)
         hoverVisibilityCard.addSubview(hoverVisibilitySlider)
 
@@ -7913,10 +7917,11 @@ final class SettingsModalOverlayView: UIView {
 
     /// V200 (#34): the tool list replaces the „Nur mit bestimmten Werkzeugen" toggle row.
     private var hoverToolListVisible: Bool {
-        let store = AppSettingsStore.shared
-        return store.pencilHoverToolPreviewEnabled &&
-            store.hoverPreviewToolFilterEnabled &&
-            !store.hoverPreviewDisabledTools.isEmpty
+        // V202 (#34): ONLY the filter switch decides. V200 also required a non-empty
+        // disabled set — switch on with nothing ticked kept the list hidden, so the first
+        // tool could never be ticked (dead end), and the switch vanished with the list
+        // (could never be switched off again). Switch on -> list fades in below; off -> out.
+        AppSettingsStore.shared.hoverPreviewToolFilterEnabled
     }
 
     /// Re-evaluates which sub-controls are visible: master off -> everything below is dimmed.
@@ -7924,9 +7929,8 @@ final class SettingsModalOverlayView: UIView {
         let store = AppSettingsStore.shared
         hoverMasterSwitch.isOn = store.pencilHoverToolPreviewEnabled
         let masterOn = store.pencilHoverToolPreviewEnabled
-        // When “Nur mit bestimmten Werkzeugen” is on, the toggle row disappears and the list shows.
+        // V202 (#34): filter group follows the switch; master-off only dims it.
         let filterOn = masterOn && store.hoverPreviewToolFilterEnabled
-        // No tool ticked = no restriction -> the sub-menu falls back to just the master toggle.
         let showToolList = hoverToolListVisible
         hoverFilterSwitch.isOn = store.hoverPreviewToolFilterEnabled
 
@@ -7934,8 +7938,8 @@ final class SettingsModalOverlayView: UIView {
             item.button.showsCheckmark = (item.value == store.hoverPreviewAppearance)
         }
         let step = max(1, min(4, Int((Float(store.hoverPreviewVisibilityPercent) / 25).rounded())))
-        hoverVisibilitySlider.value = Float(step)
-        hoverVisibilityValue.text = "\(store.hoverPreviewVisibilityPercent) %"
+        hoverVisibilitySlider.setStepIndex(step - 1, animated: false)
+        updateHoverVisibilityTitle()
 
         for part in [hoverAppearanceLabel, hoverMasterCard] { part.alpha = 1 }
         var dimmedViews: [UIView] = [hoverAppearanceLabel, hoverVisibilityLabel, hoverVisibilityCard]
@@ -7946,19 +7950,25 @@ final class SettingsModalOverlayView: UIView {
             v.alpha = masterOn ? 1 : 0.42
             v.isUserInteractionEnabled = masterOn
         }
-        hoverFilterHint.isHidden = !filterOn || showToolList
-        hoverFilterSwitch.isHidden = showToolList
-        hoverFilterTitle.isHidden = showToolList
+        // V202 (#34): the switch and title NEVER disappear — only the list below them
+        // follows the switch. The hint shows while the filter is on (master off keeps
+        // the whole card dimmed via `dimmedViews` above).
+        hoverFilterHint.isHidden = !filterOn
+        hoverFilterSwitch.isHidden = false
+        hoverFilterTitle.isHidden = false
         hoverToolRows.forEach { row in
             row.card.isHidden = !showToolList
             row.divider.isHidden = !showToolList
             row.toggle.isOn = store.hoverPreviewDisabledTools.contains(row.tool)
-            row.card.alpha = masterOn ? 1 : 0.42
-            row.icon.alpha = masterOn ? 1 : 0.6
         }
         hoverMasterCard.alpha = 1
         hoverMasterSwitch.isEnabled = store.isApplePencilConnected
         setNeedsLayoutRefresh()
+        // Fade the list in/out with the switch instead of a hard cut („einblendbar").
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.layoutIfNeeded()
+        }
     }
 
     /// `SettingsModalOverlayView` is a plain UIView (`view` is the route lookup here), so a
@@ -8003,17 +8013,22 @@ final class SettingsModalOverlayView: UIView {
         let visHdrH = headerHeight(hoverVisibilityLabel)
         hoverVisibilityLabel.frame = CGRect(x: pad + 12, y: y, width: headerMaxW, height: visHdrH)
         y += visHdrH + 8
-        let visCardH: CGFloat = 118
+        // V202 (#34): taller card for the app-typical slider (thumb grows to 110 pt
+        // while dragging so the „75%" caption fits); no right-side value label.
+        let visCardH: CGFloat = 170
         hoverVisibilityCard.frame = CGRect(x: pad, y: y, width: listW, height: visCardH)
-        hoverVisibilityTitle.frame = CGRect(x: 17, y: 16, width: max(60, listW - 120), height: 22)
-        hoverVisibilityValue.frame = CGRect(x: listW - 110, y: 16, width: 93, height: 22)
-        hoverVisibilitySlider.frame = CGRect(x: 17, y: 42, width: max(60, listW - 34), height: 28)
-        hoverVisibilityHint.frame = CGRect(x: 17, y: 78, width: max(60, listW - 34), height: 32)
+        hoverVisibilityTitle.frame = CGRect(x: 17, y: 16, width: max(60, listW - 34), height: 22)
+        hoverVisibilitySlider.frame = CGRect(x: 17, y: 54, width: max(60, listW - 34), height: 76)
+        hoverVisibilityHint.frame = CGRect(x: 17, y: 134, width: max(60, listW - 34), height: 32)
         y += visCardH + 22
 
         // Werkzeug-Filter
         let filterHdrH = headerHeight(hoverFilterTitle)
-        let hintH = ceil(hoverFilterHint.sizeThatFits(CGSize(width: textMaxW, height: 80)).height)
+        // V202 (#34): no empty gap when the hint is hidden (filter off).
+        let hintVisible = hoverFilterHint.superview != nil && !hoverFilterHint.isHidden
+        let hintH = hintVisible
+            ? ceil(hoverFilterHint.sizeThatFits(CGSize(width: textMaxW, height: 80)).height)
+            : 0
         let showToolList = hoverToolListVisible
         let filterCardH: CGFloat = switchRowH + hintH + 14 + (showToolList ? rowH * CGFloat(hoverToolRows.count) : 0)
         hoverFilterCard.frame = CGRect(x: pad, y: y, width: listW, height: filterCardH)
@@ -8062,11 +8077,20 @@ final class SettingsModalOverlayView: UIView {
         refreshHoverPreviewPage()
     }
 
-    @objc private func hoverVisibilityChanged(_ sender: UISlider) {
-        let step = max(1, min(4, Int(sender.value.rounded())))
-        sender.value = Float(step)
-        AppSettingsStore.shared.hoverPreviewVisibilityPercent = step * 25
-        hoverVisibilityValue.text = "\(step * 25) %"
+    @objc private func hoverVisibilityChanged(_ sender: StepPercentSlider) {
+        AppSettingsStore.shared.hoverPreviewVisibilityPercent = sender.percent
+        updateHoverVisibilityTitle()
+    }
+
+    /// V202 (#34): the Deckkraft value sits in the row title (app pattern from
+    /// `updateThicknessCaption`: value at rest, plain title while dragging — the
+    /// dragging value shows in the slider's own thumb caption).
+    private func updateHoverVisibilityTitle() {
+        if hoverVisibilitySlider.isDraggingThumb {
+            hoverVisibilityTitle.text = "Deckkraft"
+        } else {
+            hoverVisibilityTitle.text = "Deckkraft \(AppSettingsStore.shared.hoverPreviewVisibilityPercent)%"
+        }
     }
 
     @objc private func hoverFilterSwitchChanged(_ sender: PencilSwitch) {
