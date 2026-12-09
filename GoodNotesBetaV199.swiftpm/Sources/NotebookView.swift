@@ -17324,16 +17324,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if forSelection {
             panel.onSelectionColor = { [weak self] hex in
                 guard let self else { return }
-                // V100 (#10): Recoloring a table (or selection containing a table) must NEVER
-                // overwrite any Pen tool's active palette color!
-                if !self.selectedStrokes.contains(where: \.isTable) {
-                    self.penSettings.edit(family) { options in
-                        options.colors[options.activeColor] = hex
-                    }
-                }
+                // V200 (#33): the Lasso colour picker recolours ONLY the selection. It used to
+                // write the picked colour into the active colour slot of the pen tool, which
+                // silently changed the user's pen palette — never touch the pen store here.
                 self.recolorSelection(hex)
                 self.closePenPanel(animated: true)
             }
+            // V200 (#33): in Lasso mode the palette is a pure colour source for the selection;
+            // its management page (delete/reset pen colours) and preset drag/delete are locked.
+            panel.isSelectionPaletteLocked = true
             let closed = selectedStrokes.contains { stroke in
                 if stroke.isClosedFragment { return true }
                 guard let shape = stroke.shape else { return false }
