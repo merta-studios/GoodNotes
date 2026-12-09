@@ -501,6 +501,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let zoomOverviewOverlay = ZoomOverviewOverlayView(frame: .zero)
     private let zoomViewPanel = ZoomViewPanelView(frame: .zero)
     private var isZoomAreaDrawing = false
+    /// V200 (#31): Zoom Box captured when the Draw-&-Hold watchdog was armed.
+    private var zoomRectAtHoldStart: CGRect = .null
     /// V153: one-shot retry flag — a stroke-end box-visibility correction that
     /// was briefly blocked by a transient motion state retries once after it
     /// lands instead of being silently skipped.
@@ -27100,7 +27102,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// one more pass here is invisible: the window is trailing, the stroke does not grow any
     /// more, so this is the final geometry and nothing moves afterwards.
     private var effectiveDrawPageWidth: CGFloat {
+        effectiveDrawPageWidth(atHoldStart: false)
+    }
+
+    /// V200 (#31): The Draw-&-Hold watchdog captures the Zoom Box once; recognition must use
+    /// exactly that mapping so the written samples and the tolerance stay consistent.
+    private func effectiveDrawPageWidth(atHoldStart: Bool) -> CGFloat {
         if isZoomViewActive && isZoomAreaDrawing {
+            if atHoldStart, zoomRectAtHoldStart.width > 0.001 {
+                return max(1, zoomAreaEffectivePageWidth(for: zoomRectAtHoldStart))
+            }
             return max(1, zoomAreaEffectivePageWidth)
         }
         return max(1, pageFrame.width)
@@ -27108,6 +27119,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func scheduleShapeHold(at point: CGPoint) {
         guard heldShape == nil else { return }
+        // V200 (#31): Inside the Zoom View the finger/pencil position must be mapped through the
+        // Zoom Area BEFORE the hold is armed — `zoomRectDoc` can still be caught mid-adjustment
+        // right after the pencil lands, and a hold armed against the un-mapped canvas position
+        // froze that stale box into the recognized shape (the stroke then snapped to a line far
+        // away). Resolve the mapping once, then freeze the box for the recognition.
+        if isZoomViewActive && isZoomAreaDrawing {
+            prepareZoomAreaForPencil()
+            if zoomRectAtHoldStart.isNull { zoomRectAtHoldStart = zoomViewState.zoomRectDoc }
+        }
         let nextPoint = normalized(point)
         let drawW = effectiveDrawPageWidth
         let drawH = drawW * InkGeometry.pageAspect
@@ -27123,7 +27143,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                   self.penSettings.options(self.activePenFamily).drawAndHold,
                   let index = self.page.strokes.indices.last else { return }
             let samples = self.page.strokes[index].samples
-            let activeDrawW = self.effectiveDrawPageWidth
+            // V200 (#31): `effectiveDrawPageWidth` reads the LIVE zoom box. If the box moved while
+            // the hold was running, the samples (captured in page space) and the width used for
+            // the tolerance disagreed by exactly that drift — the recognized shape then jumped.
+            // Use the box as it was when the hold was armed (the box itself is not touched).
+            let activeDrawW = self.effectiveDrawPageWidth(atHoldStart: true)
             let activeDrawH = activeDrawW * InkGeometry.pageAspect
             // V106 (#16): Never convert tiny/short handwriting strokes into an oval/shape!
             guard samples.count >= 6 else { return }
@@ -27241,6 +27265,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if self.isZoomViewActive && self.isZoomAreaDrawing {
                 self.zoomViewPanel.refreshLiveOverlay()
             }
+            self.zoomRectAtHoldStart = .null
             let location = self.hoverOverlay.location
             self.emitCanvasSnapFeedback(at: location, pathCompleted: true, isPencil: true)
         }
@@ -27581,6 +27606,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 holdTimer?.invalidate()
                 holdTimer = nil
+                zoomRectAtHoldStart = .null
                 pendingHistoryBefore = page.strokes
                 liveRawSamples.removeAll(keepingCapacity: true)
                 stabilizedSampleCount = 0
@@ -33600,11 +33626,15 @@ extension NotebookView: UITextViewDelegate {
     }
 
     private var zoomAreaEffectivePageWidth: CGFloat {
+        zoomAreaEffectivePageWidth(for: zoomViewState.zoomRectDoc)
+    }
+
+    private func zoomAreaEffectivePageWidth(for rect: CGRect) -> CGFloat {
         let w = zoomViewPanel.zoomArea.bounds.width
-        guard w > 1, zoomViewState.zoomRectDoc.width > 0.001 else { return max(1, pageFrame.width) }
+        guard w > 1, rect.width > 0.001 else { return max(1, pageFrame.width) }
         let pRects = zoomPageDocRects
         let activeWFrac = pRects.indices.contains(activePageIndex) ? pRects[activePageIndex].width : 1.0
-        return (w / zoomViewState.zoomRectDoc.width) * activeWFrac
+        return (w / rect.width) * activeWFrac
     }
 
     /// V106 (#14): Physical millimeter width corresponding to normalized document width `1.0`
