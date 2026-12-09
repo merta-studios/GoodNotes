@@ -30977,6 +30977,11 @@ extension NotebookView: UITextViewDelegate {
         textEditorView.autocorrectionType = .default
         textEditorView.spellCheckingType = .default
         textEditorView.tintColor = AppTheme.selected
+        // V200 (#20): long-press inside the text box → "Einsetzen" uses the same insert path
+        // as the bar button (system clipboard linked both ways).
+        textEditorView.onPasteRequested = { [weak self] in
+            self?.insertFromSystemClipboardAtCaret()
+        }
         textEditorContainer.addSubview(textEditorView)
 
         // V89: Clean solid border only in "Text bearbeiten" (drawn by SelectionOverlay).
@@ -31016,6 +31021,12 @@ extension NotebookView: UITextViewDelegate {
                         isPinned: isTextToolPinned,
                         activeControl: activeTextPopoverControl,
                         vertical: isVert)
+        // V200 (#20): "Einfügen" only lit when the system clipboard holds text, "Textfeld
+        // kopieren" only when the box actually has content.
+        let pb = UIPasteboard.general
+        textDock.updatePasteAvailability(pb.hasStrings || pb.hasImages ||
+            pb.contains(pasteboardTypes: [UTType.pdf.identifier]))
+        textDock.updateCopyableText(!(textEditorView.text ?? "").isEmpty)
         if editingTextStrokeID != nil {
             selectionBar.updateTextActionVisuals(formatting: activeTextFormatting,
                                                  activeAction: activeSelectionTextAction)
@@ -35706,6 +35717,15 @@ extension NotebookView: UITextViewDelegate {
         refreshTextDock()
 
         switch control {
+        case .paste:
+            // V200 (#20): insert the system clipboard (text, or an image/PDF as inline content)
+            // at the caret — plus the same action on long-press inside the text field.
+            insertFromSystemClipboardAtCaret()
+            return
+        case .copyBox:
+            // V200 (#20): copy the WHOLE text box, not only the current selection.
+            copyWholeActiveTextBoxToClipboard()
+            return
         case .fontFamily:
             let vc = TextFontFamilyPopoverViewController(
                 selectedFamily: activeTextFormatting.fontFamily,
@@ -35809,6 +35829,57 @@ extension NotebookView: UITextViewDelegate {
         case .pin:
             break
         }
+    }
+
+    // MARK: - V200 (#20) Text box clipboard
+
+    /// Inserts the system clipboard at the caret. Text is inserted as attributed text; an image or
+    /// PDF cannot live inside a text box, so it is added to the page as a new page content instead
+    /// of silently doing nothing.
+    private func insertFromSystemClipboardAtCaret() {
+        guard editingTextStrokeID != nil else { return }
+        let pb = UIPasteboard.general
+        if let text = pb.string, !text.isEmpty {
+            let sel = textEditorView.selectedRange
+            textEditorView.insertText(text)
+            // Keep the caret right after the inserted text.
+            let newLoc = min((textEditorView.text as NSString).length, sel.location + (text as NSString).length)
+            textEditorView.selectedRange = NSRange(location: newLoc, length: 0)
+            textViewDidChange(textEditorView)
+            ensureEditingCaretVisible(animated: true)
+            return
+        }
+        if pb.hasImages || pb.contains(pasteboardTypes: [UTType.pdf.identifier]) {
+            // Commit first so nothing typed is lost, then add the clipboard content as new pages.
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+            importPagesFromClipboard(at: .afterCurrent)
+            return
+        }
+        showNotice("Zwischenablage ist leer")
+    }
+
+    /// Copies the complete text of the active text box (not just the selection) as rich text.
+    private func copyWholeActiveTextBoxToClipboard() {
+        guard editingTextStrokeID != nil else { return }
+        let attributed = textEditorView.attributedText ?? NSAttributedString()
+        guard !attributed.string.isEmpty else {
+            showNotice("Textfeld ist leer")
+            return
+        }
+        let pb = UIPasteboard.general
+        pb.items = [[
+            UTType.utf8PlainText.identifier: attributed.string,
+            UTType.rtf.identifier: Self.rtfData(from: attributed) ?? Data()
+        ]]
+        // Legacy mirror so the editor's own "Einfügen" and the system paste both work.
+        pb.string = attributed.string
+        showNotice("✓  Textfeld kopiert")
+    }
+
+    private static func rtfData(from attributed: NSAttributedString) -> Data? {
+        let range = NSRange(location: 0, length: attributed.length)
+        return try? attributed.data(from: range,
+                                    documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
     }
 
     private func createAndEditTextBox(at screenPoint: CGPoint) {
@@ -36367,6 +36438,8 @@ extension NotebookView: UITextViewDelegate {
 
     func textViewDidChange(_ textView: UITextView) {
         guard textView === textEditorView else { return }
+        // V200 (#20): keep the clipboard buttons in sync with the text box content.
+        textDock.updateCopyableText(!(textView.text ?? "").isEmpty)
         recomputeEditingTextBoxGeometry()
         layoutActiveTextEditor()
         selectionBar.setColors(selectedColorsForSelectionBar())
@@ -36433,7 +36506,19 @@ extension NotebookView: UITextViewDelegate {
                   editMenuForTextIn range: NSRange,
                   suggestedActions: [UIMenuElement]) -> UIMenu? {
         guard textView === textEditorView else { return nil }
-        return UIMenu(children: [])
+        // V200 (#20): exactly one entry — "Einsetzen" — is allowed, and it runs our own insert
+        // path so the iPad clipboard and the bar button stay in sync. Everything else (Select,
+        // Select All, AutoFill, Look Up, Writing Tools) stays suppressed.
+        let pb = UIPasteboard.general
+        guard pb.hasStrings || pb.hasImages ||
+              pb.contains(pasteboardTypes: [UTType.pdf.identifier]) else {
+            return UIMenu(children: [])
+        }
+        let paste = UIAction(title: "Einsetzen",
+                             image: UIImage(systemName: "doc.on.clipboard")) { [weak self] _ in
+            self?.insertFromSystemClipboardAtCaret()
+        }
+        return UIMenu(children: [paste])
     }
 
     // MARK: - V171 (#16): Real Multi-Document Bar 1 Tabs + "+" New Tab Button
@@ -38301,13 +38386,32 @@ final class DocumentEditModalOverlayView: UIView {
 }
 
 private final class NotebookTextView: UITextView {
+    /// V200 (#20): set by `NotebookView`, so the long-press callout offers a working "Einsetzen".
+    var onPasteRequested: (() -> Void)?
+
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        false
+        // iOS never offers its own paste/copy menu in the editor (all menus are custom), except for
+        // the single "Einsetzen" entry we route into our own clipboard pipeline.
+        if action == #selector(paste(_:)) {
+            return UIPasteboard.general.hasStrings || UIPasteboard.general.hasImages
+        }
+        return false
+    }
+
+    override func paste(_ sender: Any?) {
+        onPasteRequested?()
     }
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
+        // V200 (#20): the long-press callout keeps exactly ONE standard action ("Einsetzen"),
+        // everything else stays removed so the custom editor chrome is not polluted.
         builder.remove(menu: .standardEdit)
+        builder.insertChild(UIMenu(title: "", options: .displayInline, children: [
+            UIAction(title: "Einsetzen",
+                     image: UIImage(systemName: "doc.on.clipboard"),
+                     handler: { [weak self] _ in self?.onPasteRequested?() })
+        ]), atStartOfMenu: .standardEdit)
         builder.remove(menu: .lookup)
         builder.remove(menu: .share)
         builder.remove(menu: .replace)

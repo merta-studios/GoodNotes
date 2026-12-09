@@ -87,10 +87,15 @@ final class TextDockView: UIView {
         case lineSpacing = 5
         case boxStyle = 6
         case pin = 7
+        /// V200 (#20): insert the system clipboard at the caret.
+        case paste = 8
+        /// V200 (#20): copy the whole text box (all text + formatting) to the system clipboard.
+        case copyBox = 9
     }
 
-    static let horizontalPreferredWidth: CGFloat = 502
-    static let verticalPreferredHeight: CGFloat = 376
+    // V200 (#20): two extra buttons (Einfügen / Textfeld kopieren) widen the horizontal bar.
+    static let horizontalPreferredWidth: CGFloat = 596
+    static let verticalPreferredHeight: CGFloat = 460
 
     var onSelectControl: ((Control, UIView, Bool) -> Void)?
 
@@ -125,6 +130,22 @@ final class TextDockView: UIView {
 
     private let pinButton = AccessoryButton(frame: .zero)
     private let pinIcon = UIImageView()
+
+    // V200 (#20): clipboard actions live inside the text bar itself.
+    private let pasteButton = AccessoryButton(frame: .zero)
+    private let pasteIcon = UIImageView()
+    private let copyBoxButton = AccessoryButton(frame: .zero)
+    private let copyBoxIcon = UIImageView()
+    private let div3 = UIView()
+    private var pasteAvailable = false
+    /// Whether the active text box currently has any text to copy.
+    private var hasCopyableText = false
+
+    func updateCopyableText(_ hasText: Bool) {
+        guard hasText != hasCopyableText else { return }
+        hasCopyableText = hasText
+        refreshVisuals()
+    }
 
     private let div1 = UIView()
     private let div2 = UIView()
@@ -187,7 +208,9 @@ final class TextDockView: UIView {
             (.alignment,   alignmentButton,   "Ausrichtung"),
             (.lineSpacing, lineSpacingButton, "Zeilenabstand"),
             (.boxStyle,    boxStyleButton,    "Textfeld-Stil"),
-            (.pin,         pinButton,         "Textwerkzeug fixieren")
+            (.pin,         pinButton,         "Textwerkzeug fixieren"),
+            (.paste,       pasteButton,       "Einfügen"),
+            (.copyBox,     copyBoxButton,     "Textfeld kopieren")
         ]
         for (control, button, label) in normalSpecs {
             button.tag = control.rawValue
@@ -205,7 +228,9 @@ final class TextDockView: UIView {
             (formattingIcon,  formattingButton),
             (alignmentIcon,   alignmentButton),
             (lineSpacingIcon, lineSpacingButton),
-            (pinIcon,         pinButton)
+            (pinIcon,         pinButton),
+            (pasteIcon,       pasteButton),
+            (copyBoxIcon,     copyBoxButton)
         ] {
             iv.contentMode = .scaleAspectFit
             iv.isUserInteractionEnabled = false
@@ -215,7 +240,7 @@ final class TextDockView: UIView {
         boxStylePreview.isUserInteractionEnabled = false
         boxStyleButton.addSubview(boxStylePreview)
 
-        for div in [div1, div2] {
+        for div in [div1, div2, div3] {
             div.backgroundColor = AppTheme.border
             div.isUserInteractionEnabled = false
             addSubview(div)
@@ -252,6 +277,8 @@ final class TextDockView: UIView {
         case .lineSpacing: return lineSpacingButton
         case .boxStyle:    return boxStyleButton
         case .pin:         return pinButton
+        case .paste:       return pasteButton
+        case .copyBox:     return copyBoxButton
         }
     }
 
@@ -265,7 +292,7 @@ final class TextDockView: UIView {
         let buttons: [AccessoryButton] = [
             colorButton, fontFamilyButton, fontSizeButton,
             formattingButton, alignmentButton, lineSpacingButton,
-            boxStyleButton, pinButton
+            boxStyleButton, pinButton, pasteButton, copyBoxButton
         ]
         for button in buttons {
             let local = button.convert(point, from: self)
@@ -284,6 +311,13 @@ final class TextDockView: UIView {
         guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return false }
         let luminance = 0.299 * r + 0.587 * g + 0.114 * b
         return luminance > 0.72
+    }
+
+    /// V200 (#20): the "Einfügen" button only lights up while the pasteboard really holds text.
+    func updatePasteAvailability(_ available: Bool) {
+        guard available != pasteAvailable else { return }
+        pasteAvailable = available
+        refreshVisuals()
     }
 
     private func refreshVisuals() {
@@ -339,6 +373,15 @@ final class TextDockView: UIView {
         boxStylePreview.setNeedsDisplay()
         let pinName = isPinned ? "B03PinColor" : (isDark ? "B03PinWhite" : "B03PinBlack")
         pinIcon.image = assetImage(pinName)
+
+        // V200 (#20): Einfügen only while text is really on the clipboard; Textfeld kopieren always.
+        let clipIcon = "B01Paste"
+        pasteIcon.image = assetImage(clipIcon)
+        pasteButton.alpha = pasteAvailable ? 1.0 : 0.36
+        pasteButton.isEnabled = pasteAvailable
+        copyBoxIcon.image = assetImage("B01Copy")
+        copyBoxButton.isEnabled = hasCopyableText
+        copyBoxButton.alpha = hasCopyableText ? 1.0 : 0.36
 
         // Subtle Pen-thickness-button style selection state for open popovers (never green)
         formattingButton.isSelectedMode = (activeControl == .formatting)
@@ -396,7 +439,9 @@ final class TextDockView: UIView {
             (formattingIcon,  formattingButton,  CGFloat(26)),
             (alignmentIcon,   alignmentButton,   CGFloat(26)),
             (lineSpacingIcon, lineSpacingButton, CGFloat(26)),
-            (pinIcon,         pinButton,         CGFloat(26))
+            (pinIcon,         pinButton,         CGFloat(26)),
+            (pasteIcon,       pasteButton,       CGFloat(24)),
+            (copyBoxIcon,     copyBoxButton,     CGFloat(24))
         ] {
             let clamped = min(sz, parent.bounds.width - 6, parent.bounds.height - 6)
             iv.frame = CGRect(
@@ -437,9 +482,12 @@ final class TextDockView: UIView {
         let gap: CGFloat = 5
         let divGap: CGFloat = 8
 
+        // V200 (#20): … | Format, Ausrichtung, Zeilenabstand, Stil | Einfügen, Textfeld kopieren | Pin
         let totalW = colorW + colorToFontGap + fontW + gap + sizeW +
             divGap + 1 + divGap +
             iconW * 4 + gap * 3 +
+            divGap + 1 + divGap +
+            iconW * 2 + gap +
             divGap + 1 + divGap +
             iconW
         var x = max(10, (w - totalW) * 0.5)
@@ -467,6 +515,14 @@ final class TextDockView: UIView {
         div2.frame = CGRect(x: x, y: divY, width: 1, height: divH)
         x += 1 + divGap
 
+        place(pasteButton, rect: CGRect(x: x, y: btnY, width: iconW, height: btnSide))
+        x += iconW + gap
+        place(copyBoxButton, rect: CGRect(x: x, y: btnY, width: iconW, height: btnSide))
+        x += iconW + divGap
+
+        div3.frame = CGRect(x: x, y: divY, width: 1, height: divH)
+        x += 1 + divGap
+
         place(pinButton, rect: CGRect(x: x, y: btnY, width: iconW, height: btnSide))
     }
 
@@ -488,6 +544,8 @@ final class TextDockView: UIView {
         let totalH = colorH + gap + pillH + gap + pillH +
             divGap + 1 + divGap +
             iconH * 4 + gap * 3 +
+            divGap + 1 + divGap +
+            iconH * 2 + gap +
             divGap + 1 + divGap +
             iconH
         var y = max(8, (h - totalH) * 0.5)
@@ -512,6 +570,14 @@ final class TextDockView: UIView {
         y += iconH + divGap
 
         div2.frame = CGRect(x: divX, y: y, width: divW, height: 1)
+        y += 1 + divGap
+
+        place(pasteButton, rect: CGRect(x: (w - btnSide) * 0.5, y: y, width: btnSide, height: iconH))
+        y += iconH + gap
+        place(copyBoxButton, rect: CGRect(x: (w - btnSide) * 0.5, y: y, width: btnSide, height: iconH))
+        y += iconH + divGap
+
+        div3.frame = CGRect(x: divX, y: y, width: divW, height: 1)
         y += 1 + divGap
 
         place(pinButton, rect: CGRect(x: (w - btnSide) * 0.5, y: y, width: btnSide, height: iconH))
