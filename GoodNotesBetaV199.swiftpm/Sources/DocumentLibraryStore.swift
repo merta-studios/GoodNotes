@@ -1714,8 +1714,10 @@ final class DocumentLibraryStore: @unchecked Sendable {
         let dir = documentFolderURL(for: docID)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         autoreleasepool {
-            let normalized = Self.makeScaledThumbnail(from: cover, maxLongEdge: 1600)
-            if let full = normalized.jpegData(compressionQuality: 0.88) {
+            // V200 (#11): covers are shown large in Home and in the editor's cover sheet;
+            // 1600 px @ 0.88 was visibly soft on a Retina iPad.
+            let normalized = Self.makeScaledThumbnail(from: cover, maxLongEdge: 2200)
+            if let full = normalized.jpegData(compressionQuality: 0.92) {
                 try? full.write(to: coverFileURL(for: docID), options: .atomic)
             }
             if let small = thumb.jpegData(compressionQuality: 0.84) {

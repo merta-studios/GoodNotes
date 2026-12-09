@@ -433,9 +433,12 @@ final class CoverTemplateStore {
         let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
         imageCache.setObject(image, forKey: id as NSUUID, cost: max(1, cost))
         DocumentLibraryStore.shared.persistAssetAsync(image, id: id)
+        // V200 (#11): the extra synchronous 0.90 JPEG used to win the race against
+        // `persistAssetAsync` (0.96) because the async write had not created the file yet —
+        // every imported cover therefore ended up as a softer 0.90 asset.
         let jpgURL = assetsDirURL.appendingPathComponent("\(id.uuidString).jpg")
         if !FileManager.default.fileExists(atPath: jpgURL.path),
-           let data = image.jpegData(compressionQuality: 0.90) {
+           let data = image.jpegData(compressionQuality: 0.96) {
             try? data.write(to: jpgURL, options: .atomic)
         }
     }
@@ -2130,7 +2133,12 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
            let doc = PDFDocument(url: url),
            let page = doc.page(at: 0) {
             let bounds = page.bounds(for: .mediaBox)
-            let scale: CGFloat = 1400.0 / max(1, max(bounds.width, bounds.height))
+            // V200 (#11): a fixed 1400 px raster was blurry for a cover shown at full size.
+            // Render at ~300 dpi, capped so huge PDFs stay memory-friendly.
+            let targetDPI: CGFloat = 300
+            let maxSide: CGFloat = 3000
+            let scale: CGFloat = min(targetDPI / 72.0,
+                                     maxSide / max(1, max(bounds.width, bounds.height)))
             let size = CGSize(width: max(60, round(bounds.width * scale)),
                               height: max(60, round(bounds.height * scale)))
             let img = UIGraphicsImageRenderer(size: size).image { r in

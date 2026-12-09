@@ -3,13 +3,14 @@ import Foundation
 import UIKit
 
 /// Shared high-performance image store for V85 inserted canvas photos.
-/// Downsamples oversized camera/ProRAW photos on import to <= 2048 px on the
-/// longest edge, normalizes EXIF orientation once, and caches cropped renders
+/// Downsamples oversized camera/ProRAW photos on import to <= 3072 px on the
+/// longest edge (V200 (#11): 2048 px was visibly soft once a photo was zoomed
+/// past ~150 %), normalizes EXIF orientation once, and caches cropped renders
 /// keyed by (assetID, quantized cropRect) so panning, zooming, and live Lasso
 /// transforms stay silky at 120 Hz without repeated decoding or cropping.
 final class ImageAssetStore: @unchecked Sendable {
     static let shared = ImageAssetStore()
-    private static let maxImportDimension: CGFloat = 2048
+    private static let maxImportDimension: CGFloat = 3072
 
     private struct CropKey: Hashable {
         let id: UUID

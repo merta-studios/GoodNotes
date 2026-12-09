@@ -23,7 +23,7 @@ Legende: ✅ im Code umgesetzt und gemergt · 🟡 teilweise · ⬜ offen
 | # | Punkt | Status |
 |---|---|---|
 | 9 | Seitenleisten-Aktionsleiste: **4** Einträge (Kopieren, Bewegen, Exportieren, **Mehr** mit `B01MoreColor`); Drehen + Papierkorb im „Mehr"-Menü | ✅ |
-| 11 | Import-Qualität: PDF ~300 dpi (statt 2048-px-Deckel), Vorlagen-PDF ebenso, Bild-Assets JPEG 0,96 | 🟡 (PDF/Bilder ja, weitere Pfade folgen) |
+| 11 | Import-Qualität: PDF ~300 dpi (statt 2048-px-Deckel), Vorlagen-PDF ebenso, Bild-Assets JPEG 0,96 | ✅ (Notizbuch-, Vorlagen-, Cover- und Zwischenablage-PDF ~300 dpi, Assets 0,96, Cover 2200 px, Fotos bis 3072 px) |
 | 16 | Letzte Seite wird gemerkt (`updateLastClosedPageIndex`) + Autosave **vor** dem Background-Snapshot | ✅ |
 
 ## Noch offen (Reihenfolge = Arbeitsreihenfolge)
