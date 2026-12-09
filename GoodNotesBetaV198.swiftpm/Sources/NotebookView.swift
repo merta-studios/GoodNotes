@@ -13121,8 +13121,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     box = CGRect(x: 0, y: 0, width: box.height, height: box.width)
                 }
                 guard box.width > 1, box.height > 1 else { return }
-                let maxSide: CGFloat = pageTotal > 40 ? 1600 : 2048
-                let scale = min(2.4, maxSide / max(box.width, box.height))
+                // V197 (#11): "maximum quality" for imported PDFs. The previous 2048 px cap at a
+                // 2.4× ceiling turned small A4 pages into ~1600 px rasters, which is visibly soft
+                // at 2× zoom on an iPad. Now the raster is sized for the real render resolution
+                // (≈ 2.6× the page points, i.e. ~300 dpi on A4) with a much higher ceiling; only
+                // very large documents scale down to keep memory bounded.
+                let naturalSide = max(box.width, box.height)
+                let targetDPI: CGFloat = 300
+                let byDPI = naturalSide * (targetDPI / 72.0)
+                let maxSide: CGFloat = pageTotal > 120 ? 2600 : (pageTotal > 40 ? 3400 : 4400)
+                let scale = min(max(2.6, byDPI / max(1, naturalSide)), maxSide / max(1, naturalSide))
                 let pxSize = CGSize(width: max(64, ceil(box.width * scale)),
                                     height: max(64, ceil(box.height * scale)))
                 let format = UIGraphicsImageRendererFormat()
@@ -21297,6 +21305,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         restoreSelectionAfterNavigationIfSettled()
         activateCenteredVisiblePageIfIdle()
+        // V197 (#16): the user has settled on a page — remember it for the next clean launch.
+        noteActivePageForResume()
         updateVisiblePassivePages(forceRefresh: false)
         scheduleIdleHighResFocusSync(delay: 0.06)
         if isZoomViewActive { syncZoomOverviewOverlay() }
@@ -36912,6 +36922,10 @@ extension NotebookView: UITextViewDelegate {
     @objc private func handleAppWillResignActive() {
         // V197 (#7): see `handleAppDidEnterBackground`.
         endTextEditingForBackgroundIfNeeded()
+        // V197 (#16): A finished stroke lives in `pendingAutoSaveDirtyPageIDs` for ~0.16 s before
+        // it reaches disk. Resign-active was capturing the visual snapshot first, so a stroke that
+        // ended just before Home/background could be shown but never saved. Persist first.
+        flushAutoSaveNow()
         captureBackgroundViewportSnapshot()
         if !bar1Tabs.isEmpty {
             saveActiveBar1TabState()
@@ -36977,7 +36991,21 @@ extension NotebookView: UITextViewDelegate {
         }
     }
 
+    /// V197 (#16): Remembers the page the user was actually on, so a tab whose editor state was
+    /// never captured (closed tabs, clean relaunch, or a stroke finished right at app-suspend)
+    /// still reopens on that page instead of page 1 — the reported "last page not saved".
+    private func rememberLastFocusedPage() {
+        guard pages.indices.contains(activePageIndex),
+              let docID = activeDocumentID,
+              DocumentLibraryStore.shared.arePagesFullyLoaded(docID) else { return }
+        // Reuses the existing (synchronous) closed-tab jump target, so a notebook that is opened
+        // again without its live tab session still lands on the page the user last worked on.
+        DocumentLibraryStore.shared.updateLastClosedPageIndex(documentID: docID,
+                                                               pageIndex: activePageIndex)
+    }
+
     private func captureBackgroundViewportSnapshot() {
+        rememberLastFocusedPage()
         guard bounds.width > 10, bounds.height > 10, !bar1Tabs.isEmpty else { return }
         if savedBackgroundViewport == nil {
             savedBackgroundViewport = SavedViewportSnapshot(
@@ -36987,6 +37015,12 @@ extension NotebookView: UITextViewDelegate {
                 boundsSize: bounds.size
             )
         }
+    }
+
+    /// V197 (#16): Keeps the remembered page current while working, not only at suspend time.
+    private func noteActivePageForResume() {
+        guard !isApplyingTabRestore, pages.indices.contains(activePageIndex) else { return }
+        rememberLastFocusedPage()
     }
 
     private func saveActiveBar1TabState() {

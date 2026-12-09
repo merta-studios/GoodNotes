@@ -1602,7 +1602,9 @@ final class DocumentLibraryStore: @unchecked Sendable {
             if hasAlpha, let pngData = image.pngData() {
                 let url = assetsDirURL.appendingPathComponent("\(id.uuidString).png")
                 try? pngData.write(to: url, options: .atomic)
-            } else if let jpgData = image.jpegData(compressionQuality: 0.90) {
+            } else if let jpgData = image.jpegData(compressionQuality: 0.96) {
+                // V197 (#11): 0.90 was visibly softening imported photos and PDF rasters. 0.96 is
+                // still substantially smaller than PNG but visually lossless on a retina iPad.
                 let url = assetsDirURL.appendingPathComponent("\(id.uuidString).jpg")
                 try? jpgData.write(to: url, options: .atomic)
             } else if let pngData = image.pngData() {
