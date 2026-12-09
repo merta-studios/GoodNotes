@@ -140,39 +140,12 @@ enum ZipArchiveReader {
             let dataStart = localOffset + 30 + localNameLength + localExtraLength
             guard dataStart + compressedSize <= bytes.count else { continue }
             let payload = Data(bytes[dataStart..<(dataStart + compressedSize)])
+            // Only "store" (method 0) is written by `ZipArchiveWriter`; compressed entries from
+            // other tools are skipped instead of pulling in zlib for a format we fully control.
             if method == 0 {
                 result[name] = payload
-            } else if let inflated = inflateRaw(payload) {
-                result[name] = inflated
             }
         }
         return result.isEmpty ? nil : result
-    }
-
-    /// Raw-deflate inflate via zlib (already linked on iOS; no extra dependency).
-    private static func inflateRaw(_ data: Data) -> Data? {
-        guard !data.isEmpty else { return Data() }
-        var output = Data()
-        var stream = z_stream()
-        var status = inflateInit2_(&stream, -MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
-        guard status == Z_OK else { return nil }
-        defer { inflateEnd(&stream) }
-        var input = [UInt8](data)
-        input.withUnsafeMutableBufferPointer { inPtr in
-            stream.next_in = inPtr.baseAddress
-            stream.avail_in = uInt(inPtr.count)
-            var chunk = [UInt8](repeating: 0, count: 64 * 1024)
-            repeat {
-                var produced = 0
-                chunk.withUnsafeMutableBufferPointer { outPtr in
-                    stream.next_out = outPtr.baseAddress
-                    stream.avail_out = uInt(outPtr.count)
-                    status = inflate(&stream, Z_NO_FLUSH)
-                    produced = outPtr.count - Int(stream.avail_out)
-                }
-                if produced > 0 { output.append(contentsOf: chunk[0..<produced]) }
-            } while status == Z_OK && stream.avail_in > 0
-        }
-        return status == Z_STREAM_END || status == Z_OK ? output : nil
     }
 }
