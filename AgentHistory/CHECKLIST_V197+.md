@@ -42,7 +42,7 @@ Legende: ✅ im Code umgesetzt und gemergt · 🟡 teilweise · ⬜ offen
 | 22 | Bewegen-Fenster: gleiche Animation/Größe, nichts gedimmt, kein „eigener Ordner", Pfad expandiert+zentriert, bessere Expand-Animation, Blattwerk-Pfeil, Seite direkt verschiebbar | ✅ |
 | 24 | Export-Fenster: Icon nicht grau bei unselektiertem Typ, leerer Dateiname mit Platzhalter, Scrollen bei Tastatur | ⬜ |
 | 26 | Eigener Dateityp `.goodnotesadvanced` (Export + „Seite hinzufügen"), nur Seiten importierbar | ⬜ |
-| 27 | Notizbuch-Auswahl/Cover: Name tiefer+dünn, Cover-Picker im Stil der Papier-Vorlagen-Seite | ⬜ |
+| 27 | Notizbuch-Auswahl/Cover: Name tiefer+dünn, Cover-Picker im Stil der Papier-Vorlagen-Seite (grauer Hero, „Umschlag"+Typ, Einstellungen rechts) | ✅ |
 | 29 | Neues Cover-System: Pflicht-Cover beim Anlegen, 2 Startseiten, Cover = Seite 1, umsortierbar/löschbar, Umschlag/Papier-Umschalter | ⬜ |
 | 30 | Standard-Cover-Vorlagen neu gestalten | ⬜ |
 | 12 | Speichersystem-Hinweise im Agent-File | ✅ (Agent18) |

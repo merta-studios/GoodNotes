@@ -1024,6 +1024,10 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
     private let heroGraySection = UIView()
     private let previewShadowWrap = UIView()
     private let previewImageView = UIImageView()
+    /// V200 (#27): mirror of the paper picker — small grey „Umschlag" caption above the preview
+    /// and the template type below it.
+    private let heroTopCaptionLabel = UILabel()
+    private let heroBottomTypeLabel = UILabel()
     private let lockedNoticeLabel = UILabel()
     private let settingsCard = UIView()
     private var settingRows: [UIView] = []
@@ -1197,6 +1201,18 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         previewImageView.layer.cornerCurve = .continuous
         previewImageView.clipsToBounds = true
         previewShadowWrap.addSubview(previewImageView)
+
+        // V200 (#27): identical hero typography to `MoreTemplatesOverlayView` („Papier"/Typ).
+        heroTopCaptionLabel.text = "Umschlag"
+        heroTopCaptionLabel.font = AppTheme.futuraMedium(12.5)
+        heroTopCaptionLabel.textColor = AppTheme.muted
+        heroTopCaptionLabel.textAlignment = .center
+        heroGraySection.addSubview(heroTopCaptionLabel)
+
+        heroBottomTypeLabel.font = AppTheme.futuraMedium(12.5)
+        heroBottomTypeLabel.textColor = AppTheme.muted
+        heroBottomTypeLabel.textAlignment = .center
+        heroGraySection.addSubview(heroBottomTypeLabel)
 
         lockedNoticeLabel.font = AppTheme.futuraMedium(13.5)
         lockedNoticeLabel.textColor = .secondaryLabel
@@ -1740,6 +1756,10 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
             scale: max(2.0, traitCollection.displayScale)
         )
         previewImageView.image = img
+        // V200 (#27): the type line mirrors the picker: cover title, or „Ohne Umschlag".
+        heroBottomTypeLabel.text = selectedCover.isNoCover
+            ? "Ohne Umschlag"
+            : "\(selectedCover.title) · \(selectedCover.paperSize.title)"
         setNeedsLayout()
     }
 
@@ -2148,6 +2168,10 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         let sidePad: CGFloat = 22
         var cursorY: CGFloat = 0
 
+        // V200 (#27): the hero captions belong to the browse hero only.
+        heroTopCaptionLabel.isHidden = mode != .browse
+        heroBottomTypeLabel.isHidden = mode != .browse
+
         if mode == .browse {
             let isCompact = panelW < 520
             let rowH: CGFloat = 45
@@ -2170,9 +2194,16 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
                 let boxH: CGFloat = 192
                 var fw = boxW, fh = fw * aspect
                 if fh > boxH { fh = boxH; fw = fh / max(0.2, aspect) }
-                previewShadowWrap.frame = CGRect(x: round((panelW - fw) * 0.5), y: 18, width: round(fw), height: round(fh))
+                let prevX = round((panelW - fw) * 0.5)
+                // V200 (#27): caption above, preview, type below — same stack as the paper picker.
+                heroTopCaptionLabel.isHidden = false
+                heroTopCaptionLabel.frame = CGRect(x: sidePad, y: 10, width: panelW - sidePad * 2, height: 18)
+                previewShadowWrap.frame = CGRect(x: prevX, y: 32, width: round(fw), height: round(fh))
                 previewImageView.frame = previewShadowWrap.bounds
-                var sy = previewShadowWrap.frame.maxY + 18
+                heroBottomTypeLabel.isHidden = false
+                heroBottomTypeLabel.frame = CGRect(x: sidePad, y: previewShadowWrap.frame.maxY + 8,
+                                                   width: panelW - sidePad * 2, height: 18)
+                var sy = heroBottomTypeLabel.frame.maxY + 16
                 if selectedCover.hasEditableSettings {
                     settingsCard.frame = CGRect(x: sidePad, y: sy, width: panelW - sidePad * 2, height: rowsH)
                     layoutSettingsCardRows(rowH: rowH)
@@ -2197,16 +2228,25 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
                 let heroH = max(248, rightTotalH + 36)
                 heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: heroH)
 
+                // V200 (#27): left column = „Umschlag" caption, big preview, cover type below,
+                // vertically centred as one block (exactly the paper-templates hero).
                 let maxPW = min(leftW - 12, 196)
-                let maxPH = heroH - 42
+                let maxPH = heroH - 76
                 var fw = maxPW, fh = fw * aspect
                 if fh > maxPH { fh = maxPH; fw = fh / max(0.2, aspect) }
+                let blockH = 20 + 8 + fh + 10 + 18
+                let blockTop = round((heroH - blockH) * 0.5)
+                heroTopCaptionLabel.isHidden = false
+                heroTopCaptionLabel.frame = CGRect(x: sidePad, y: blockTop, width: leftW, height: 20)
                 previewShadowWrap.frame = CGRect(
                     x: round(sidePad + (leftW - fw) * 0.5),
-                    y: round((heroH - fh) * 0.5),
+                    y: blockTop + 28,
                     width: round(fw), height: round(fh)
                 )
                 previewImageView.frame = previewShadowWrap.bounds
+                heroBottomTypeLabel.isHidden = false
+                heroBottomTypeLabel.frame = CGRect(x: sidePad, y: previewShadowWrap.frame.maxY + 10,
+                                                   width: leftW, height: 18)
 
                 let ry = round((heroH - rightTotalH) * 0.5)
                 if selectedCover.hasEditableSettings {

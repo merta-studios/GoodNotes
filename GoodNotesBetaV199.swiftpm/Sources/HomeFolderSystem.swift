@@ -2533,7 +2533,8 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         addSubview(metaControl)
 
         nameLabel.text = document.name
-        nameLabel.font = AppTheme.futuraDemi(13.5)
+        // V200 (#27): the notebook name sits BELOW the cover in a thinner weight than before.
+        nameLabel.font = AppTheme.futuraMedium(13.5)
         nameLabel.textAlignment = .center
         nameLabel.numberOfLines = 2
         nameLabel.lineBreakMode = .byTruncatingTail
@@ -2825,8 +2826,9 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         )
         selectBadgeView.frame = CGRect(x: starX + 4, y: starY + 4, width: 30, height: 30)
 
-        // Full-width lower tap region across the entire card width
-        let metaTop = padTop + previewAreaH + 8
+        // Full-width lower tap region across the entire card width (V200 #27: a touch lower,
+        // so the thinner name breathes instead of sticking to the cover).
+        let metaTop = padTop + previewAreaH + 12
         let fullMetaW = max(48, w - 4)
         let chevronW: CGFloat = 12
         let chevronGap: CGFloat = 4
