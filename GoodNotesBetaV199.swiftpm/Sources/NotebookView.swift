@@ -37409,9 +37409,75 @@ extension NotebookView: UITextViewDelegate {
         )
     }
 
+    /// V200 (#14): Pulls the page list from disk again when the open document gained pages that
+    /// this window does not know about (a page was just restored out of the trash).
+    private func reloadPageStackIfPagesWereRestored(documentID: UUID) {
+        guard let tabIdx = bar1Tabs.firstIndex(where: { $0.documentID == documentID }),
+              bar1Tabs[tabIdx].hasLoadedPages,
+              !isCanvasGestureBusyForSync else { return }
+        let expected = DocumentLibraryStore.shared.document(withID: documentID)?.pageCount ?? pages.count
+        guard expected > pages.count else { return }
+        let oldPageID = pages.indices.contains(activePageIndex) ? pages[activePageIndex].id : nil
+        let oldPan = pan
+        let oldZoom = zoom
+        DocumentLibraryStore.shared.loadDocumentPages(for: documentID) { [weak self] loaded in
+            guard let self, !loaded.isEmpty,
+                  let idx = self.bar1Tabs.firstIndex(where: { $0.documentID == documentID }),
+                  self.bar1Tabs[idx].id == self.activeBar1TabID,
+                  self.isApplyingRemoteSync == false,
+                  !self.isCanvasGestureBusyForSync else { return }
+            self.isApplyingRemoteSync = true
+            defer { self.isApplyingRemoteSync = false }
+            self.pages = loaded
+            if let oldPageID, let mapped = self.pages.firstIndex(where: { $0.id == oldPageID }) {
+                self.activePageIndex = mapped
+            } else {
+                self.activePageIndex = max(0, min(self.pages.count - 1, self.activePageIndex))
+            }
+            self.pageRevisions = self.pages.indices.map { i in
+                (i < self.pageRevisions.count ? self.pageRevisions[i] : 0) &+ 1
+            }
+            self.lastDocumentPageCount = self.pages.count
+            self.bar1Tabs[idx].pages = self.pages
+            self.bar1Tabs[idx].hasLoadedPages = true
+            self.documentTemplateVersion &+= 1
+            self.pageRenderCache.invalidateAll()
+            let tpl = self.pages[self.activePageIndex].template
+            InkGeometry.setPage(tpl)
+            self.activePaperTemplateView.template = tpl
+            let newSize = self.displaySize(for: tpl)
+            if newSize.width > 1 { self.pageSize = newSize }
+            self.activePaperTemplateView.frame = CGRect(origin: .zero, size: self.pageSize)
+            self.pan = oldPan
+            self.zoom = oldZoom
+            self.gesturePan = oldPan
+            self.syncFingerScrollViewGeometry()
+            self.pencilKitModelRevision &+= 1
+            self.rebuildStrokeIndex()
+            self.inkLayerCount = self.page.strokes.count
+            self.pencilKitProjection.setCommitted(
+                self.displayedPencilKitStrokes(),
+                revision: self.pencilKitModelRevision,
+                force: true,
+                allowsHighResolutionRefresh: true)
+            if self.isMetalEngineActive {
+                self.metalPageScene.setCommittedStrokes(self.page.strokes, aspect: tpl.aspectRatio)
+                self.renderMetalCanvases(syncWithTransaction: true)
+            }
+            self.updateVisiblePassivePages(forceRefresh: true)
+            self.refreshPagesSidebar(scrollToActive: false)
+        }
+    }
+
     @objc private func handleRemoteLibraryDidChange(_ note: Notification) {
         if let src = note.userInfo?[DocumentLibraryStore.sourceWindowIDKey] as? UUID,
            src == windowInstanceID { return }
+        // V200 (#14): a page restored from the trash belongs to a notebook that may be OPEN right
+        // now. Its manifest was re-inserted, but the in-memory page stack still misses it, so the
+        // restored page stayed invisible until the notebook was reopened.
+        if let changedDocID = note.userInfo?[DocumentLibraryStore.documentIDKey] as? UUID {
+            reloadPageStackIfPagesWereRestored(documentID: changedDocID)
+        }
         var titlesChanged = false
         for i in bar1Tabs.indices {
             if let meta = DocumentLibraryStore.shared.document(withID: bar1Tabs[i].documentID),

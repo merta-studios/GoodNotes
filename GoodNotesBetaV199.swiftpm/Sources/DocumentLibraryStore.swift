@@ -1631,6 +1631,40 @@ final class DocumentLibraryStore: @unchecked Sendable {
         }
     }
 
+    /// V200 (#14): Puts a page that was restored from the trash back into `manifest.json`.
+    /// Restoring only moved the page FILE back, but the manifest was rewritten (without that page)
+    /// when it went to the trash — so the notebook never listed it again and the restored page was
+    /// invisible even though its ink was still on disk. This re-inserts the id at its old position,
+    /// restores the remembered bookmark flag and keeps the dimension list in sync.
+    func restorePageIntoManifest(documentID: UUID,
+                                 pageID: UUID,
+                                 preferredIndex: Int,
+                                 wasBookmarked: Bool,
+                                 aspectRatio: CGFloat) {
+        let dec = makeDecoder()
+        guard let mData = try? Data(contentsOf: manifestURL(for: documentID)),
+              var manifest = try? dec.decode(DocumentPageManifest.self, from: mData),
+              !manifest.pageIDs.contains(pageID) else { return }
+        let index = min(max(0, preferredIndex), manifest.pageIDs.count)
+        manifest.pageIDs.insert(pageID, at: index)
+        let ratio = min(2.2, max(0.45, aspectRatio))
+        let widthMM = 148.0
+        let heightMM = min(420.0, max(60.0, widthMM / Double(ratio)))
+        let dim = PersistedPageDimension(id: pageID, widthMM: widthMM,
+                                         heightMM: heightMM,
+                                         isBookmarked: wasBookmarked,
+                                         outlineTitle: nil)
+        var dims = manifest.pageDimensions ?? []
+        dims.removeAll { $0.id == pageID }
+        dims.insert(dim, at: min(index, dims.count))
+        manifest.pageDimensions = dims
+        manifest.updatedAt = Date()
+        let enc = makeEncoder()
+        if let data = try? enc.encode(manifest) {
+            atomicWrite(data, to: manifestURL(for: documentID))
+        }
+    }
+
     // MARK: - Asset Persistence (Lazy Global Pool)
 
     private func assetExistsOnDisk(_ id: UUID) -> Bool {
