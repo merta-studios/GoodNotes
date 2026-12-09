@@ -66,8 +66,10 @@ enum AppWindowOpener {
         activity.isEligibleForSearch = false
         activity.targetContentIdentifier = documentID.uuidString
 
-        let options = UIWindowSceneActivationRequestOptions()
-        options.preferredPresentationStyle = .standard
+        // Xcode 26: the type was renamed into the `UIWindowScene` namespace
+        // (`UIWindowSceneActivationRequestOptions` no longer exists). The default placement
+        // opens the new window side-by-side in Stage Manager, which is exactly what we want.
+        let options = UIWindowScene.ActivationRequestOptions()
 
         UIApplication.shared.requestSceneSessionActivation(
             nil, userActivity: activity, options: options, errorHandler: { _ in })

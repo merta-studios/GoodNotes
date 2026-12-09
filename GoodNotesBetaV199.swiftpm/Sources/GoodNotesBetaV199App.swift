@@ -221,7 +221,7 @@ private final class NotebookHostViewController: UIViewController {
         guard !isShowingEditor, !isTransitioning, !isAdoptingInitialWindowDocument else { return }
         guard DocumentLibraryStore.shared.document(withID: id) != nil else { return }
         // Only the window that received the activity may consume it.
-        AppWindowOpener.takePendingDocument()
+        _ = AppWindowOpener.takePendingDocument()
         isAdoptingInitialWindowDocument = true
         rootView.isUserInteractionEnabled = false
         showHomeLoadingSpinner()
