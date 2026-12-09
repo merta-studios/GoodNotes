@@ -450,6 +450,16 @@ final class HomeFolderStore {
         return item
     }
 
+    /// V199 (#13): Settings → Hilfe → "Alle Dokumente löschen" also removes every folder.
+    func deleteAllFolders() {
+        allFolders.removeAll()
+        save()
+        // Home re-reads the folder list through the library notification it already observes.
+        NotificationCenter.default.post(
+            name: DocumentLibraryStore.libraryDidChangeNotification,
+            object: DocumentLibraryStore.shared)
+    }
+
     /// Moves all direct child folders of `id` up into `folder.parentID` ("Inhalte raus").
     @discardableResult
     func unpackFolderContents(id: UUID) -> [UUID] {

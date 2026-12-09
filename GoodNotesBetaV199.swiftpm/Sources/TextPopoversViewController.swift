@@ -5346,6 +5346,11 @@ final class SettingsModalOverlayView: UIView {
     var onManageTemplates: (() -> Void)?
     /// V191 (#19): Closes Settings immediately and opens "Umschlag-Vorlagen" directly in Edit mode.
     var onManageCoverTemplates: (() -> Void)?
+    /// V199 (#13): "Alle Dokumente löschen" (Hilfe) — asks its own destructive confirmation and
+    /// returns whether anything was deleted, so Settings can refresh.
+    var onDeleteAllDocuments: (() -> Void)?
+    /// V199 (#13): Papierkorb opens from the root page (below „Anderes", above „Hilfe").
+    var onOpenTrash: (() -> Void)?
 
     private enum Route: Equatable {
         case root
@@ -5361,6 +5366,7 @@ final class SettingsModalOverlayView: UIView {
         case stylusTools
         case language
         case help
+        case templatesHub
 
         var title: String {
             switch self {
@@ -5377,6 +5383,7 @@ final class SettingsModalOverlayView: UIView {
             case .stylusTools: return "Stiftwerkzeuge"
             case .language: return "Sprache"
             case .help: return "Hilfe"
+            case .templatesHub: return "Vorlagen verwalten"
             }
         }
     }
@@ -5403,8 +5410,7 @@ final class SettingsModalOverlayView: UIView {
     private let rootStylusButton = RoundedActionButton(frame: .zero)
     private let rootDividerTemplates = UIView()
     private let rootManageTemplatesButton = RoundedActionButton(frame: .zero)
-    private let rootDividerCoverTemplates = UIView()
-    private let rootManageCoverTemplatesButton = RoundedActionButton(frame: .zero)
+
     private let rootDivider2 = UIView()
     private let rootLanguageButton = RoundedActionButton(frame: .zero)
     private let rootOtherSectionLabel = UILabel()
@@ -5417,6 +5423,17 @@ final class SettingsModalOverlayView: UIView {
     // Hilfe Page Views
     private let helpScroll = BubbleScrollView()
     private let helpResetButton = RoundedActionButton(frame: .zero)
+    private let helpDeleteAllButton = RoundedActionButton(frame: .zero)
+
+    // V199 (#13): "Vorlagen verwalten" hub with Papier / Umschlag sub-menu
+    private let templatesHubScroll = BubbleScrollView()
+    private let templatesHubPaperButton = RoundedActionButton(frame: .zero)
+    private let templatesHubDivider = UIView()
+    private let templatesHubCoverButton = RoundedActionButton(frame: .zero)
+
+    // V199 (#13): Papierkorb row
+    private let rootTrashButton = RoundedActionButton(frame: .zero)
+    private let rootDividerTrash = UIView()
 
     // Dokumentbearbeitung Page Views
     private let docEditScroll = BubbleScrollView()
@@ -5766,6 +5783,9 @@ final class SettingsModalOverlayView: UIView {
             self.headerDivider.backgroundColor = AppTheme.border
             self.rootDivider1.backgroundColor = AppTheme.border
             self.rootDivider2.backgroundColor = AppTheme.border
+            self.rootDividerTemplates.backgroundColor = AppTheme.border
+            self.rootDividerTrash.backgroundColor = AppTheme.border
+            self.templatesHubDivider.backgroundColor = AppTheme.border
             self.stylusPaletteDivider.backgroundColor = AppTheme.border
             self.lassoCardContainer.backgroundColor = AppTheme.modeRest
             self.stylusHoverPreviewCard.backgroundColor = AppTheme.modeRest
@@ -5807,7 +5827,7 @@ final class SettingsModalOverlayView: UIView {
     }
 
     private func buildPages() {
-        for scroll in [rootScroll, languageScroll, helpScroll,
+        for scroll in [rootScroll, languageScroll, helpScroll, templatesHubScroll,
                        docEditScroll, toolbarScroll, lassoScroll,
                        stylusScroll, sensitivityScroll, doubleTapScroll, squeezeScroll,
                        paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll] {
@@ -5838,23 +5858,15 @@ final class SettingsModalOverlayView: UIView {
         rootDividerTemplates.backgroundColor = AppTheme.border
         rootScroll.addSubview(rootDividerTemplates)
 
-        // V187 (#10) / V191 (#19): Directly under "Eingabestift" — manage Paper & Cover templates.
+        // V199 (#13): Paper and cover templates are ONE destination now — "Vorlagen verwalten"
+        // opens a small hub with "Papier Vorlagen" and "Umschlag Vorlagen". Two separate top-level
+        // rows for the same thing made the root list needlessly long.
         configureGroupedButton(rootManageTemplatesButton,
-                               title: "Papiervorlagen verwalten",
+                               title: "Vorlagen verwalten",
                                showsArrow: true,
                                maskedCorners: [])
-        rootManageTemplatesButton.addTarget(self, action: #selector(manageTemplatesTapped(_:)), for: .touchUpInside)
+        rootManageTemplatesButton.addTarget(self, action: #selector(openTemplatesHub(_:)), for: .touchUpInside)
         rootScroll.addSubview(rootManageTemplatesButton)
-
-        rootDividerCoverTemplates.backgroundColor = AppTheme.border
-        rootScroll.addSubview(rootDividerCoverTemplates)
-
-        configureGroupedButton(rootManageCoverTemplatesButton,
-                               title: "Umschlag-Vorlagen verwalten",
-                               showsArrow: true,
-                               maskedCorners: [])
-        rootManageCoverTemplatesButton.addTarget(self, action: #selector(manageCoverTemplatesTapped(_:)), for: .touchUpInside)
-        rootScroll.addSubview(rootManageCoverTemplatesButton)
 
         rootDivider2.backgroundColor = AppTheme.border
         rootScroll.addSubview(rootDivider2)
@@ -5871,10 +5883,21 @@ final class SettingsModalOverlayView: UIView {
         rootOtherSectionLabel.textColor = AppTheme.muted
         rootScroll.addSubview(rootOtherSectionLabel)
 
+        // V199 (#13): Papierkorb sits in "Anderes", directly above "Hilfe".
+        configureGroupedButton(rootTrashButton,
+                               title: "Papierkorb",
+                               showsArrow: true,
+                               maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
+        rootTrashButton.addTarget(self, action: #selector(openTrashTapped(_:)), for: .touchUpInside)
+        rootScroll.addSubview(rootTrashButton)
+
+        rootDividerTrash.backgroundColor = AppTheme.border
+        rootScroll.addSubview(rootDividerTrash)
+
         configureGroupedButton(rootHelpButton,
                                title: "Hilfe",
                                showsArrow: true,
-                               maskedCorners: nil)
+                               maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
         rootHelpButton.addTarget(self, action: #selector(openHelpPage), for: .touchUpInside)
         rootScroll.addSubview(rootHelpButton)
 
@@ -5893,8 +5916,36 @@ final class SettingsModalOverlayView: UIView {
                                showsArrow: false,
                                maskedCorners: nil)
         helpResetButton.setLabel("Alle Einstellungen zurücksetzen", destructive: true)
+        helpResetButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         helpResetButton.addTarget(self, action: #selector(resetAllSettingsTapped(_:)), for: .touchUpInside)
         helpScroll.addSubview(helpResetButton)
+
+        // V199 (#13): "Alle Dokumente löschen" — all notebooks/folders, with its own confirmation.
+        configureGroupedButton(helpDeleteAllButton,
+                               title: "Alle Dokumente löschen",
+                               showsArrow: false,
+                               maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
+        helpDeleteAllButton.setLabel("Alle Dokumente löschen", destructive: true)
+        helpDeleteAllButton.addTarget(self, action: #selector(deleteAllDocumentsTapped(_:)), for: .touchUpInside)
+        helpScroll.addSubview(helpDeleteAllButton)
+
+        // V199 (#13): Templates hub
+        configureGroupedButton(templatesHubPaperButton,
+                               title: "Papier Vorlagen",
+                               showsArrow: true,
+                               maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
+        templatesHubPaperButton.addTarget(self, action: #selector(hubPaperTapped(_:)), for: .touchUpInside)
+        templatesHubScroll.addSubview(templatesHubPaperButton)
+
+        templatesHubDivider.backgroundColor = AppTheme.border
+        templatesHubScroll.addSubview(templatesHubDivider)
+
+        configureGroupedButton(templatesHubCoverButton,
+                               title: "Umschlag Vorlagen",
+                               showsArrow: true,
+                               maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
+        templatesHubCoverButton.addTarget(self, action: #selector(hubCoverTapped(_:)), for: .touchUpInside)
+        templatesHubScroll.addSubview(templatesHubCoverButton)
 
         // 2. Dokumentbearbeitung page
         configureGroupedButton(toolbarRowButton,
@@ -6879,6 +6930,7 @@ final class SettingsModalOverlayView: UIView {
         case .stylusTools: return stylusToolsScroll
         case .language: return languageScroll
         case .help: return helpScroll
+        case .templatesHub: return templatesHubScroll
         }
     }
 
@@ -6980,7 +7032,7 @@ final class SettingsModalOverlayView: UIView {
         let switchW: CGFloat = 58
         let switchH: CGFloat = 34
 
-        for scroll in [rootScroll, languageScroll, helpScroll,
+        for scroll in [rootScroll, languageScroll, helpScroll, templatesHubScroll,
                        docEditScroll, toolbarScroll, lassoScroll,
                        stylusScroll, sensitivityScroll, doubleTapScroll, squeezeScroll,
                        paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll] {
@@ -6995,12 +7047,13 @@ final class SettingsModalOverlayView: UIView {
         rootStylusButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
         rootDividerTemplates.frame = CGRect(x: pad, y: 20 + rowH * 2 - 0.5, width: listW, height: 0.6)
         rootManageTemplatesButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH * 2, width: listW, height: rowH))
-        rootDividerCoverTemplates.frame = CGRect(x: pad, y: 20 + rowH * 3 - 0.5, width: listW, height: 0.6)
-        rootManageCoverTemplatesButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH * 3, width: listW, height: rowH))
-        rootDivider2.frame = CGRect(x: pad, y: 20 + rowH * 4 - 0.5, width: listW, height: 0.6)
-        rootLanguageButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH * 4, width: listW, height: rowH))
-        rootOtherSectionLabel.frame = CGRect(x: pad + 12, y: 20 + rowH * 5 + 22, width: max(40, listW - 24), height: 18)
-        let helpY = rootOtherSectionLabel.frame.maxY + 8
+        rootDivider2.frame = CGRect(x: pad, y: 20 + rowH * 3 - 0.5, width: listW, height: 0.6)
+        rootLanguageButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH * 3, width: listW, height: rowH))
+        rootOtherSectionLabel.frame = CGRect(x: pad + 12, y: 20 + rowH * 4 + 22, width: max(40, listW - 24), height: 18)
+        let trashY = rootOtherSectionLabel.frame.maxY + 8
+        rootTrashButton.setRestingFrame(CGRect(x: pad, y: trashY, width: listW, height: rowH))
+        rootDividerTrash.frame = CGRect(x: pad, y: trashY + rowH - 0.5, width: listW, height: 0.6)
+        let helpY = trashY + rowH
         rootHelpButton.setRestingFrame(CGRect(x: pad, y: helpY, width: listW, height: rowH))
         rootScroll.contentSize = CGSize(width: w, height: max(h + 1, helpY + rowH + 24))
 
@@ -7010,7 +7063,14 @@ final class SettingsModalOverlayView: UIView {
 
         // Hilfe
         helpResetButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
-        helpScroll.contentSize = CGSize(width: w, height: max(h + 1, 20 + rowH + 24))
+        helpDeleteAllButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
+        helpScroll.contentSize = CGSize(width: w, height: max(h + 1, 20 + rowH * 2 + 24))
+
+        // Vorlagen verwalten (hub)
+        templatesHubPaperButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
+        templatesHubDivider.frame = CGRect(x: pad, y: 20 + rowH - 0.5, width: listW, height: 0.6)
+        templatesHubCoverButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
+        templatesHubScroll.contentSize = CGSize(width: w, height: max(h + 1, 20 + rowH * 2 + 24))
 
         // Dokumentbearbeitung
         toolbarRowButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
@@ -7380,14 +7440,39 @@ final class SettingsModalOverlayView: UIView {
         navigate(to: .stylus, forward: true)
     }
 
-    @objc private func manageTemplatesTapped(_ sender: RoundedActionButton) {
+    @objc private func openTemplatesHub(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        navigate(to: .templatesHub, forward: true)
+    }
+
+    @objc private func hubPaperTapped(_ sender: RoundedActionButton) {
         onInteraction?(sender, sender.wasPressedByPencil)
         onManageTemplates?()
     }
 
-    @objc private func manageCoverTemplatesTapped(_ sender: RoundedActionButton) {
+    @objc private func hubCoverTapped(_ sender: RoundedActionButton) {
         onInteraction?(sender, sender.wasPressedByPencil)
         onManageCoverTemplates?()
+    }
+
+    @objc private func openTrashTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        onOpenTrash?()
+    }
+
+    @objc private func deleteAllDocumentsTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        guard let vc = hostViewController() else { return }
+        let alert = UIAlertController(
+            title: "Alle Dokumente löschen?",
+            message: "Alle Notizbücher und Ordner werden endgültig gelöscht. Alle Seiten, Notizen und Bilder darin sind danach weg — auch aus dem Papierkorb. Das kann nicht rückgängig gemacht werden!",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Alle löschen", style: .destructive) { [weak self] _ in
+            self?.onDeleteAllDocuments?()
+        })
+        vc.present(alert, animated: true)
     }
 
     @objc private func openLanguagePage() {

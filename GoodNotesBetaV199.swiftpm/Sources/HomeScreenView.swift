@@ -1363,7 +1363,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
             if docCount > 0 {
                 parts.append(docCount == 1 ? "1 Notizbuch" : "\(docCount) Notizbücher")
             }
-            message = "„\(item.name)“ enthält \(parts.joined(separator: " und ")). Alles wird in den Papierkorb verschoben."
+            // V199 (#14): Folders themselves never enter the trash — only their contents do.
+            message = "„\(item.name)“ enthält \(parts.joined(separator: " und ")). Der Ordner wird gelöscht, alle Inhalte wandern in den Papierkorb."
         }
         let alert = UIAlertController(title: "In den Papierkorb", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
@@ -2108,7 +2109,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         let title = total == 1 ? "Objekt in den Papierkorb?" : "\(total) Objekte in den Papierkorb?"
         let message = folderIDs.isEmpty
             ? "Die ausgewählten Dokumente werden in den Papierkorb verschoben."
-            : "Ausgewählte Ordner und alle darin enthaltenen Dokumente werden gelöscht bzw. in den Papierkorb verschoben."
+            // V199 (#14): folders are removed, their contents go to the trash.
+            : "Ausgewählte Ordner werden gelöscht, alle darin enthaltenen Dokumente wandern in den Papierkorb."
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
         alert.addAction(UIAlertAction(title: "In den Papierkorb", style: .destructive) { [weak self] _ in

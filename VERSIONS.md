@@ -1,4 +1,4 @@
-**Aktuelle Version: 198** (`VERSION` ist maßgeblich). **Eingabe ohne Apple Pencil, Füllung nur bei geschlossener Form, Text, Zwischenablage, Icons:**
+**Aktuelle Version: 199** (`VERSION` ist maßgeblich). **Eingabe ohne Apple Pencil, Füllung nur bei geschlossener Form, Text, Zwischenablage, Icons:**
 
 **#1 Finger-/Stift-Erkennung (`.otherStylus`):** Der Klassifizierer entscheidet jetzt **vor** dem ersten Tintenstrich anhand von Bewegung: Kontaktradius ≥ 26 pt = Finger, schnelle/lange gerade Bewegung = Wischen. Bisher startete der erste Finger eines Zwei-Finger-Zooms bereits einen Strich, was Zoom „schwer" machte. Zusätzlich wird ein **naszierender** Strich abgebrochen, sobald die Bewegung als Wischen erkannt wird oder ein zweiter Finger landet (`discardNascentCapacitiveStroke`).
 
