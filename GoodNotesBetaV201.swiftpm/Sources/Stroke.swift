@@ -806,7 +806,7 @@ struct NotebookPage: Codable {
     var strokes: [InkStroke] = []
     var isBookmarked: Bool = false
     var outlineTitle: String? = nil
-    /// V200 (#29): this page is the notebook cover (page 1). It keeps its full-bleed cover
+    /// V201 (#29): this page is the notebook cover (page 1). It keeps its full-bleed cover
     /// template when the paper template of the other pages changes.
     var isCoverPage: Bool = false
 

@@ -59,7 +59,7 @@ enum SelectionGlyph {
             }.withRenderingMode(.alwaysOriginal)
         }
         if action == .fold || action == .unfold {
-            // V200 (#39): scaled down to the same optical size as every other Lasso icon —
+            // V201 (#39): scaled down to the same optical size as every other Lasso icon —
             // the raw asset used to fill the button and get clipped by its circle.
             guard let raw = UIImage(named: action == .fold ? "NoteFold" : "NoteUnfold",
                                     in: .module, compatibleWith: nil) else { return nil }

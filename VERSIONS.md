@@ -1,4 +1,5 @@
-**Aktuelle Version: 200** (`VERSION` ist maßgeblich). **Eingabe ohne Apple Pencil, Füllung nur bei geschlossener Form, Text, Zwischenablage, Icons:**
+**Aktuelle Version: 201** (`VERSION` ist maßgeblich). V201 behebt die Wiederherstellung mehrseitiger Notizbücher, wenn das Seitenmanifest fehlt oder beschädigt ist: Lazy-Loading verwendet jetzt denselben Seiten-Datei-Recovery-Pfad wie das normale Laden, statt still eine leere A5-Seite einzusetzen.
+
 
 **#1 Finger-/Stift-Erkennung (`.otherStylus`):** Der Klassifizierer entscheidet jetzt **vor** dem ersten Tintenstrich anhand von Bewegung: Kontaktradius ≥ 26 pt = Finger, schnelle/lange gerade Bewegung = Wischen. Bisher startete der erste Finger eines Zwei-Finger-Zooms bereits einen Strich, was Zoom „schwer" machte. Zusätzlich wird ein **naszierender** Strich abgebrochen, sobald die Bewegung als Wischen erkannt wird oder ein zweiter Finger landet (`discardNascentCapacitiveStroke`).
 

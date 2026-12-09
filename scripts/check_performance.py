@@ -172,7 +172,7 @@ assert "widths.indices.contains(index) ? widths[index] : 5" in marker_source
 live_pencil = method_body("private func drawPencil(", "private func stabilizeCurrentStroke(")
 assert "let previousPrediction = clearPredictedGhost()" in live_pencil
 assert "event?.predictedTouches(for: touch)" in live_pencil
-assert "predictedGhostSamples = tool == .eraser ? []" in live_pencil
+assert "predictedGhostSamples = (tool == .eraser || isEndingLift || isRapidForceLift) ? []" in live_pencil
 assert "ghost.samples.append(contentsOf: predictedGhostSamples)" in source
 assert "page.strokes[page.strokes.count - 1].samples.append(contentsOf: predictedGhostSamples)" not in source
 assert "private var predictedGhostInk: InkStroke?" in source

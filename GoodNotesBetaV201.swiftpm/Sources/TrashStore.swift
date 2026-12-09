@@ -118,7 +118,7 @@ extension DocumentLibraryStore {
             return .keptUntilNotebookRestored(documentName: doc.name)
         }
         movePageFileBackFromTrash(documentID: record.documentID, pageID: record.id)
-        // V200 (#14): without this the page file came back but the notebook never listed it again.
+        // V201 (#14): without this the page file came back but the notebook never listed it again.
         restorePageIntoManifest(documentID: record.documentID,
                                 pageID: record.id,
                                 preferredIndex: record.pageIndex,

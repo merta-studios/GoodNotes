@@ -1,6 +1,6 @@
 import UIKit
 
-/// V200 (#18): Apple-style vertical scroll indicator for the multi-page document.
+/// V201 (#18): Apple-style vertical scroll indicator for the multi-page document.
 ///
 /// Why a custom view instead of `UIScrollView.showsVerticalScrollIndicator`:
 /// the editor does **not** let UIKit's pan recognizer drive the scroll view (a hand-written

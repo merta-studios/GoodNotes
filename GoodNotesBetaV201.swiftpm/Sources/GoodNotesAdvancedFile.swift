@@ -1,7 +1,7 @@
 import Foundation
 import UniformTypeIdentifiers
 
-/// V200 (#26): the app's own document type for exchanging **pages**.
+/// V201 (#26): the app's own document type for exchanging **pages**.
 ///
 /// `.goodnotesadvanced` is a plain ZIP container (the repo already has `ZipArchiveWriter`, so no
 /// new dependency and no binary format to maintain):

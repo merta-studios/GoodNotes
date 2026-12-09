@@ -2,12 +2,12 @@ import UIKit
 import Foundation
 
 extension Notification.Name {
-    /// V200 (#17): a freshly created window must open this document.
+    /// V201 (#17): a freshly created window must open this document.
     static let goodNotesOpenDocumentInThisWindow =
         Notification.Name("de.mertastudios.goodnotes.openDocumentInThisWindow")
 }
 
-/// V200 (#17): "In neuem Fenster öffnen" now really asks iPadOS for a second window.
+/// V201 (#17): "In neuem Fenster öffnen" now really asks iPadOS for a second window.
 ///
 /// The menu rows used to be inert (`action: nil` in the sidebar page menu, a no-op handler in the
 /// tab menu). This hands iPadOS an `NSUserActivity` that carries **only the document ID**; the

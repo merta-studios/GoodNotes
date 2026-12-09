@@ -121,7 +121,7 @@ final class HomeMoveModalOverlay: UIView {
 
     private func buildUI() {
         backgroundColor = .clear
-        // V200 (#22): nothing is dimmed — the move window sits on the same un-dimmed sheet as
+        // V201 (#22): nothing is dimmed — the move window sits on the same un-dimmed sheet as
         // the other embedded modals, so the library stays readable behind it.
         backdropView.backgroundColor = .clear
         backdropView.isUserInteractionEnabled = true
@@ -207,7 +207,7 @@ final class HomeMoveModalOverlay: UIView {
         summaryDivider.backgroundColor = AppTheme.border
         summaryBox.addSubview(summaryDivider)
 
-        // V200 (#22): one shared background — the list sits directly on the panel surface.
+        // V201 (#22): one shared background — the list sits directly on the panel surface.
         treeScroll.backgroundColor = .clear
         treeScroll.showsHorizontalScrollIndicator = false
         treeScroll.alwaysBounceVertical = true
@@ -312,7 +312,7 @@ final class HomeMoveModalOverlay: UIView {
         case .libraryItems(let fIDs, _):
             for fid in fIDs {
                 if !HomeFolderStore.shared.canMoveFolder(id: fid, into: targetFolderID) {
-                    // V200 (#22): no "Eigener Ordner" wording — the row just reads as the
+                    // V201 (#22): no "Eigener Ordner" wording — the row just reads as the
                     // current place, which is the honest reason it cannot be dropped there.
                     return (false, "Aktueller Ort")
                 }
@@ -479,7 +479,7 @@ final class HomeMoveModalOverlay: UIView {
                     self.rebuildTreeRows(animated: false)
                     UISelectionFeedbackGenerator().selectionChanged()
                 }
-                // V200 (#22): a page dragged from the summary can be dropped straight here.
+                // V201 (#22): a page dragged from the summary can be dropped straight here.
                 if case .pages = mode {
                     row.onDropHover = { [weak row] hovering in
                         row?.setDropHighlight(hovering)
@@ -494,7 +494,7 @@ final class HomeMoveModalOverlay: UIView {
         }
 
         if animated {
-            // V200 (#22): the freshly revealed branch glides in from the left instead of
+            // V201 (#22): the freshly revealed branch glides in from the left instead of
             // snapping — a real expand animation, not just repositioned rows.
             for (idx, row) in rowControls.enumerated() {
                 row.alpha = idx < previouslyVisibleRowCount ? 1 : 0
@@ -518,7 +518,7 @@ final class HomeMoveModalOverlay: UIView {
         scrollPathIntoViewCentered(animated: animated)
     }
 
-    /// V200 (#22): the expanded path is scrolled into the middle of the list so the user always
+    /// V201 (#22): the expanded path is scrolled into the middle of the list so the user always
     /// sees where the item currently lives, even in a deep hierarchy.
     private func scrollPathIntoViewCentered(animated: Bool) {
         guard let selector = selection ?? preferredPathFolderID().map({ Selection.folder($0) }) else { return }
@@ -565,7 +565,7 @@ final class HomeMoveModalOverlay: UIView {
         }
     }
 
-    // MARK: - V200 (#22): Seite direkt ins Ziel-Notizbuch ziehen
+    // MARK: - V201 (#22): Seite direkt ins Ziel-Notizbuch ziehen
 
     /// In page mode the preview stack is a drag source, so the user can pull the page(s) straight
     /// onto a notebook row in the tree instead of tapping the row and then „Bewegen“.
@@ -599,7 +599,7 @@ final class HomeMoveModalOverlay: UIView {
 
     func presentAnimated() {
         layoutIfNeeded()
-        // V200 (#22): same presentation as every other embedded modal — pure opacity fade,
+        // V201 (#22): same presentation as every other embedded modal — pure opacity fade,
         // no scale pop, and the same 0.22 s ease-out curve.
         backdropView.alpha = 0
         panel.alpha = 0
@@ -643,12 +643,12 @@ final class HomeMoveModalOverlay: UIView {
         }
     }
 
-    // MARK: - Layout (V200 #22: 760 × 740 sheet, same as the other embedded modals)
+    // MARK: - Layout (V201 #22: 760 × 740 sheet, same as the other embedded modals)
 
     override func layoutSubviews() {
         super.layoutSubviews()
         backdropView.frame = bounds
-        // V200 (#22): identical size & placement as the other embedded modals
+        // V201 (#22): identical size & placement as the other embedded modals
         // (760×740, clamped) instead of a small 520 pt square.
         let side = min(bounds.width - 36, 760)
         let panelH = min(bounds.height - 40, 740)
@@ -671,7 +671,7 @@ final class HomeMoveModalOverlay: UIView {
 
         let prevW: CGFloat = 46
         let prevH: CGFloat = 56
-        // V200 (#22): preview + text form a centred group instead of hugging the left edge.
+        // V201 (#22): preview + text form a centred group instead of hugging the left edge.
         let previewBlockW = prevW + 10
         let textMaxW = max(140, side - previewBlockW - 80)
         let titleW = min(textMaxW, ceil(summaryTitleLabel.intrinsicContentSize.width) + 2)
@@ -690,7 +690,7 @@ final class HomeMoveModalOverlay: UIView {
         let tx = previewStackWrap.frame.maxX + 14
         summaryTitleLabel.frame = CGRect(x: tx, y: 18, width: textW, height: 22)
         summarySubLabel.frame = CGRect(x: tx, y: 41, width: textW, height: 18)
-        // V200 (#22): the summary reads as one centred block, not as ragged-left text.
+        // V201 (#22): the summary reads as one centred block, not as ragged-left text.
         summaryTitleLabel.textAlignment = .center
         summarySubLabel.textAlignment = .center
 
@@ -718,7 +718,7 @@ final class HomeMoveModalOverlay: UIView {
 private final class MoveTreeRowControl: UIControl {
     var onTapRow: (() -> Void)?
     var onTapChevron: (() -> Void)?
-    /// V200 (#22): identity so the list can scroll a specific branch into view.
+    /// V201 (#22): identity so the list can scroll a specific branch into view.
     var representedFolderID: UUID?
     var representedDocumentID: UUID?
     /// Whether this row can currently receive a dragged page (used by the drop delegate).
@@ -747,7 +747,7 @@ private final class MoveTreeRowControl: UIControl {
         layer.cornerRadius = 13
         layer.cornerCurve = .continuous
         addTarget(self, action: #selector(rowTapped), for: .touchUpInside)
-        // V200 (#22): notebook rows accept a page dragged out of the summary preview.
+        // V201 (#22): notebook rows accept a page dragged out of the summary preview.
         addInteraction(UIDropInteraction(delegate: self))
 
         folderIcon.isUserInteractionEnabled = false
@@ -786,7 +786,7 @@ private final class MoveTreeRowControl: UIControl {
         checkView.isHidden = true
         addSubview(checkView)
 
-        // V200 (#22): Blattwerk arrow like the pages sidebar, not an SF Symbol.
+        // V201 (#22): Blattwerk arrow like the pages sidebar, not an SF Symbol.
         chevronButton.setImage(Self.blattwerkChevron(dark: false), for: .normal)
         chevronButton.tintColor = AppTheme.muted
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (row: Self, traits: UITraitCollection) in
@@ -893,7 +893,7 @@ private final class MoveTreeRowControl: UIControl {
         }
     }
 
-    /// V200 (#22): rows that can receive a dragged page glow while the page hovers them.
+    /// V201 (#22): rows that can receive a dragged page glow while the page hovers them.
     func setDropHighlight(_ on: Bool) {
         guard !isSelectedRow else { return }
         backgroundColor = on ? AppTheme.penSelection.withAlphaComponent(0.14) : .clear
@@ -902,7 +902,7 @@ private final class MoveTreeRowControl: UIControl {
     }
 
     @objc private func rowTapped() { onTapRow?() }
-    /// V200 (#22): crisp thin Blattwerk-style chevron, identical to the pages sidebar arrow.
+    /// V201 (#22): crisp thin Blattwerk-style chevron, identical to the pages sidebar arrow.
     private static func blattwerkChevron(dark: Bool) -> UIImage {
         let size = CGSize(width: 14, height: 14)
         let format = UIGraphicsImageRendererFormat.default()
@@ -956,7 +956,7 @@ private final class MoveTreeRowControl: UIControl {
     }
 }
 
-// MARK: - V200 (#22): drag a page onto a notebook row
+// MARK: - V201 (#22): drag a page onto a notebook row
 
 extension HomeMoveModalOverlay: UIDragInteractionDelegate {
     func dragInteraction(_ interaction: UIDragInteraction,

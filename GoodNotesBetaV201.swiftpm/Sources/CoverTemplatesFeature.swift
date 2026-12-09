@@ -433,7 +433,7 @@ final class CoverTemplateStore {
         let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
         imageCache.setObject(image, forKey: id as NSUUID, cost: max(1, cost))
         DocumentLibraryStore.shared.persistAssetAsync(image, id: id)
-        // V200 (#11): the extra synchronous 0.90 JPEG used to win the race against
+        // V201 (#11): the extra synchronous 0.90 JPEG used to win the race against
         // `persistAssetAsync` (0.96) because the async write had not created the file yet —
         // every imported cover therefore ended up as a softer 0.90 asset.
         let jpgURL = assetsDirURL.appendingPathComponent("\(id.uuidString).jpg")
@@ -850,13 +850,13 @@ enum CoverTemplateRenderer {
             }
         }
 
-        // V200 (#30): shared material finish turns the flat vector covers into printed
+        // V201 (#30): shared material finish turns the flat vector covers into printed
         // book covers — directional light, cloth grain, embossed edge and a real hinge.
         drawCoverFinish(in: ctx, frame: frame)
         drawSpineCrease(in: ctx, frame: frame, subtle: false)
     }
 
-    /// V200 (#30): tactile finish shared by all standard covers.
+    /// V201 (#30): tactile finish shared by all standard covers.
     private static func drawCoverFinish(in ctx: CGContext, frame: CGRect) {
         let w = frame.width
         let h = frame.height
@@ -1120,7 +1120,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
     private let heroGraySection = UIView()
     private let previewShadowWrap = UIView()
     private let previewImageView = UIImageView()
-    /// V200 (#27): mirror of the paper picker — small grey „Umschlag" caption above the preview
+    /// V201 (#27): mirror of the paper picker — small grey „Umschlag" caption above the preview
     /// and the template type below it.
     private let heroTopCaptionLabel = UILabel()
     private let heroBottomTypeLabel = UILabel()
@@ -1298,7 +1298,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         previewImageView.clipsToBounds = true
         previewShadowWrap.addSubview(previewImageView)
 
-        // V200 (#27): identical hero typography to `MoreTemplatesOverlayView` („Papier"/Typ).
+        // V201 (#27): identical hero typography to `MoreTemplatesOverlayView` („Papier"/Typ).
         heroTopCaptionLabel.text = "Umschlag"
         heroTopCaptionLabel.font = AppTheme.futuraMedium(12.5)
         heroTopCaptionLabel.textColor = AppTheme.muted
@@ -1852,7 +1852,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
             scale: max(2.0, traitCollection.displayScale)
         )
         previewImageView.image = img
-        // V200 (#27): the type line mirrors the picker: cover title, or „Ohne Umschlag".
+        // V201 (#27): the type line mirrors the picker: cover title, or „Ohne Umschlag".
         heroBottomTypeLabel.text = selectedCover.isNoCover
             ? "Ohne Umschlag"
             : "\(selectedCover.title) · \(selectedCover.paperSize.title)"
@@ -2133,7 +2133,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
            let doc = PDFDocument(url: url),
            let page = doc.page(at: 0) {
             let bounds = page.bounds(for: .mediaBox)
-            // V200 (#11): a fixed 1400 px raster was blurry for a cover shown at full size.
+            // V201 (#11): a fixed 1400 px raster was blurry for a cover shown at full size.
             // Render at ~300 dpi, capped so huge PDFs stay memory-friendly.
             let targetDPI: CGFloat = 300
             let maxSide: CGFloat = 3000
@@ -2269,7 +2269,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         let sidePad: CGFloat = 22
         var cursorY: CGFloat = 0
 
-        // V200 (#27): the hero captions belong to the browse hero only.
+        // V201 (#27): the hero captions belong to the browse hero only.
         heroTopCaptionLabel.isHidden = mode != .browse
         heroBottomTypeLabel.isHidden = mode != .browse
 
@@ -2296,7 +2296,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
                 var fw = boxW, fh = fw * aspect
                 if fh > boxH { fh = boxH; fw = fh / max(0.2, aspect) }
                 let prevX = round((panelW - fw) * 0.5)
-                // V200 (#27): caption above, preview, type below — same stack as the paper picker.
+                // V201 (#27): caption above, preview, type below — same stack as the paper picker.
                 heroTopCaptionLabel.isHidden = false
                 heroTopCaptionLabel.frame = CGRect(x: sidePad, y: 10, width: panelW - sidePad * 2, height: 18)
                 previewShadowWrap.frame = CGRect(x: prevX, y: 32, width: round(fw), height: round(fh))
@@ -2329,7 +2329,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
                 let heroH = max(248, rightTotalH + 36)
                 heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: heroH)
 
-                // V200 (#27): left column = „Umschlag" caption, big preview, cover type below,
+                // V201 (#27): left column = „Umschlag" caption, big preview, cover type below,
                 // vertically centred as one block (exactly the paper-templates hero).
                 let maxPW = min(leftW - 12, 196)
                 let maxPH = heroH - 76

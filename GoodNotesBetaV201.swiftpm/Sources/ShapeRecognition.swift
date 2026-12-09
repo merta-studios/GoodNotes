@@ -233,7 +233,7 @@ enum ShapeRecognition {
         return verts
     }
 
-    /// V200 (#40): How many corners of a closed polygon are actually crisp (>= `degrees`)?
+    /// V201 (#40): How many corners of a closed polygon are actually crisp (>= `degrees`)?
     /// A deliberately squared-off rectangle has four; a sloppily closed oval/rounded blob has
     /// none or two. This separates "hand corner" from "curved outline" instead of relying on
     /// a single geometric threshold.
@@ -581,7 +581,7 @@ enum ShapeRecognition {
 
     /// Snaps recognized Draw & Hold lines, rectangles, ovals, and individual
     /// polyline segments to exact 90° horizontal/vertical angles when close.
-    /// V200 (#32): The thicker the stroke, the more of the drawn line is covered by ink — a
+    /// V201 (#32): The thicker the stroke, the more of the drawn line is covered by ink — a
     /// snap that is visible on a hairline is invisible on a thick marker. The tolerance
     /// therefore grows with the physical stroke width instead of being a fixed point value.
     static func widthAwareSnapTolerance(strokeWidthMM: CGFloat,
@@ -752,7 +752,7 @@ enum ShapeRecognition {
         let rawEndDist = distance(points[0], points[points.count - 1])
         // V191 (#2): ONLY produce a closed/filled shape when the stroke ends DIRECTLY on
         // the start point — never beside it.
-        // V200 (#40): the allowed gap now scales with the shape. A hand-drawn circle of 400 pt
+        // V201 (#40): the allowed gap now scales with the shape. A hand-drawn circle of 400 pt
         // diameter lands 4–5 pt off its own start point far more often than a 40 pt square, and
         // the old hard 2.6 pt cap rejected those big shapes while still accepting tiny sloppy
         // ones. The upper bound keeps "ends beside the start" a hard no.
@@ -796,7 +796,7 @@ enum ShapeRecognition {
 
             // 1. Concave custom shapes (stars, arrows, L-shapes, crosses, hearts, crescents):
             // NEVER force concave shapes into rectangles or ovals!
-            // V200 (#40): threshold aligned with the rect/oval gate above so there is no gap
+            // V201 (#40): threshold aligned with the rect/oval gate above so there is no gap
             // between "too concave for rect/oval" and "concave branch".
             if solidity < 0.855 {
                 let concaveVerts = cleanClosedPolygonVertices(
@@ -808,7 +808,7 @@ enum ShapeRecognition {
             }
 
             // 2. Evaluate all candidate convex models in identical `distance / size` units.
-            // V200 (#40): a hand-drawn rectangle or oval routinely comes back with one corner
+            // V201 (#40): a hand-drawn rectangle or oval routinely comes back with one corner
             // slightly dented (solidity ~0.86), which used to drop BOTH models and fall back to
             // an arbitrary polygon. The gate is a little looser now — the per-model corner/edge
             // evidence below still rejects real concave shapes (stars, L-shapes, arrows).
@@ -847,7 +847,7 @@ enum ShapeRecognition {
             if polyVerts.count >= 5 {
                 let ovalErr = ovalFit?.physMeanErr ?? .greatestFiniteMagnitude
                 let rectErr = rectFit?.meanErr ?? .greatestFiniteMagnitude
-                // V200 (#40): shared crisp-corner measure (see `crispCornerCount`).
+                // V201 (#40): shared crisp-corner measure (see `crispCornerCount`).
                 let crispCorners = crispCornerCount(polyVerts)
                 if crispCorners >= 4,
                    polyErr.mean < 0.040,
@@ -867,7 +867,7 @@ enum ShapeRecognition {
             // 5. Direct Rectangle vs Oriented Oval/Circle showdown using physical distance,
             //    area-fill ratio (rect ~0.95 vs oval ~0.785), and 4-corner coverage.
             if let rectFit, let ovalFit {
-                // V200 (#40): a hand-drawn square and a hand-drawn circle are closest to each
+                // V201 (#40): a hand-drawn square and a hand-drawn circle are closest to each
                 // other exactly when both fits are mediocre. The decisive evidence is the
                 // CORNERS: four crisp polygon corners mean the user meant a rectangle, a
                 // smooth outline means an oval. That evidence now breaks the tie.

@@ -87,13 +87,13 @@ final class TextDockView: UIView {
         case lineSpacing = 5
         case boxStyle = 6
         case pin = 7
-        /// V200 (#20): insert the system clipboard at the caret.
+        /// V201 (#20): insert the system clipboard at the caret.
         case paste = 8
-        /// V200 (#20): copy the whole text box (all text + formatting) to the system clipboard.
+        /// V201 (#20): copy the whole text box (all text + formatting) to the system clipboard.
         case copyBox = 9
     }
 
-    // V200 (#20): two extra buttons (Einfügen / Textfeld kopieren) widen the horizontal bar.
+    // V201 (#20): two extra buttons (Einfügen / Textfeld kopieren) widen the horizontal bar.
     static let horizontalPreferredWidth: CGFloat = 596
     static let verticalPreferredHeight: CGFloat = 460
 
@@ -131,7 +131,7 @@ final class TextDockView: UIView {
     private let pinButton = AccessoryButton(frame: .zero)
     private let pinIcon = UIImageView()
 
-    // V200 (#20): clipboard actions live inside the text bar itself.
+    // V201 (#20): clipboard actions live inside the text bar itself.
     private let pasteButton = AccessoryButton(frame: .zero)
     private let pasteIcon = UIImageView()
     private let copyBoxButton = AccessoryButton(frame: .zero)
@@ -313,7 +313,7 @@ final class TextDockView: UIView {
         return luminance > 0.72
     }
 
-    /// V200 (#20): the "Einfügen" button only lights up while the pasteboard really holds text.
+    /// V201 (#20): the "Einfügen" button only lights up while the pasteboard really holds text.
     func updatePasteAvailability(_ available: Bool) {
         guard available != pasteAvailable else { return }
         pasteAvailable = available
@@ -374,7 +374,7 @@ final class TextDockView: UIView {
         let pinName = isPinned ? "B03PinColor" : (isDark ? "B03PinWhite" : "B03PinBlack")
         pinIcon.image = assetImage(pinName)
 
-        // V200 (#20): Einfügen only while text is really on the clipboard; Textfeld kopieren always.
+        // V201 (#20): Einfügen only while text is really on the clipboard; Textfeld kopieren always.
         let clipIcon = "B01Paste"
         pasteIcon.image = assetImage(clipIcon)
         pasteButton.alpha = pasteAvailable ? 1.0 : 0.36
@@ -482,7 +482,7 @@ final class TextDockView: UIView {
         let gap: CGFloat = 5
         let divGap: CGFloat = 8
 
-        // V200 (#20): … | Format, Ausrichtung, Zeilenabstand, Stil | Einfügen, Textfeld kopieren | Pin
+        // V201 (#20): … | Format, Ausrichtung, Zeilenabstand, Stil | Einfügen, Textfeld kopieren | Pin
         let totalW = colorW + colorToFontGap + fontW + gap + sizeW +
             divGap + 1 + divGap +
             iconW * 4 + gap * 3 +

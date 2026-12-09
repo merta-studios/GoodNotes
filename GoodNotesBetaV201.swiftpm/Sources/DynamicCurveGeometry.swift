@@ -876,7 +876,7 @@ enum DynamicCurveGeometry {
         }
 
         corners = sanitizedElbowCorners(corners, collapseCollinear: true)
-        // V200 (#40): a 2-point "elbow" from a wobbly freehand stroke rendered as a plain line and
+        // V201 (#40): a 2-point "elbow" from a wobbly freehand stroke rendered as a plain line and
         // lost the orthogonal character the user intended. Reject the degenerate result so the
         // caller falls back to a Dynamic Curve instead of a fake straight connector.
         if corners.count == 2 {

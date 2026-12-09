@@ -2669,7 +2669,7 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
     var onDeletePage: (() -> Void)?
     /// Hides the top navigation bars (along with any open sidebar).
     var onHideTopBars: (() -> Void)?
-    /// V200 (#29): page 1 can be switched between „Umschlag" and „Papier".
+    /// V201 (#29): page 1 can be switched between „Umschlag" and „Papier".
     var onToggleCoverPageMode: (() -> Void)?
     /// Prompts adding/editing the active page's outline entry ("Gliederung").
     var onAddToOutline: (() -> Void)?
@@ -3483,7 +3483,7 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         return true
     }
 
-    /// V200 (#37 crash): the field can end editing while the popover is already being torn
+    /// V201 (#37 crash): the field can end editing while the popover is already being torn
     /// down (dismiss -> resign -> didEndEditing -> dismiss ...). Everything is resolved ONCE,
     /// the dismiss is never re-entered, and the jump is deferred so it can never run in the
     /// middle of the popover's own teardown or a half-applied page switch.
@@ -3598,7 +3598,7 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
     var onExportPage: (() -> Void)?
     var onClearPage: (() -> Void)?
     var onTrashPage: (() -> Void)?
-    /// V200 (#17): open this notebook in a second app window.
+    /// V201 (#17): open this notebook in a second app window.
     var onOpenInNewWindow: (() -> Void)?
 
     private let canPastePage: Bool
@@ -4101,7 +4101,7 @@ private final class ExportFormatOptionCard: UIControl {
 
     private let selectedIconImage: UIImage?
     private let unselectedIconImage: UIImage?
-    /// V200 (#24): stroke-drawn icons must be tinted like SF Symbols, otherwise the "unselected
+    /// V201 (#24): stroke-drawn icons must be tinted like SF Symbols, otherwise the "unselected
     /// = gray" rule silently fails for them.
     private var forceTemplateRendering = false
 
@@ -4112,7 +4112,7 @@ private final class ExportFormatOptionCard: UIControl {
             let tpl = Self.makePDFRibbonIcon(size: CGSize(width: 28, height: 28))
             self.selectedIconImage = tpl
             self.unselectedIconImage = tpl
-            // V200 (#24): the ribbon is stroke-only; without an explicit tint it stayed black
+            // V201 (#24): the ribbon is stroke-only; without an explicit tint it stayed black
             // instead of neutral gray like every other unselected type.
             self.forceTemplateRendering = true
         } else if option == .image {
@@ -4373,7 +4373,7 @@ private final class ExportFormatOptionCard: UIControl {
                 self.layer.borderColor = AppTheme.ink.resolvedColor(with: self.traitCollection)
                     .withAlphaComponent(0.45).cgColor
                 self.titleLabel.textColor = AppTheme.ink
-                // V190 (#7) / V200 (#24): unselected export type icons are strictly neutral gray —
+                // V190 (#7) / V201 (#24): unselected export type icons are strictly neutral gray —
                 // stroke-drawn ones are force-templated first so the tint really applies.
                 self.iconView.image = self.forceTemplateRendering
                     ? self.unselectedIconImage?.withRenderingMode(.alwaysTemplate)
@@ -4406,7 +4406,7 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
     var onInteraction: ((UIView, Bool) -> Void)?
 
     private let selectedPageCount: Int
-    /// V200 (#24): fallback name used when the user leaves "Dateiname" empty.
+    /// V201 (#24): fallback name used when the user leaves "Dateiname" empty.
     private let defaultFileName: String
     private let backdropView = UIView()
     private let panel = UIView()
@@ -4459,7 +4459,7 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
             $0.isEmpty ? nil : $0
         } ?? "Dokument"
         super.init(frame: frame)
-        // V200 (#24): the "Dateiname" row starts EMPTY with a visible placeholder; the notebook
+        // V201 (#24): the "Dateiname" row starts EMPTY with a visible placeholder; the notebook
         // name is used as the file name when the user confirms without typing anything.
         backgroundColor = .clear
         isMultipleTouchEnabled = true
@@ -4570,7 +4570,7 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         fileNameField.borderStyle = .none
         fileNameField.backgroundColor = .clear
         fileNameField.autocorrectionType = .no
-        // V200 (#24): an empty file name shows a readable placeholder (the old tertiaryLabel
+        // V201 (#24): an empty file name shows a readable placeholder (the old tertiaryLabel
         // was almost invisible on the light panel, so the row looked broken when empty).
         fileNameField.attributedPlaceholder = NSAttributedString(
             string: "Dokument",
@@ -4579,7 +4579,7 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
                 .font: AppTheme.futuraMedium(14.5)
             ]
         )
-        // V200 (#24): the export panel moves up so "Dateiname" is never hidden by the keyboard.
+        // V201 (#24): the export panel moves up so "Dateiname" is never hidden by the keyboard.
         NotificationCenter.default.addObserver(
             self, selector: #selector(keyboardWillChange(_:)),
             name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -4721,7 +4721,7 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         let unavailableRowH: CGFloat = 56
         let showKeep = (selectedFormat == .pdf || selectedFormat == .image)
         let showZip = (selectedFormat == .image)
-        // V200 (#26): .goodnotesAdvanced is a real, working export now — only .goodnotes stays
+        // V201 (#26): .goodnotesAdvanced is a real, working export now — only .goodnotes stays
         // unavailable, so its explanatory row is no longer shown for our own file type.
         let showUnavailable = (selectedFormat == .goodnotes)
         var optionH: CGFloat = 0
@@ -4825,7 +4825,7 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         }
     }
 
-    /// V200 (#24): slide the whole window up by exactly the overlap with the keyboard.
+    /// V201 (#24): slide the whole window up by exactly the overlap with the keyboard.
     @objc private func keyboardWillChange(_ note: Notification) {
         guard let info = note.userInfo,
               let endRect = (info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
@@ -5720,9 +5720,9 @@ final class SettingsModalOverlayView: UIView {
     private let stylusHoverPreviewLabel = UILabel()
     private let stylusHoverPreviewDivider = UIView()
     private let stylusHoverPreviewSwitch = PencilSwitch(frame: .zero)
-    /// V200 (#34): row on the Eingabestift page that opens the „Strichvorschau beim Hovern" sub-menu.
+    /// V201 (#34): row on the Eingabestift page that opens the „Strichvorschau beim Hovern" sub-menu.
     private let stylusHoverPreviewRow = RoundedActionButton(frame: .zero)
-    // V200 (#34): sub-menu „Strichvorschau beim Hovern"
+    // V201 (#34): sub-menu „Strichvorschau beim Hovern"
     private let hoverPreviewScroll = BubbleScrollView()
     private let hoverMasterCard = UIView()
     private let hoverMasterLabel = UILabel()
@@ -6237,7 +6237,7 @@ final class SettingsModalOverlayView: UIView {
         stylusHoverPreviewSwitch.addTarget(self, action: #selector(stylusHoverPreviewChanged(_:)), for: .valueChanged)
         stylusHoverPreviewCard.addSubview(stylusHoverPreviewSwitch)
 
-        // V200 (#34): the master toggle stays exactly where it was; the extended settings live
+        // V201 (#34): the master toggle stays exactly where it was; the extended settings live
         // one level deeper so the Eingabestift page does not turn into a wall of controls.
         stylusHoverPreviewDivider.backgroundColor = AppTheme.border
         stylusHoverPreviewDivider.isUserInteractionEnabled = false
@@ -7085,7 +7085,7 @@ final class SettingsModalOverlayView: UIView {
         stylusHoverPreviewSwitch.isOn = store.pencilHoverToolPreviewEnabled
         stylusHoverPreviewSwitch.isEnabled = connected
         stylusHoverPreviewRow.setDetailValue(store.hoverPreviewAppearance.title)
-        // V200 (#34): the sub-menu reflects the store whenever a change lands.
+        // V201 (#34): the sub-menu reflects the store whenever a change lands.
         if currentPageView === hoverPreviewScroll { refreshHoverPreviewPage() }
         stylusHoverSectionContainer.alpha = connected ? 1.0 : 0.42
         stylusHoverSectionContainer.isUserInteractionEnabled = connected
@@ -7321,7 +7321,7 @@ final class SettingsModalOverlayView: UIView {
 
         // Section 2: Apple Pencil USB-C, 2 & Pro -> NUR Strichvorschau beim Hovern
         let hHdrH = headerHeight(stylusHoverSectionLabel)
-        // V200 (#34): master toggle + „Einstellungen" row inside one connected card.
+        // V201 (#34): master toggle + „Einstellungen" row inside one connected card.
         let hoverCardH = switchRowH * 2
         let hSecH = hHdrH + 8 + hoverCardH
         stylusHoverSectionContainer.frame = CGRect(x: pad, y: sy, width: listW, height: hSecH)
@@ -7490,7 +7490,7 @@ final class SettingsModalOverlayView: UIView {
 
     private func navigate(to route: Route, forward: Bool) {
         guard let outgoing = currentPageView else { return }
-        // V200 (#34): leaving the hover sub-menu with no tool ticked resets the filter so the
+        // V201 (#34): leaving the hover sub-menu with no tool ticked resets the filter so the
         // settings collapse back to the single master toggle.
         if currentPageView === hoverPreviewScroll {
             let store = AppSettingsStore.shared
@@ -7764,7 +7764,7 @@ final class SettingsModalOverlayView: UIView {
     }
 
 
-    // MARK: - V200 (#34) „Strichvorschau beim Hovern" sub-menu
+    // MARK: - V201 (#34) „Strichvorschau beim Hovern" sub-menu
 
     private func buildHoverPreviewPage() {
         hoverPreviewScroll.alwaysBounceVertical = true
@@ -7911,7 +7911,7 @@ final class SettingsModalOverlayView: UIView {
         }
     }
 
-    /// V200 (#34): the tool list replaces the „Nur mit bestimmten Werkzeugen" toggle row.
+    /// V201 (#34): the tool list replaces the „Nur mit bestimmten Werkzeugen" toggle row.
     private var hoverToolListVisible: Bool {
         let store = AppSettingsStore.shared
         return store.pencilHoverToolPreviewEnabled &&

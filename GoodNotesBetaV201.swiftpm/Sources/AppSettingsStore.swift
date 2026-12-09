@@ -12,7 +12,7 @@ enum StylusInputMode: String, CaseIterable {
     }
 }
 
-/// V200 (#34): „Auftauchen" — how long the Apple Pencil must hover still before the stroke
+/// V201 (#34): „Auftauchen" — how long the Apple Pencil must hover still before the stroke
 /// preview appears. The parenthetical durations are hints shown in the settings UI.
 enum HoverPreviewAppearance: String, CaseIterable {
     case immediate = "immediate"
@@ -54,7 +54,7 @@ enum HoverPreviewAppearance: String, CaseIterable {
     }
 }
 
-/// V200 (#34): Tools that can own a hover stroke preview. Used by the
+/// V201 (#34): Tools that can own a hover stroke preview. Used by the
 /// „Nur mit bestimmten Werkzeugen" exclusion list.
 enum HoverPreviewTool: String, CaseIterable {
     case pen, highlighter, crayon, tape, drawShape, forms, laser
@@ -436,7 +436,7 @@ final class AppSettingsStore {
         static let pencilProShadowEnabled = "goodnotes.settings.pencilProShadowEnabled"
         static let visiblePenTools = "goodnotes.pen.visibleTools"
         static let pullToAddPage = "goodnotes.settings.pullToAddPage"
-        // V200 (#34): extended stroke-preview settings.
+        // V201 (#34): extended stroke-preview settings.
         static let hoverPreviewAppearance = "goodnotes.settings.hoverPreviewAppearance"
         static let hoverPreviewVisibility = "goodnotes.settings.hoverPreviewVisibility"
         static let hoverPreviewToolFilterEnabled = "goodnotes.settings.hoverPreviewToolFilterEnabled"
@@ -469,7 +469,7 @@ final class AppSettingsStore {
         }
     }
 
-    /// V200 (#34): „Auftauchen" — delay before the hover stroke preview appears.
+    /// V201 (#34): „Auftauchen" — delay before the hover stroke preview appears.
     var hoverPreviewAppearance: HoverPreviewAppearance {
         didSet {
             guard oldValue != hoverPreviewAppearance else { return }
@@ -478,7 +478,7 @@ final class AppSettingsStore {
         }
     }
 
-    /// V200 (#34): „Sichtbarkeit" — opacity step of the hover dot in percent (25/50/75/100).
+    /// V201 (#34): „Sichtbarkeit" — opacity step of the hover dot in percent (25/50/75/100).
     var hoverPreviewVisibilityPercent: Int {
         didSet {
             let clamped = min(100, max(25, hoverPreviewVisibilityPercent))
@@ -494,7 +494,7 @@ final class AppSettingsStore {
 
     var hoverPreviewVisibility: CGFloat { CGFloat(hoverPreviewVisibilityPercent) / 100.0 }
 
-    /// V200 (#34): „Nur mit bestimmten Werkzeugen" — when on, the tools in
+    /// V201 (#34): „Nur mit bestimmten Werkzeugen" — when on, the tools in
     /// `hoverPreviewDisabledTools` get no stroke preview at all.
     var hoverPreviewToolFilterEnabled: Bool {
         didSet {

@@ -519,9 +519,9 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
     var onFeedback: ((UIView, Bool) -> Void)?
     var onLiveTitleChange: ((String) -> Void)?
     var onCloseOthers: (() -> Void)?
-    /// V200 (#17): the document belonging to this tab; enables "In neuem Fenster öffnen".
+    /// V201 (#17): the document belonging to this tab; enables "In neuem Fenster öffnen".
     var documentID: UUID?
-    /// V200 (#17): really spawn a second app window showing that document.
+    /// V201 (#17): really spawn a second app window showing that document.
     var onOpenInNewWindow: ((UUID) -> Void)?
 
     private let initialTitle: String

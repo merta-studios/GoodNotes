@@ -16,7 +16,7 @@ enum ZeitmesserMode: String, Codable, Equatable {
     }
 }
 
-/// V200 (#19): Timer duration can be entered two ways.
+/// V201 (#19): Timer duration can be entered two ways.
 /// `.duration` = "Zeit ab jetzt" (hours/minutes wheels),
 /// `.clockTarget` = "Bis zu einer Uhrzeit" (hour/minute wheels for the wall-clock time).
 enum ZeitmesserInterval: String, Codable, Equatable {
@@ -71,10 +71,10 @@ final class TimerEngine {
     private(set) var currentSeconds: Int = defaultTimerSeconds
     /// True when app launched with a previously active/paused session that must auto-show the bar.
     private(set) var shouldAutoShowOnLaunch = false
-    /// V200 (#19): how the configured timer was entered. Never persisted as "running state" —
+    /// V201 (#19): how the configured timer was entered. Never persisted as "running state" —
     /// only the resulting duration is, so a relaunch always shows a plain duration countdown.
     private(set) var interval: ZeitmesserInterval = .duration
-    /// V200 (#19): "Bis zu einer Uhrzeit" picks a wall-clock target; the configured duration is
+    /// V201 (#19): "Bis zu einer Uhrzeit" picks a wall-clock target; the configured duration is
     /// always derived from it so the engine itself only ever counts seconds.
     static let minimumTimerSeconds: Int = 5 * 60
     /// V105 (#11): User-configurable pause rules (both default OFF, persisted in UserDefaults).
@@ -156,12 +156,12 @@ final class TimerEngine {
     func setInterval(_ newInterval: ZeitmesserInterval) {
         guard mode == .timer, state == .idle, interval != newInterval else { return }
         interval = newInterval
-        // V200 (#19): the Zeitmesser is not persisted, so the chosen mode must not linger either.
+        // V201 (#19): the Zeitmesser is not persisted, so the chosen mode must not linger either.
         defaults.removeObject(forKey: Key.interval)
         notifyChanged()
     }
 
-    /// V200 (#19): "Bis zu einer Uhrzeit" — converts the picked wall-clock time into the remaining
+    /// V201 (#19): "Bis zu einer Uhrzeit" — converts the picked wall-clock time into the remaining
     /// seconds from now (next occurrence of that time, so 08:00 at 09:00 means tomorrow).
     func setTargetClock(hour: Int, minute: Int) {
         guard mode == .timer, state == .idle else { return }
@@ -195,7 +195,7 @@ final class TimerEngine {
         let h = max(0, min(99, hours))
         let m = max(0, min(59, minutes))
         let s = max(0, min(59, seconds))
-        // V200 (#19): a timer below 5 minutes is not useful for note taking — clamp up.
+        // V201 (#19): a timer below 5 minutes is not useful for note taking — clamp up.
         let raw = h * 3600 + m * 60 + s
         let total = raw <= 0 ? 0 : max(Self.minimumTimerSeconds, min(Self.maxSeconds, raw))
         if raw > 0 { interval = .duration }
@@ -371,7 +371,7 @@ final class TimerEngine {
     }
 
     private func persistCurrentState() {
-        // V200 (#19): the Zeitmesser is NOT persisted. A relaunch starts a fresh, idle timer; a
+        // V201 (#19): the Zeitmesser is NOT persisted. A relaunch starts a fresh, idle timer; a
         // session that was running/paused when the app closed is deliberately forgotten.
         defaults.removeObject(forKey: Key.hasPersisted)
         defaults.removeObject(forKey: Key.mode)
@@ -382,7 +382,7 @@ final class TimerEngine {
     }
 
     private func restorePersistedStateIfNeeded() {
-        // V200 (#19): the Zeitmesser is deliberately NOT persisted. A relaunch always starts with a
+        // V201 (#19): the Zeitmesser is deliberately NOT persisted. A relaunch always starts with a
         // fresh, idle timer — a leftover running state from a previous session is never resumed
         // (the old restore path could even re-open a window for a timer nobody started).
         mode = .timer
@@ -852,7 +852,7 @@ final class TimerBarView: UIView {
         timeButton.isPencilHovered = timeTappable ? timeButton.isPencilHovered : false
         timeButton.accessibilityLabel = "\(engine.mode.title) \(engine.formattedDisplayTime)"
 
-        // V200 (#19): while the timer actually runs, its window becomes translucent so it never
+        // V201 (#19): while the timer actually runs, its window becomes translucent so it never
         // hides the page underneath; idle/paused/finished stay fully opaque for readability.
         applyRunningTranslucency(running: engine.state == .running)
 
@@ -860,7 +860,7 @@ final class TimerBarView: UIView {
         onSizeChanged?()
     }
 
-    /// V200 (#19): transparent window during the run.
+    /// V201 (#19): transparent window during the run.
     private func applyRunningTranslucency(running: Bool) {
         let target: CGFloat = running ? 0.82 : 1.0
         let targetSurface: UIColor = running
@@ -1006,12 +1006,12 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
     private let minutesCaption = UILabel()
     private let secondsCaption = UILabel()
     private let picker = UIPickerView()
-    /// V200 (#19): "Zeit ab jetzt" / "Bis zu einer Uhrzeit".
+    /// V201 (#19): "Zeit ab jetzt" / "Bis zu einer Uhrzeit".
     private let intervalControl = UISegmentedControl(items: [
         ZeitmesserInterval.duration.title,
         ZeitmesserInterval.clockTarget.title
     ])
-    /// V200 (#19): "Bis zu einer Uhrzeit" only needs TWO wheels (Stunde, Minute).
+    /// V201 (#19): "Bis zu einer Uhrzeit" only needs TWO wheels (Stunde, Minute).
     private let clockPicker = UIPickerView()
     private let clockHourCaption = UILabel()
     private let clockMinuteCaption = UILabel()
@@ -1053,7 +1053,7 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
     private func computePreferredSize() -> CGSize {
         let isTimer = (TimerEngine.shared.mode == .timer)
         // V105 (#11): Room for the two custom pause switches cleanly at the bottom.
-        // V200 (#19): the interval switch needs its own row above the wheels.
+        // V201 (#19): the interval switch needs its own row above the wheels.
         return CGSize(width: 332, height: isTimer ? 470 : 232)
     }
 
@@ -1091,7 +1091,7 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
         picker.delegate = self
         pickerContainer.addSubview(picker)
 
-        // V200 (#19): segmented "Zeit ab jetzt" / "Bis zu einer Uhrzeit" + its own two wheels.
+        // V201 (#19): segmented "Zeit ab jetzt" / "Bis zu einer Uhrzeit" + its own two wheels.
         intervalControl.selectedSegmentIndex = (TimerEngine.shared.interval == .clockTarget) ? 1 : 0
         intervalControl.addTarget(self, action: #selector(intervalChanged), for: .valueChanged)
         view.addSubview(intervalControl)
@@ -1250,7 +1250,7 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
         preferredContentSize = computePreferredSize()
     }
 
-    /// V200 (#19): the two clock wheels show the wall-clock target of the configured timer.
+    /// V201 (#19): the two clock wheels show the wall-clock target of the configured timer.
     private func syncClockWheelsFromEngine(animated: Bool) {
         let target = TimerEngine.shared.targetClockComponents()
         clockPicker.selectRow(target.hour, inComponent: 0, animated: animated)

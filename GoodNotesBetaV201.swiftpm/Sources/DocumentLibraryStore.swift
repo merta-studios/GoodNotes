@@ -429,7 +429,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
         pagesFolderURL(for: documentID).appendingPathComponent("\(pageID.uuidString).json.bak")
     }
 
-    /// V200 (#29): the stored full cover artwork of a notebook (used to restore the cover
+    /// V201 (#29): the stored full cover artwork of a notebook (used to restore the cover
     /// onto page 1 when the user switches the cover page back to „Umschlag").
     func coverImage(for item: HomeDocumentItem) -> UIImage? {
         guard item.hasCover else { return nil }
@@ -852,7 +852,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
     // MARK: - Create / Import Notebook
 
     @discardableResult
-    /// V200 (#29): builds the full-bleed cover template for page 1 out of the rendered cover
+    /// V201 (#29): builds the full-bleed cover template for page 1 out of the rendered cover
     /// artwork, so the cover is a real first page instead of a separate artwork layer.
     static func coverPageTemplate(from coverImage: UIImage) -> PageTemplateDescriptor? {
         guard coverImage.size.width > 1, coverImage.size.height > 1 else { return nil }
@@ -887,24 +887,24 @@ final class DocumentLibraryStore: @unchecked Sendable {
         if let initialPages, !initialPages.isEmpty {
             pagesToSave = initialPages
         } else {
-            // V200 (#29): every new notebook starts with TWO usable start pages. Only the cover
+            // V201 (#29): every new notebook starts with TWO usable start pages. Only the cover
             // page (page 1) is drawn from the cover template later on; page 2 is the first paper.
             pagesToSave = [NotebookPage(strokes: [], template: template),
                            NotebookPage(strokes: [], template: template)]
         }
         var hasCoverArtwork = (coverImage != nil)
-        // V200 (#29): page 1 of a freshly created notebook always IS its cover — a full-bleed
+        // V201 (#29): page 1 of a freshly created notebook always IS its cover — a full-bleed
         // cover template (no rules, no margin) so the cover can never be missing.
         if initialPages == nil, let coverImage,
            let coverTemplate = Self.coverPageTemplate(from: coverImage) {
             var coverPage = NotebookPage(strokes: [], template: coverTemplate)
-            // V200 (#29): the cover page is protected like a real bound cover.
+            // V201 (#29): the cover page is protected like a real bound cover.
             coverPage.isCoverPage = true
             pagesToSave[0] = coverPage
             // The cover lives only on page 1; the Home grid must keep using the cover artwork.
             hasCoverArtwork = true
         }
-        // V200 (#29): a notebook consists of its cover + at least one writable page, so
+        // V201 (#29): a notebook consists of its cover + at least one writable page, so
         // deleting/dragging can never leave a cover-only book behind. That keeps the existing
         // „at least one page" rule identical to „at least one paper page".
         if coverImage != nil, initialPages == nil, pagesToSave.count < 2 {
@@ -1032,9 +1032,14 @@ final class DocumentLibraryStore: @unchecked Sendable {
             guard let mData = try? Data(contentsOf: mURL),
                   let manifest = try? dec.decode(DocumentPageManifest.self, from: mData),
                   !manifest.pageIDs.isEmpty else {
-                let fallback = [NotebookPage(strokes: [], template: .defaultBlankA5)]
+                // Do not equate a missing/corrupt manifest with a new notebook. Page files can
+                // already be durable (for example after a multi-page import) while the manifest
+                // is absent or unreadable. `readPagesFromDisk` performs the existing orphan-page
+                // recovery and, when persisted content exists but is unreadable, keeps the load
+                // latch closed so the placeholder cannot be written over the real document.
+                let recovered = self.readPagesFromDisk(for: documentID)
                 DispatchQueue.main.async {
-                    completion(LazyDocumentLoadResult(pages: fallback, unloadedPageIDs: []))
+                    completion(LazyDocumentLoadResult(pages: recovered, unloadedPageIDs: []))
                 }
                 return
             }
@@ -1631,7 +1636,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
         }
     }
 
-    /// V200 (#14): Puts a page that was restored from the trash back into `manifest.json`.
+    /// V201 (#14): Puts a page that was restored from the trash back into `manifest.json`.
     /// Restoring only moved the page FILE back, but the manifest was rewritten (without that page)
     /// when it went to the trash — so the notebook never listed it again and the restored page was
     /// invisible even though its ink was still on disk. This re-inserts the id at its old position,
@@ -1714,7 +1719,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
         let dir = documentFolderURL(for: docID)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         autoreleasepool {
-            // V200 (#11): covers are shown large in Home and in the editor's cover sheet;
+            // V201 (#11): covers are shown large in Home and in the editor's cover sheet;
             // 1600 px @ 0.88 was visibly soft on a Retina iPad.
             let normalized = Self.makeScaledThumbnail(from: cover, maxLongEdge: 2200)
             if let full = normalized.jpegData(compressionQuality: 0.92) {

@@ -1132,7 +1132,7 @@ enum PassivePageRenderer {
         guard let first = points.first else { return }
 
         // Optional closed shape fill.
-        // V200 (#2): same gate as the Metal renderer — a fill may only appear on a genuinely
+        // V201 (#2): same gate as the Metal renderer — a fill may only appear on a genuinely
         // snapped closed form, never on an open polyline whose ends merely happen to meet.
         if appearance.fillOpacity > 0.001, stroke.isSnappedClosedForm,
            let shape = stroke.shape, shape.isClosed,

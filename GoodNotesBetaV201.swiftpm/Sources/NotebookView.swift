@@ -501,7 +501,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let zoomOverviewOverlay = ZoomOverviewOverlayView(frame: .zero)
     private let zoomViewPanel = ZoomViewPanelView(frame: .zero)
     private var isZoomAreaDrawing = false
-    /// V200 (#31): Zoom Box captured when the Draw-&-Hold watchdog was armed.
+    /// V201 (#31): Zoom Box captured when the Draw-&-Hold watchdog was armed.
     private var zoomRectAtHoldStart: CGRect = .null
     /// V153: one-shot retry flag — a stroke-end box-visibility correction that
     /// was briefly blocked by a transient motion state retries once after it
@@ -1079,7 +1079,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return CGSize(width: w, height: h)
     }
 
-    /// V200 (#18): Cached page layout. `documentLayout` is read many times per scroll frame and
+    /// V201 (#18): Cached page layout. `documentLayout` is read many times per scroll frame and
     /// used to rebuild the whole page-size array (plus every origin) each time. The layout only
     /// depends on the page templates, the page count, `basePageWidth` and `pageGap`, so it is
     /// invalidated by `documentTemplateVersion` — exactly the counter every structural/template
@@ -1529,7 +1529,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// sidebar folds Bar 3 away; closing it used to leave Bar 3 gone forever. This remembers the
     /// pre-sidebar state so it is restored exactly (Bar 3 only — the Dock itself is untouched).
     private var bar3HiddenBySidebar = false
-    /// V200 (#15): "Bar 2 › … › Obere Leiste ausblenden" folds Bar 3 away with the top bars.
+    /// V201 (#15): "Bar 2 › … › Obere Leiste ausblenden" folds Bar 3 away with the top bars.
     /// Remember whether the user had Bar 3 visible so revealing the top bars restores EXACTLY
     /// that state, and never forces Bar 3 back on for someone who had hidden it themselves.
     private var bar3HiddenByTopBars = false
@@ -1646,7 +1646,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lastPinchDistance: CGFloat?
     private var canvasPinch: UIPinchGestureRecognizer?
     private let fingerScrollView = FingerCanvasScrollView()
-    /// V200 (#18): Apple-style, zoom-adaptive, draggable vertical scroll indicator on the right
+    /// V201 (#18): Apple-style, zoom-adaptive, draggable vertical scroll indicator on the right
     /// edge of the visible paper (the native one never shows because we own the pan gesture).
     private let pageScrollIndicator = PageScrollIndicatorView()
     private var pageScrollIndicatorVisibleFraction: CGFloat = 1
@@ -1702,7 +1702,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         didSet { updateFingerScrollViewTouchPolicy() }
     }
     private var strokeStart: TimeInterval = 0
-    /// V200 (#35): Pencil roll captured at the stroke's first sample. Tools that use Pencil
+    /// V201 (#35): Pencil roll captured at the stroke's first sample. Tools that use Pencil
     /// rotation but had no (or a disabled) hover preview never learned their orientation, so
     /// their strokes used to start at an arbitrary roll. Subsequent roll DELTAS are now applied
     /// relative to this baseline — the standard upright orientation stays the fallback.
@@ -1728,11 +1728,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let brushHoverForce: CGFloat = 0
     private var previewTargetVisible = false
     private var hoverFadeInInFlight = false
-    /// V200 (#34): „Auftauchen" — pending reveal after the configured hover delay.
+    /// V201 (#34): „Auftauchen" — pending reveal after the configured hover delay.
     private var hoverShowWorkItem: DispatchWorkItem?
-    /// V200 (#34): position at which the pending reveal was scheduled (movement cancels it).
+    /// V201 (#34): position at which the pending reveal was scheduled (movement cancels it).
     private var hoverShowPendingPoint: CGPoint = .zero
-    /// V200 (#34): „Erst nach erneutem Hover" — true while the pencil has left hover once.
+    /// V201 (#34): „Erst nach erneutem Hover" — true while the pencil has left hover once.
     private var hoverLeftSinceLastReveal = false
     private var shadowTargetVisible = false
     private var hoverExpiry: Timer?
@@ -2817,7 +2817,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.isOpaque = false
         fingerScrollView.contentInsetAdjustmentBehavior = .never
         fingerScrollView.showsHorizontalScrollIndicator = false
-        // V200 (#18): replaced by our own always-grabbable Apple scrollbar.
+        // V201 (#18): replaced by our own always-grabbable Apple scrollbar.
         fingerScrollView.showsVerticalScrollIndicator = false
         fingerScrollView.delaysContentTouches = false
         fingerScrollView.clipsToBounds = true
@@ -2979,7 +2979,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.panGestureRecognizer.isEnabled = false
         fingerScrollView.pinchGestureRecognizer?.isEnabled = false
         insertSubview(fingerScrollView, at: 0)
-        // V200 (#18): the draggable Apple scrollbar lives directly above the paper.
+        // V201 (#18): the draggable Apple scrollbar lives directly above the paper.
         pageScrollIndicator.alpha = 0
         pageScrollIndicator.onDragBegan = { [weak self] in
             guard let self else { return }
@@ -3171,7 +3171,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if pageSize.width > 0 && inkLayerCount < 0 { rebuildInkLayers() }
         setNeedsDisplay()
         if window != nil {
-            // V200 (#38): A double-tap on the title bar can move the whole editor into a NEW
+            // V201 (#38): A double-tap on the title bar can move the whole editor into a NEW
             // window (multitasking). The old window's geometry survives on the paper stack, so
             // re-prime it here — otherwise the page background and the passive pages stay blank
             // until an unrelated scroll. Two passes: immediately, and once after the window has
@@ -5895,7 +5895,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     }
                 }
                 if recognized.kind != .line {
-                    // V200 (#32): width-aware snap (thicker stroke = more slack, thinner = tighter).
+                    // V201 (#32): width-aware snap (thicker stroke = more slack, thinner = tighter).
                     let drawWidthMM = page.strokes[index].appearance.widthMM
                     recognized = ShapeRecognition.snapRightAngles(
                         recognized,
@@ -5952,7 +5952,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if !joinConnectedLines() { break }
             }
         }
-        // V200 (#35): Tape „Gerade Linie zeichnen" — converted ONLY on lift and only when the
+        // V201 (#35): Tape „Gerade Linie zeichnen" — converted ONLY on lift and only when the
         // drawn line is approximately straight (like the text marker). The straightened ribbon
         // keeps the geometry of the drawn start/end points; the ONE fixed rotation that makes it
         // read as a straight strip is applied when rendering (see `straightTape` below).
@@ -7958,7 +7958,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             let rolls: [CGFloat]
             if stroke.appearance.straightTape && positions.count > 1 {
-                // V200 (#35): one constant rotation for the whole straight tape (hit-testing) —
+                // V201 (#35): one constant rotation for the whole straight tape (hit-testing) —
                 // standard upright orientation plus the roll delta, matching the renderer.
                 let fixed = CGFloat.pi / 2 + (stroke.appearance.reactToRotation
                     ? -CGFloat(stroke.samples.last?.roll ?? 0) : 0)
@@ -9076,7 +9076,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V97 (#15): Dynamic Curve vertex drag with silent snapping (NO merge, NO Pencil haptics).
             if shape.vertices.indices.contains(handle) {
                 let isEndpoint = (handle == 0 || handle == shape.vertices.count - 1)
-                // V200 (#32): a thick stroke reaches much further than a thin one, so the
+                // V201 (#32): a thick stroke reaches much further than a thin one, so the
                 // magnetic radius follows the stroke width instead of snapping far too early.
                 let curveSnapTolerance = ShapeRecognition.widthAwareSnapTolerance(
                     strokeWidthMM: original.appearance.widthMM, pageWidth: pageFrame.width)
@@ -9103,7 +9103,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     shape.end = updatedVerts.last ?? shape.end
                 } else {
                     let isEnd = (handle == grips.count - 1 && handle > 0)
-                    // V200 (#32): width-aware magnetic radius for elbow endpoints too.
+                    // V201 (#32): width-aware magnetic radius for elbow endpoints too.
                     let elbowSnapTolerance = ShapeRecognition.widthAwareSnapTolerance(
                         strokeWidthMM: original.appearance.widthMM, pageWidth: pageFrame.width)
                     let snapPt = DynamicCurveGeometry.snapEndpoint(
@@ -9162,7 +9162,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let signedBeyond = accumulatedRoll - barrelRotationOriginRoll
                 if abs(signedBeyond) > 0.18 { barrelRotationHasMovedOffStart = true }
                 rotate = true
-                // V200 (#36): the selection now needs TWICE as much Pencil rotation for the same
+                // V201 (#36): the selection now needs TWICE as much Pencil rotation for the same
                 // turn, so it can be adjusted finely and stops jittering. The 90° snap-in above
                 // (arming) is deliberately untouched.
                 angle = -signedBeyond * 0.5
@@ -9202,7 +9202,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 hypot((point.x - center.x) * pageFrame.width,
                       (point.y - center.y) * pageFrame.height)
             )
-            // V200 (#36): the barrel angle is halved, so the snap windows are halved as well —
+            // V201 (#36): the barrel angle is halved, so the snap windows are halved as well —
             // the physical rotation needed to snap (and to leave a snap) stays exactly as before.
             let arcDistPt = abs(angle - nearest) * handleRadiusPt
             let snapArcLimitPt: CGFloat = barrelRotationActive ? 6.25 : 12.5
@@ -12628,7 +12628,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         overlay.presentAnimated(in: self)
     }
 
-    // MARK: - V200 (#29): Umschlag/Papier-Umschalter auf der Cover-Seite
+    // MARK: - V201 (#29): Umschlag/Papier-Umschalter auf der Cover-Seite
 
     /// True while the ACTIVE page is the notebook cover (page 1 of a freshly created book).
     private var activePageIsCover: Bool {
@@ -12699,7 +12699,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             host.present(picker, animated: true)
         case .importFile:
-            // V200 (#26): the picker also accepts our own page file (.goodnotesadvanced).
+            // V201 (#26): the picker also accepts our own page file (.goodnotesadvanced).
             let picker = UIDocumentPickerViewController(
                 forOpeningContentTypes: [.pdf, .image, GoodNotesAdvancedFile.contentType], asCopy: true)
             picker.allowsMultipleSelection = false
@@ -12888,7 +12888,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// preserving sticky note parent links) directly after `index`.
     private func duplicatePage(at index: Int) {
         guard pages.indices.contains(index) else { return }
-        // V200 (#8): cloning a dense page is heavy and must not be interruptible.
+        // V201 (#8): cloning a dense page is heavy and must not be interruptible.
         let heavy = pages[index].strokes.count > 120
         if heavy { beginGlobalLoadingOverlay() }
         let cloned = clonedPageCopy(from: pages[index])
@@ -15125,7 +15125,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         panel.onChangeTemplate = { [weak self] in
             guard let self else { return }
-            // V200 (#29): page 1 is the cover — switching it belongs to the cover/papier switch.
+            // V201 (#29): page 1 is the cover — switching it belongs to the cover/papier switch.
             if self.activePageIsCover {
                 self.presentCoverPageModeSheet()
             } else {
@@ -15280,7 +15280,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         panel.onTrashPage = { [weak self, weak cardView] in
             self?.confirmAndDeletePage(at: index, from: cardView)
         }
-        // V200 (#17): the sidebar page menu can spawn a real second window too.
+        // V201 (#17): the sidebar page menu can spawn a real second window too.
         panel.onOpenInNewWindow = { [weak self] in
             guard let self else { return }
             self.prepareForReturningHome()
@@ -15994,7 +15994,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.exportImageStep(at: 0, indices: indices, box: box, baseName: baseName,
                                      request: request, dir: dir, progress: progress)
             case .goodnotesAdvanced:
-                // V200 (#26): own page file format (.goodnotesadvanced).
+                // V201 (#26): own page file format (.goodnotesadvanced).
                 self.exportGoodNotesAdvancedPages(indices: indices, baseName: baseName,
                                                   dir: dir, progress: progress)
             case .goodnotes:
@@ -16003,7 +16003,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
-    /// V200 (#26): writes the selected pages as a `.goodnotesadvanced` archive (own file format,
+    /// V201 (#26): writes the selected pages as a `.goodnotesadvanced` archive (own file format,
     /// ZIP container with the app's page model, so ink/templates/text boxes survive exactly).
     private func exportGoodNotesAdvancedPages(indices: [Int],
                                               baseName: String,
@@ -16681,7 +16681,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let valid = indices.filter { pages.indices.contains($0) }.sorted()
         guard !valid.isEmpty else { return }
         let moving = valid.map { pages[$0] }
-        // V200 (#8): moving pages rewrites both documents on disk — block the UI until it's done.
+        // V201 (#8): moving pages rewrites both documents on disk — block the UI until it's done.
         beginGlobalLoadingOverlay()
         var overlayFinished = false
         let finishOverlay = { [weak self] in
@@ -16740,7 +16740,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             deletePage(at: valid[0])
             return
         }
-        // V200 (#8): removing several pages rebuilds the whole stack + all thumbnails.
+        // V201 (#8): removing several pages rebuilds the whole stack + all thumbnails.
         let useOverlay = valid.count > 2
         if useOverlay { beginGlobalLoadingOverlay() }
         defer { if useOverlay { endGlobalLoadingOverlay() } }
@@ -16885,7 +16885,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard isTopBarsHidden != hidden else { return }
         if hidden {
             dismissAllOpenPopovers(animated: animated, restorePreparedTool: false)
-            // V200 (#15): capture Bar 3's real state BEFORE the top bars fold it away.
+            // V201 (#15): capture Bar 3's real state BEFORE the top bars fold it away.
             bar3HiddenByTopBars = bar3VisibleForTopBarMemory
         }
         // V107 (#2): Capture exact document screen origin before `canvasRect` expands to y = 0
@@ -16990,7 +16990,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 historyBar.transform = .identity
             }
         }
-        // V200 (#15): revealing the top bars brings back the *tool bar state* the user left.
+        // V201 (#15): revealing the top bars brings back the *tool bar state* the user left.
         if !hidden { restoreBar3AfterTopBarsReveal() }
         updateHoverCursor()
     }
@@ -17004,7 +17004,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return !floatingHidden && !floatingBar.isHidden
     }
 
-    /// V200 (#15): restores Bar 3 after the top bars come back without ever overriding a choice
+    /// V201 (#15): restores Bar 3 after the top bars come back without ever overriding a choice
     /// the user made while the bars were hidden (they could not interact with the editor then,
     /// so the stored flag is still authoritative).
     private func restoreBar3AfterTopBarsReveal() {
@@ -17396,13 +17396,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if forSelection {
             panel.onSelectionColor = { [weak self] hex in
                 guard let self else { return }
-                // V200 (#33): the Lasso colour picker recolours ONLY the selection. It used to
+                // V201 (#33): the Lasso colour picker recolours ONLY the selection. It used to
                 // write the picked colour into the active colour slot of the pen tool, which
                 // silently changed the user's pen palette — never touch the pen store here.
                 self.recolorSelection(hex)
                 self.closePenPanel(animated: true)
             }
-            // V200 (#33): in Lasso mode the palette is a pure colour source for the selection;
+            // V201 (#33): in Lasso mode the palette is a pure colour source for the selection;
             // its management page (delete/reset pen colours) and preset drag/delete are locked.
             panel.isSelectionPaletteLocked = true
             let closed = selectedStrokes.contains { stroke in
@@ -18233,7 +18233,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !animatingTimerBar {
             layoutTimerBar(animated: false)
         }
-        // V200 (#18): keep the Apple scrollbar glued to the visible paper and zoom-adaptive.
+        // V201 (#18): keep the Apple scrollbar glued to the visible paper and zoom-adaptive.
         updatePageScrollIndicator(flash: false)
         if openPopover != nil { positionPopover(animated: false) }
         if penPanel != nil { layoutPenPanel(animated: false) }
@@ -18319,7 +18319,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Only a real viewport/safe-area/sidebar change may alter the paper geometry.
         var didSizeChange = false
         var didChromeOnlyChange = false
-        // V200 (#38): iPadOS multitasking can hand us a new window size that lands BETWEEN two
+        // V201 (#38): iPadOS multitasking can hand us a new window size that lands BETWEEN two
         // layout passes (double-tap on the title bar). If the pass that owns the change is
         // interrupted — or the app is re-parented into a fresh window — the paper template,
         // the passive pages and the Metal host used to keep their stale bounds and the page
@@ -19157,7 +19157,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func switchActivePage(to newIndex: Int, scrollToVisible: Bool, suppressBridgeOverlay: Bool = false) {
-        // V200 (#37): a page jump can arrive while the document is mid-reload / a page list is
+        // V201 (#37): a page jump can arrive while the document is mid-reload / a page list is
         // being rebuilt — without pages there is nothing to switch to and indexing would trap.
         guard !pages.isEmpty, bounds.width > 1, bounds.height > 1 else { return }
         let willScrollToVisible = scrollToVisible && pageSize.width > 0 && canvasRect.height > 0
@@ -20341,7 +20341,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return UIEdgeInsets(top: finalTopY, left: leftInset, bottom: botY + activeKeyboardHeight, right: rightInset)
     }
 
-    // MARK: - V200 (#18) Apple-Scrollbar
+    // MARK: - V201 (#18) Apple-Scrollbar
 
     /// Recomputes the thumb from the CURRENT live viewport. Called from layout, from every
     /// scroll/zoom callback and after page mutations, so the bar is always zoom-adaptive.
@@ -21527,14 +21527,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
         updateActivePageFocusDuringScroll()
         if isZoomViewActive { syncZoomOverviewOverlay() }
-        // V200 (#18): every scroll tick keeps the Apple scrollbar in sync and visible.
+        // V201 (#18): every scroll tick keeps the Apple scrollbar in sync and visible.
         updatePageScrollIndicator(flash: true)
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         guard scrollView === fingerScrollView, !ownedApplyingFrame,
               !syncingFingerScrollView else { return }
-        // V200 (#18): the thumb length is `visible / total`, so it must follow the zoom live.
+        // V201 (#18): the thumb length is `visible / total`, so it must follow the zoom live.
         updatePageScrollIndicator(flash: true)
         if ownedNavigationActive || ownedMotionLink != nil || ownedGlideLink != nil { return }
         resumeLiveFingerMotionIfNeeded()
@@ -25689,7 +25689,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 [rawPoints[0], rawPoints[rawPoints.count - 1]] : rawPoints
             let tapeRolls: [CGFloat]
             if appearance.straightTape && tapePoints.count > 1 {
-                // V200 (#35): the straightened tape keeps ONE and the same rotation for the whole
+                // V201 (#35): the straightened tape keeps ONE and the same rotation for the whole
                 // ribbon — the standard upright orientation plus the Pencil roll DELTA since the
                 // stroke started (never a direction fitted to the drawn line).
                 let upright = CGFloat.pi / 2
@@ -26023,7 +26023,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         penSettings.options(.main).activeKind == "fountain") ? sqrt(raw) : raw
             return Double(pow(base, sensitivityGamma))
         }()
-        // V200 (#35): rotation deltas relative to the stroke's first roll (see helper above).
+        // V201 (#35): rotation deltas relative to the stroke's first roll (see helper above).
         let adjustedRoll = rotationAdjustedRoll(roll, tool: tool)
         return StrokeSample(x: Double(p.x), y: Double(p.y),
                             time: max(0, touch.timestamp - strokeStart),
@@ -26032,7 +26032,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                             azimuth: Double(touch.azimuthAngle(in: self)), roll: adjustedRoll)
     }
 
-    /// V200 (#35): Tools with `reactToRotation` that got NO stroke preview (either because the
+    /// V201 (#35): Tools with `reactToRotation` that got NO stroke preview (either because the
     /// preview is disabled for them or because the pencil started moving before hover could
     /// appear) must fall back to the standard orientation. Only the roll DELTAS since the stroke
     /// began are applied, so the first segment is upright instead of arbitrarily rotated.
@@ -26065,7 +26065,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if touch.type == .pencil {
                 currentNibRoll = touch.rollAngle
                 if abs(touch.rollAngle) > 0.001 { observedPencilRoll = true }
-                // V200 (#35): remember the very first roll of this stroke as the baseline.
+                // V201 (#35): remember the very first roll of this stroke as the baseline.
                 if rollBaselineAtStrokeStart == nil, activePencil != nil {
                     rollBaselineAtStrokeStart = touch.rollAngle
                 }
@@ -26340,7 +26340,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V188 (#10): Spatial perpendicular distance from Pencil tip to the snapped 45°/90° ray
         // (with gentle hysteresis when already latched on `direction`) instead of a raw angle!
         let perpDistPt = lengthPt * sin(angularDistance)
-        // V200 (#40): the angle snap must not fire while the line is still being drawn. A short
+        // V201 (#40): the angle snap must not fire while the line is still being drawn. A short
         // line covers little distance, so the same perpendicular tolerance grabbed it almost
         // immediately ("rastet viel zu früh ein"). The tolerance therefore ramps in with the
         // drawn length and only reaches full strength once the line is long enough to judge.
@@ -26746,7 +26746,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                              speedEffect: subtype.speedEffect,
                              fountainRotation: subtype.fountainRotation,
                              markerOpacity: tool == .highlighter ? 0.66 : 1,
-                             // V200 (#35): never straighten the tape WHILE drawing. Like the text
+                             // V201 (#35): never straighten the tape WHILE drawing. Like the text
                              // marker, the straight line is only applied on lift, and then with
                              // one fixed rotation instead of a rotation fitted to the line.
                              straightTape: false,
@@ -27194,7 +27194,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         effectiveDrawPageWidth(atHoldStart: false)
     }
 
-    /// V200 (#31): The Draw-&-Hold watchdog captures the Zoom Box once; recognition must use
+    /// V201 (#31): The Draw-&-Hold watchdog captures the Zoom Box once; recognition must use
     /// exactly that mapping so the written samples and the tolerance stay consistent.
     private func effectiveDrawPageWidth(atHoldStart: Bool) -> CGFloat {
         if isZoomViewActive && isZoomAreaDrawing {
@@ -27208,7 +27208,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func scheduleShapeHold(at point: CGPoint) {
         guard heldShape == nil else { return }
-        // V200 (#31): Inside the Zoom View the finger/pencil position must be mapped through the
+        // V201 (#31): Inside the Zoom View the finger/pencil position must be mapped through the
         // Zoom Area BEFORE the hold is armed — `zoomRectDoc` can still be caught mid-adjustment
         // right after the pencil lands, and a hold armed against the un-mapped canvas position
         // froze that stale box into the recognized shape (the stroke then snapped to a line far
@@ -27232,7 +27232,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                   self.penSettings.options(self.activePenFamily).drawAndHold,
                   let index = self.page.strokes.indices.last else { return }
             let samples = self.page.strokes[index].samples
-            // V200 (#31): `effectiveDrawPageWidth` reads the LIVE zoom box. If the box moved while
+            // V201 (#31): `effectiveDrawPageWidth` reads the LIVE zoom box. If the box moved while
             // the hold was running, the samples (captured in page space) and the width used for
             // the tolerance disagreed by exactly that drift — the recognized shape then jumped.
             // Use the box as it was when the hold was armed (the box itself is not touched).
@@ -27271,7 +27271,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                fitted?.kind != .circle && fitted?.kind != .ellipse {
                 rawShape = polygon
             } else { rawShape = fitted ?? polygon }
-            // V200 (#32): the end-point snap tolerance now depends on the physical stroke width.
+            // V201 (#32): the end-point snap tolerance now depends on the physical stroke width.
             let holdWidthMM = self.page.strokes[index].appearance.widthMM
             let snapTolerance = ShapeRecognition.widthAwareSnapTolerance(
                 strokeWidthMM: holdWidthMM, pageWidth: activeDrawW)
@@ -28832,7 +28832,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .ended, .cancelled, .failed:
             hoverRevealWorkItem?.cancel()
             hoverRevealWorkItem = nil
-            // V200 (#34): leaving hover arms the „Erst nach erneutem Hover" mode.
+            // V201 (#34): leaving hover arms the „Erst nach erneutem Hover" mode.
             hoverShowWorkItem?.cancel()
             hoverShowWorkItem = nil
             hoverLeftSinceLastReveal = true
@@ -28989,7 +28989,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             zoomAreaRectInSelf.contains(previewPosition) && tool != .drawShape
         let settings = AppSettingsStore.shared
         let hoverPreviewEnabled = settings.pencilHoverToolPreviewEnabled
-        // V200 (#34): which tool would draw the preview? Needed for the tool filter and for
+        // V201 (#34): which tool would draw the preview? Needed for the tool filter and for
         // the visibility (opacity) that only affects the main pen, Draw Shape and the Forms tool.
         let hoverPreviewToolKind: HoverPreviewTool? = {
             if formsHoverDot { return .forms }
@@ -29045,7 +29045,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let effectiveAllowedSurface = isZoomViewActive
             ? (inFocusedZoomPage && !formsHoverDot)
             : allowedPreviewSurface
-        // V200 (#34): „Auftauchen" — an erased DOT never waits, a stroke preview does.
+        // V201 (#34): „Auftauchen" — an erased DOT never waits, a stroke preview does.
         let appearance = settings.hoverPreviewAppearance
         let eraserPreview = (activePencil != nil && tool == .eraser)
         let rawShowPreview = ((preparedTool == nil && tool != .lasso) || formsHoverDot) &&
@@ -29175,9 +29175,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             hoverFadeInInFlight = false
         } else if showPreview {
             previewTargetVisible = true
-            // V200 (#34): a real reveal resets „Erst nach erneutem Hover".
+            // V201 (#34): a real reveal resets „Erst nach erneutem Hover".
             hoverLeftSinceLastReveal = false
-            // V200 (#34): „Sichtbarkeit" dims the hover dot for pen / Draw Shape / Forms.
+            // V201 (#34): „Sichtbarkeit" dims the hover dot for pen / Draw Shape / Forms.
             let targetAlpha: CGFloat = eraserPreview ? 1 : max(0.05, hoverVisibility)
             if previewOverlay.alpha < targetAlpha - 0.001 && !hoverFadeInInFlight {
                 // V184 (#8): Immediate smooth ease-out opacity fade-in right on stroke lift.
@@ -31170,7 +31170,7 @@ extension NotebookView: PHPickerViewControllerDelegate,
                     hasPDFHeader
                 copiedInputs.append((data: data, isPDF: isPDFType, isGIF: false))
             }
-            // V200 (#26): our own page archive -> insert its pages verbatim (ink & formatting kept).
+            // V201 (#26): our own page archive -> insert its pages verbatim (ink & formatting kept).
             if let advancedURL = urls.first(where: {
                 $0.pathExtension.lowercased() == GoodNotesAdvancedFile.fileExtension
             }) {
@@ -31370,7 +31370,7 @@ extension NotebookView: UITextViewDelegate {
         textEditorView.autocorrectionType = .default
         textEditorView.spellCheckingType = .default
         textEditorView.tintColor = AppTheme.selected
-        // V200 (#20): long-press inside the text box → "Einsetzen" uses the same insert path
+        // V201 (#20): long-press inside the text box → "Einsetzen" uses the same insert path
         // as the bar button (system clipboard linked both ways).
         textEditorView.onPasteRequested = { [weak self] in
             self?.insertFromSystemClipboardAtCaret()
@@ -31414,7 +31414,7 @@ extension NotebookView: UITextViewDelegate {
                         isPinned: isTextToolPinned,
                         activeControl: activeTextPopoverControl,
                         vertical: isVert)
-        // V200 (#20): "Einfügen" only lit when the system clipboard holds text, "Textfeld
+        // V201 (#20): "Einfügen" only lit when the system clipboard holds text, "Textfeld
         // kopieren" only when the box actually has content.
         let pb = UIPasteboard.general
         textDock.updatePasteAvailability(pb.hasStrings || pb.hasImages ||
@@ -31835,7 +31835,7 @@ extension NotebookView: UITextViewDelegate {
                 let scale = max(0.25, pageFrame.width / TextBoxGeometry.referenceWidth)
                 let multi: Bool = {
                     if let editID = editingTextStrokeID,
-                       let idx = page.strokes.firstIndex(where: { $0.id == editID }),
+                       let idx = indexOfStroke(withID: editID),
                        let d = page.strokes[idx].textData {
                         let refBox = TextBoxGeometry.referenceBox(of: page.strokes[idx])
                         let insetRef = TextBoxGeometry.uniformInsetRef(for: d.formatting)
@@ -33380,7 +33380,7 @@ extension NotebookView: UITextViewDelegate {
             insertSubview(previewOverlay, aboveSubview: canvasTopAnchor)
         }
         var upperChromeAnchor: UIView = (previewOverlay.superview === self) ? previewOverlay : canvasTopAnchor
-        // V200 (#18): the scrollbar must never be covered by the paper or the Metal layer,
+        // V201 (#18): the scrollbar must never be covered by the paper or the Metal layer,
         // but toolbars/popovers stay above it so it can't overlap their hit areas.
         if pageScrollIndicator.superview === self {
             insertSubview(pageScrollIndicator, aboveSubview: upperChromeAnchor)
@@ -36115,12 +36115,12 @@ extension NotebookView: UITextViewDelegate {
 
         switch control {
         case .paste:
-            // V200 (#20): insert the system clipboard (text, or an image/PDF as inline content)
+            // V201 (#20): insert the system clipboard (text, or an image/PDF as inline content)
             // at the caret — plus the same action on long-press inside the text field.
             insertFromSystemClipboardAtCaret()
             return
         case .copyBox:
-            // V200 (#20): copy the WHOLE text box, not only the current selection.
+            // V201 (#20): copy the WHOLE text box, not only the current selection.
             copyWholeActiveTextBoxToClipboard()
             return
         case .fontFamily:
@@ -36228,7 +36228,7 @@ extension NotebookView: UITextViewDelegate {
         }
     }
 
-    // MARK: - V200 (#20) Text box clipboard
+    // MARK: - V201 (#20) Text box clipboard
 
     /// Inserts the system clipboard at the caret. Text is inserted as attributed text; an image or
     /// PDF cannot live inside a text box, so it is added to the page as a new page content instead
@@ -36835,7 +36835,7 @@ extension NotebookView: UITextViewDelegate {
 
     func textViewDidChange(_ textView: UITextView) {
         guard textView === textEditorView else { return }
-        // V200 (#20): keep the clipboard buttons in sync with the text box content.
+        // V201 (#20): keep the clipboard buttons in sync with the text box content.
         textDock.updateCopyableText(!(textView.text ?? "").isEmpty)
         recomputeEditingTextBoxGeometry()
         layoutActiveTextEditor()
@@ -36903,7 +36903,7 @@ extension NotebookView: UITextViewDelegate {
                   editMenuForTextIn range: NSRange,
                   suggestedActions: [UIMenuElement]) -> UIMenu? {
         guard textView === textEditorView else { return nil }
-        // V200 (#20): exactly one entry — "Einsetzen" — is allowed, and it runs our own insert
+        // V201 (#20): exactly one entry — "Einsetzen" — is allowed, and it runs our own insert
         // path so the iPad clipboard and the bar button stay in sync. Everything else (Select,
         // Select All, AutoFill, Look Up, Writing Tools) stays suppressed.
         let pb = UIPasteboard.general
@@ -37429,7 +37429,7 @@ extension NotebookView: UITextViewDelegate {
         )
     }
 
-    /// V200 (#14): Pulls the page list from disk again when the open document gained pages that
+    /// V201 (#14): Pulls the page list from disk again when the open document gained pages that
     /// this window does not know about (a page was just restored out of the trash).
     private func reloadPageStackIfPagesWereRestored(documentID: UUID) {
         guard let tabIdx = bar1Tabs.firstIndex(where: { $0.documentID == documentID }),
@@ -37492,7 +37492,7 @@ extension NotebookView: UITextViewDelegate {
     @objc private func handleRemoteLibraryDidChange(_ note: Notification) {
         if let src = note.userInfo?[DocumentLibraryStore.sourceWindowIDKey] as? UUID,
            src == windowInstanceID { return }
-        // V200 (#14): a page restored from the trash belongs to a notebook that may be OPEN right
+        // V201 (#14): a page restored from the trash belongs to a notebook that may be OPEN right
         // now. Its manifest was re-inserted, but the in-memory page stack still misses it, so the
         // restored page stayed invisible until the notebook was reopened.
         if let changedDocID = note.userInfo?[DocumentLibraryStore.documentIDKey] as? UUID {
@@ -38327,7 +38327,7 @@ extension NotebookView: UITextViewDelegate {
         panel.onCloseOthers = { [weak self] in
             self?.closeOtherBar1Tabs(keeping: tabID)
         }
-        // V200 (#17): "In neuem Fenster öffnen" really creates a second app window.
+        // V201 (#17): "In neuem Fenster öffnen" really creates a second app window.
         panel.documentID = bar1Tabs[idx].documentID
         panel.onOpenInNewWindow = { [weak self] docID in
             guard let self else { return }
@@ -38849,7 +38849,7 @@ final class DocumentEditModalOverlayView: UIView {
 }
 
 private final class NotebookTextView: UITextView {
-    /// V200 (#20): set by `NotebookView`, so the long-press callout offers a working "Einsetzen".
+    /// V201 (#20): set by `NotebookView`, so the long-press callout offers a working "Einsetzen".
     var onPasteRequested: (() -> Void)?
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -38867,7 +38867,7 @@ private final class NotebookTextView: UITextView {
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
-        // V200 (#20): the long-press callout keeps exactly ONE standard action ("Einsetzen"),
+        // V201 (#20): the long-press callout keeps exactly ONE standard action ("Einsetzen"),
         // everything else stays removed so the custom editor chrome is not polluted.
         builder.remove(menu: .standardEdit)
         builder.insertChild(UIMenu(title: "", options: .displayInline, children: [

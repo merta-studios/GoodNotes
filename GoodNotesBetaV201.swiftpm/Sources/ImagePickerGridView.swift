@@ -332,7 +332,7 @@ final class ImagePickerGridView: UIView, UICollectionViewDataSource,
         opts.deliveryMode = .highQualityFormat
         opts.resizeMode = .exact
         opts.isNetworkAccessAllowed = true
-        // V200 (#11): 3072 px keeps inserted photos crisp at zoom while still preventing
+        // V201 (#11): 3072 px keeps inserted photos crisp at zoom while still preventing
         // full 48 MP decodes.
         PHImageManager.default().requestImage(
             for: asset,

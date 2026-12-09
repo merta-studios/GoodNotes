@@ -11,7 +11,7 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     var onChange: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
     var onSelectionColor: ((String) -> Void)?
-    /// V200 (#33): in Lasso mode the presets are a *read-only* source of colours — they must
+    /// V201 (#33): in Lasso mode the presets are a *read-only* source of colours — they must
     /// never be re-sorted, renamed or deleted, because that mutates the pen tool's palette.
     var isSelectionPaletteLocked = false
     /// V88 (#15): Optional custom header title (e.g. "Farbe", "Hintergrundfarbe", "Rahmenfarbe").
@@ -896,7 +896,7 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
         }
     }
     private func removePreset(at index: Int) {
-        // V200 (#33): never delete a pen-tool preset from the Lasso colour picker.
+        // V201 (#33): never delete a pen-tool preset from the Lasso colour picker.
         guard !presetsAreLocked else { return }
         guard store.options(family).presets.indices.contains(index) else { return }
         let tiles = grid.subviews.compactMap { $0 as? AccessoryButton }
@@ -1059,7 +1059,7 @@ final class PenPaletteViewController: UIViewController, BubbleHostedPanel {
     }
     @objc private func optionsPage() {
         onInteraction?(optionsButton, optionsButton.wasPressedByPencil)
-        // V200 (#33): in Lasso mode these options delete/reset PEN colours — never reachable.
+        // V201 (#33): in Lasso mode these options delete/reset PEN colours — never reachable.
         guard !presetsAreLocked else { return }
         transitionContent(forward: true) { settingPage = true }
     }

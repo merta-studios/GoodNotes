@@ -6,7 +6,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV200App: App {
+struct GoodNotesBetaV201App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
@@ -18,7 +18,7 @@ struct GoodNotesBetaV200App: App {
             NotebookSurface()
                 .ignoresSafeArea()
                 .onContinueUserActivity(AppWindowOpener.openDocumentActivity) { activity in
-                    // V200 (#17): iPadOS just created a SECOND window for "In neuem Fenster öffnen".
+                    // V201 (#17): iPadOS just created a SECOND window for "In neuem Fenster öffnen".
                     AppWindowOpener.adopt(activity: activity)
                 }
                 .onOpenURL { url in
@@ -46,9 +46,9 @@ private final class NotebookHostViewController: UIViewController {
     private weak var homeTrashOverlay: TrashOverlayView?
     private weak var importModalOverlay: ImportModalOverlayView?
     private var shareURLObserver: NSObjectProtocol?
-    /// V200 (#17): observer for a document handed to this brand-new window.
+    /// V201 (#17): observer for a document handed to this brand-new window.
     private var newWindowDocumentObserver: NSObjectProtocol?
-    /// V200 (#17): true while this window is still adopting its initial document.
+    /// V201 (#17): true while this window is still adopting its initial document.
     private var isAdoptingInitialWindowDocument = false
     private var isShowingEditor = false
     private var isTransitioning = false
@@ -110,7 +110,7 @@ private final class NotebookHostViewController: UIViewController {
                 self?.presentShareImportModal()
             }
         }
-        // V200 (#17): this window was just created for "In neuem Fenster öffnen".
+        // V201 (#17): this window was just created for "In neuem Fenster öffnen".
         newWindowDocumentObserver = NotificationCenter.default.addObserver(
             forName: .goodNotesOpenDocumentInThisWindow,
             object: nil,
@@ -206,7 +206,7 @@ private final class NotebookHostViewController: UIViewController {
         }
     }
 
-    /// V200 (#17): a freshly created window posts the document *before* its view hierarchy is
+    /// V201 (#17): a freshly created window posts the document *before* its view hierarchy is
     /// ready. Drain whatever is still pending the moment this window actually appears.
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)

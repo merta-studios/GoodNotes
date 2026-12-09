@@ -137,7 +137,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let strokes: [InkStroke]
         let isBookmarked: Bool
         let outlineTitle: String?
-        /// V200 (#29): page 1 of a notebook is its bound cover.
+        /// V201 (#29): page 1 of a notebook is its bound cover.
         var isCoverPage: Bool = false
     }
 
