@@ -6,7 +6,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV203App: App {
+struct GoodNotesBetaV204App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).

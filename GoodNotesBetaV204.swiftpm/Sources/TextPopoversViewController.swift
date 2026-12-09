@@ -5505,6 +5505,9 @@ final class SettingsModalOverlayView: UIView {
     private let helpScroll = BubbleScrollView()
     private let helpResetButton = RoundedActionButton(frame: .zero)
     private let helpDeleteAllButton = RoundedActionButton(frame: .zero)
+    // V204 (#14): Papierkorb entry on the Hilfe page as well (spec: „und über Hilfe eine
+    // Option Papierkorb").
+    private let helpTrashButton = RoundedActionButton(frame: .zero)
 
     // V199 (#13): "Vorlagen verwalten" hub with Papier / Umschlag sub-menu
     private let templatesHubScroll = BubbleScrollView()
@@ -6028,12 +6031,19 @@ final class SettingsModalOverlayView: UIView {
         languageScroll.addSubview(languageGermanButton)
 
         // 1c. Hilfe page
+        // V204 (#14): Papierkorb on the Hilfe page — same window as the root-page row.
+        configureGroupedButton(helpTrashButton,
+                               title: "Papierkorb",
+                               showsArrow: true,
+                               maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
+        helpTrashButton.addTarget(self, action: #selector(openTrashTapped(_:)), for: .touchUpInside)
+        helpScroll.addSubview(helpTrashButton)
+
         configureGroupedButton(helpResetButton,
                                title: "Alle Einstellungen zurücksetzen",
                                showsArrow: false,
                                maskedCorners: nil)
         helpResetButton.setLabel("Alle Einstellungen zurücksetzen", destructive: true)
-        helpResetButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         helpResetButton.addTarget(self, action: #selector(resetAllSettingsTapped(_:)), for: .touchUpInside)
         helpScroll.addSubview(helpResetButton)
 
@@ -7199,9 +7209,10 @@ final class SettingsModalOverlayView: UIView {
         languageScroll.contentSize = CGSize(width: w, height: max(h + 1, 20 + rowH + 24))
 
         // Hilfe
-        helpResetButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
-        helpDeleteAllButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
-        helpScroll.contentSize = CGSize(width: w, height: max(h + 1, 20 + rowH * 2 + 24))
+        helpTrashButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
+        helpResetButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
+        helpDeleteAllButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH * 2, width: listW, height: rowH))
+        helpScroll.contentSize = CGSize(width: w, height: max(h + 1, 20 + rowH * 3 + 24))
 
         // Vorlagen verwalten (hub)
         templatesHubPaperButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
