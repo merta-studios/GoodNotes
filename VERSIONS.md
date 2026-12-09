@@ -1,4 +1,20 @@
-**Aktuelle Version: 205** (`VERSION` ist maßgeblich). **Zoom-Strich-Mapping einfrieren (#31) + dynamische Kurven breitenabhängig und nicht zu früh (#32)** — Runde 5 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+**Aktuelle Version: 206** (`VERSION` ist maßgeblich). **Home/Bar-UI-Bündel: Ordner-Fenster (#5), Zwischenablage-Zeile (#6), Tab-Längen-Animation (#7), Barrel-Dreh-Snap (#36), Lasso-Fold-Icon (#39)** — Runde 6 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+
+**#5 Ordner erstellen:** Eval „Regenbogenkreis ist so groß, soll so groß wie die anderen sein. Icons sind immer noch nicht größer." **Fix V206:** Rainbow-Image 28 → **23** (exakt der `PenSwatchButton`-Punkt 23×23; Ring-Ecke 14.5, Deckkraft 62 % und neutral-grauer Ring aus V197 bleiben) und Ordner-Cover-Icon `0.44` → **0.50**.
+
+**#6 Neues Fenster/Zwischenablage:** Eval „Einsetzen Button ist total verrutscht." Beweis: `HomeNewGridTileButton.layoutSubviews` stackte vertikal (Icon 44 + Label ab y59) — die Strip-Row ist aber nur 74 pt hoch (Label-Ende 77) → lief unten raus. **Fix V206:** breite Strips (w/h > 1,5) werden horizontal gelegt (Icon 30 + Label links, vertikal zentriert); Grid-Tiles unverändert.
+
+**#7 Bar-1-Tabs:** Eval „zu schnell animiert." **Fix V206:** Längen-Springs 0.30 → **0.55 s** (Schließen) und 0.28 → **0.52 s** (Massen-Entfernen), Damping 0.86 bleibt.
+
+**#36 Auswahl/Drehen:** Eval „Einrasten jetzt zu schwach." **Fix V206:** Barrel-Snap-Fenster `snapArcLimitPt` 6.25 → **9.0 pt**, `maxRotAngle` 0.07 → **0.10 rad** — stärker als V200, weiter unter den Handle-Werten 12.5/0.14 (erstes Einrasten unverändert).
+
+**#39 Lasso:** Eval „jetzt zu klein." **Fix V206:** Fold/Unfold-Icon 21 → **24 pt** (optische Größe der anderen Glyphen, kreissicher).
+
+**#23 Bar-1-Icons:** Tab-Pfeil und Tab-Kreuz sind seit V197 nachweislich Blattwerk (`BlattwerkChevron`, size 14/13) — offen bis Gerätebestätigung, welche Buttons der Nutzer meinte.
+
+Kein iPad-Laufzeittest — Gerätebestätigung steht aus.
+
+**Version 205** (`VERSION` ist maßgeblich). **Zoom-Strich-Mapping einfrieren (#31) + dynamische Kurven breitenabhängig und nicht zu früh (#32)** — Runde 5 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
 
 **#31 Zoom-Ansicht:** „Zeichnen-und-Halten in Zoom-Ansicht rastet beim Loslassen auf weit entfernte Linie ein." Beweis: `normalizedFromZoomAreaScreenPoint` las für JEDE Sample das live `zoomViewState.zoomRectDoc` — Settlement/Auto-Advance mitten im Strich mappte die Später-Samples durch ein anderes Rechteck (V200 hatte nur die Hold-Breite eingefroren, nicht die Sample-Mapping), der Strich wurde in Page-Koordinaten zerrissen und der (falsch gemappte) Endpunkt lag plötzlich neben einer Linie woanders auf der Seite → `ShapeChains.snappingEndpoints` schnappte dort hin. **Fix V205:** `zoomRectAtStrokeStart` wird bei Touch-Down/erster Sample eingefroren und bis Strichende ausschließlich verwendet; Reset bei Touch-End; `beginZoomAreaPencilTouch` friert nach `prepareZoomAreaForPencil()` ein.
 
