@@ -209,7 +209,8 @@ final class CoverTemplateStore {
                 id: "cover_cat_botanical",
                 title: "Botanisch & Natur",
                 items: [
-                    .noCoverItem,
+                    // V203 (#29): no „Kein Umschlag" tile — a cover is mandatory when
+                    // creating (the creation flow already falls back to a real cover).
                     .defaultCover,
                     CoverTemplateDescriptor(
                         id: UUID(uuidString: "C0010002-0000-4000-8000-000000000002")!,

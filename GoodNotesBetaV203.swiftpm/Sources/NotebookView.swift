@@ -12588,6 +12588,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         overlay.onRequestImportTemplate = { [weak self] source, categoryID in
             self?.startCustomTemplateImport(source: source, categoryID: categoryID)
         }
+        if changeCurrentPage {
+            // V203 (#29): template changes carry the Umschlag/Papier switch in the header.
+            overlay.showsCoverModeSwitch = true
+            overlay.onConfirmCover = { [weak self] cover in
+                guard let self else { return }
+                self.moreTemplatesOverlay = nil
+                self.applyCoverTemplateToActivePage(cover)
+            }
+        }
         // V159 (P6): Größe / Ausrichtung / Dicke are the EXISTING classic
         // windows (`TemplateSettingsWindow`, non-hosted) presented right
         // inside the overlay — the user asked to simply DUPLICATE what is
@@ -12613,10 +12622,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     })
                     alert.addAction(UIAlertAction(title: "Weiter", style: .default) { _ in
                         self.applyTemplateToActivePage(descriptor, scaleExistingContent: true)
+                        self.markActivePageAsPaper()
                     })
                     (self.hostViewController ?? self.window?.rootViewController)?.present(alert, animated: true)
                 } else {
                     self.applyTemplateToActivePage(descriptor, scaleExistingContent: sizeChanged)
+                    self.markActivePageAsPaper()
                 }
             } else {
                 self.insertNewPages([NotebookPage(strokes: [], template: descriptor)], at: insertPosition)
@@ -12629,7 +12640,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         overlay.presentAnimated(in: self)
     }
 
-    // MARK: - V200 (#29): Umschlag/Papier-Umschalter auf der Cover-Seite
+    // MARK: - V203 (#29): Umschlag/Papier — die Auswahl lebt jetzt im Vorlagen-Fenster
 
     /// True while the ACTIVE page is the notebook cover (page 1 of a freshly created book).
     private var activePageIsCover: Bool {
@@ -12638,25 +12649,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// Lets the user switch the cover page between „Umschlag" (the cover artwork) and
     /// „Papier" (a normal writable page) without leaving the notebook.
-    func presentCoverPageModeSheet() {
-        guard activePageIsCover, let host = hostViewController ?? window?.rootViewController else { return }
-        closePopover(animated: false)
-        let sheet = UIAlertController(title: "Seite 1", message: nil, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "Als Umschlag", style: .default) { [weak self] _ in
-            self?.showCoverArtworkOnActivePage()
-        })
-        sheet.addAction(UIAlertAction(title: "Als Papier", style: .default) { [weak self] _ in
-            self?.convertCoverPageToPaper()
-        })
-        sheet.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
-        if let pop = sheet.popoverPresentationController {
-            pop.sourceView = self
-            pop.sourceRect = CGRect(x: bounds.midX - 20, y: bounds.midY - 20, width: 40, height: 40)
-            pop.permittedArrowDirections = [.any]
-        }
-        host.present(sheet, animated: true)
-    }
-
     /// Re-draws the stored cover artwork onto page 1 („Als Umschlag").
     private func showCoverArtworkOnActivePage() {
         guard pages.indices.contains(activePageIndex), let docID = activeDocumentID,
@@ -12671,13 +12663,34 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         showNotice("Umschlag auf Seite 1")
     }
 
-    /// Turns page 1 into a regular paper page („Als Papier").
-    private func convertCoverPageToPaper() {
+    /// V203 (#29): applies a cover-template choice from the templates window to the active page.
+    private func applyCoverTemplateToActivePage(_ cover: CoverTemplateDescriptor) {
         guard pages.indices.contains(activePageIndex) else { return }
-        let tpl = DocumentLibraryStore.shared.lastUsedNotebookTemplate
+        if cover.isNoCover {
+            // Nothing picked in the picker: the cover page keeps its own artwork, any other
+            // page falls back like the creation flow does — a cover stays mandatory.
+            if pages[activePageIndex].isCoverPage {
+                showCoverArtworkOnActivePage()
+                return
+            }
+            let fallback = CoverTemplateStore.shared.lastUsedCover
+            let real = fallback.isNoCover ? CoverTemplateDescriptor.defaultCover : fallback
+            applyCoverTemplateToActivePage(real)
+            return
+        }
+        guard let img = CoverTemplateRenderer.renderNotebookCoverImage(for: cover),
+              let tpl = DocumentLibraryStore.coverPageTemplate(from: img) else { return }
+        beginGlobalLoadingOverlay()
         applyTemplateToActivePage(tpl, scaleExistingContent: false)
+        pages[activePageIndex].isCoverPage = true
+        endGlobalLoadingOverlay()
+        showNotice("Umschlag auf Seite \(activePageIndex + 1)")
+    }
+
+    /// V203 (#29): applying a paper template turns the page back into paper („Als Papier").
+    private func markActivePageAsPaper() {
+        guard pages.indices.contains(activePageIndex) else { return }
         pages[activePageIndex].isCoverPage = false
-        showNotice("Seite 1 ist jetzt Papier")
     }
 
     private func startCustomTemplateImport(source: AddPageImportSource, categoryID: String) {
@@ -15129,12 +15142,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         panel.onChangeTemplate = { [weak self] in
             guard let self else { return }
-            // V200 (#29): page 1 is the cover — switching it belongs to the cover/papier switch.
-            if self.activePageIsCover {
-                self.presentCoverPageModeSheet()
-            } else {
-                self.presentMoreTemplatesOverlay(changeCurrentPage: true)
-            }
+            // V203 (#29): the Umschlag/Papier choice lives inside the templates window
+            // (header switch) — no more mid-screen Apple action sheet.
+            self.presentMoreTemplatesOverlay(changeCurrentPage: true)
         }
         panel.onRotatePage = { [weak self] direction in
             self?.rotateActivePage(by: direction)
@@ -15271,6 +15281,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.switchActivePage(to: index, scrollToVisible: false)
             }
             self.rotateActivePage(by: .clockwise90)
+        }
+        // V203 (#22): the per-page "Bewegen" row existed but was never wired — it
+        // called a nil closure and did nothing ("in der Seitenleiste eine Seite
+        // bewegen zu wollen klappt nicht, nur in der Auswahl").
+        panel.onMovePage = { [weak self] in
+            self?.presentMovePagesModal(indices: [index])
         }
         panel.onAddToOutline = { [weak self, weak cardView] in
             self?.promptAddToOutline(forPageAt: index, from: cardView)
@@ -16686,15 +16702,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let preview = PageTemplateRenderer.previewImage(for: pages[valid[0]].template, boundingBox: CGSize(width: 80, height: 104))
         let modal = HomeMoveModalOverlay(mode: .pages(sourceDocumentID: srcDocID, pageCount: valid.count, previewImage: preview))
         modal.frame = bounds
-        modal.onConfirmMovePages = { [weak self, weak modal] targetDocID in
+        modal.onConfirmMovePages = { [weak self] targetDocID in
             guard let self else { return }
-            modal?.dismissAnimated { [weak self] in
-                self?.movePages(at: valid, toDocumentID: targetDocID)
-            }
+            // V203 (#22): the modal dismisses itself before this callback — no second dismissal.
+            self.movePages(at: valid, toDocumentID: targetDocID)
         }
-        modal.onDismiss = { [weak modal] in
-            modal?.dismissAnimated {}
-        }
+        modal.onDismiss = nil
         addSubview(modal)
         modal.presentAnimated()
     }

@@ -1937,13 +1937,13 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         modal.onConfirmMoveItems = { [weak self, weak modal] targetFolderID in
             guard let self else { return }
             if self.activeMoveModal === modal { self.activeMoveModal = nil }
-            modal?.dismissAnimated { [weak self] in
-                self?.performMove(folderIDs: folderIDs, documentIDs: documentIDs, into: targetFolderID, exitSelection: true)
-            }
+            // V203 (#22): the modal dismisses itself before this callback fires — a second
+            // dismissAnimated here only delayed the move and re-animated a detached view.
+            self.performMove(folderIDs: folderIDs, documentIDs: documentIDs, into: targetFolderID, exitSelection: true)
         }
         modal.onDismiss = { [weak self, weak modal] in
+            // V203 (#22): same — the modal is already gone when onDismiss runs.
             if self?.activeMoveModal === modal { self?.activeMoveModal = nil }
-            modal?.dismissAnimated {}
         }
         addSubview(modal)
         activeMoveModal = modal
