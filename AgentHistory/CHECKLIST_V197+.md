@@ -1,4 +1,4 @@
-# V197–V199 Checkliste (Runde C) — Stand: laufend aktualisiert
+# V197–V200 Checkliste (Runde C) — Stand: V200 vollständig ✅
 
 Legende: ✅ im Code umgesetzt und gemergt · 🟡 teilweise · ⬜ offen
 
@@ -26,7 +26,7 @@ Legende: ✅ im Code umgesetzt und gemergt · 🟡 teilweise · ⬜ offen
 | 11 | Import-Qualität: PDF ~300 dpi (statt 2048-px-Deckel), Vorlagen-PDF ebenso, Bild-Assets JPEG 0,96 | ✅ (Notizbuch-, Vorlagen-, Cover- und Zwischenablage-PDF ~300 dpi, Assets 0,96, Cover 2200 px, Fotos bis 3072 px) |
 | 16 | Letzte Seite wird gemerkt (`updateLastClosedPageIndex`) + Autosave **vor** dem Background-Snapshot | ✅ |
 
-## Noch offen (Reihenfolge = Arbeitsreihenfolge)
+## Runde V200 — Rest-Checkliste (alle Punkte ✅)
 
 | # | Punkt | Status |
 |---|---|---|
