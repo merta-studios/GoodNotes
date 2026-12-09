@@ -1864,17 +1864,17 @@ private final class GlassSelectAllPillButton: UIButton {
 
 // MARK: - Multi-Select Placeholder Action Button (Icon + Label + Hover/Press Animations)
 
-private final class MultiSelectPlaceholderActionButton: UIControl, UIContextMenuInteractionDelegate {
+private final class MultiSelectPlaceholderActionButton: UIControl {
     var wasPressedByPencil = false
-    /// V197 (#9): Apple menu shown on tap (long-press free), configured by the sidebar.
+    /// V197 (#9): "Mehr" opens an Apple menu on tap. `UIControl` already implements
+    /// `UIContextMenuInteractionDelegate`, so only `menu` + `showsMenuAsPrimaryAction` are needed —
+    /// adding our own conformance was a redundant re-declaration.
     var contextMenu: UIMenu? {
         didSet {
-            guard contextMenu != nil, !hasMenuInteraction else { return }
-            hasMenuInteraction = true
-            addInteraction(UIContextMenuInteraction(delegate: self))
+            menu = contextMenu
+            showsMenuAsPrimaryAction = (contextMenu != nil)
         }
     }
-    private var hasMenuInteraction = false
     private var isPencilHovered = false
     private let iconView = UIImageView()
     private let label = UILabel()
@@ -1911,14 +1911,6 @@ private final class MultiSelectPlaceholderActionButton: UIControl, UIContextMenu
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(assetName:fallbackSymbol:title:isDestructive:)") }
-
-    // MARK: UIContextMenuInteractionDelegate
-
-    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
-                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        guard let contextMenu else { return nil }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in contextMenu }
-    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
