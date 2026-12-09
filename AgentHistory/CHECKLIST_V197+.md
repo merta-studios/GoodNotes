@@ -32,21 +32,21 @@ Legende: ✅ im Code umgesetzt und gemergt · 🟡 teilweise · ⬜ offen
 |---|---|---|
 | 13 | Einstellungen: „Vorlagen verwalten" mit Untermenü Papier/Umschlag; „Alle Dokumente löschen" unter Hilfe; Papierkorb-Eintrag über Hilfe | ⬜ |
 | 14 | Papierkorb: Grid, Datum (Heute/Gestern/Vorgestern + Uhrzeit), Wiederherstellen/Endgültig löschen, „…"-Menü (Alles löschen/wiederherstellen/Auswählen), persistiert | ⬜ |
-| 15 | Bar 3 (obere Seitenleiste) Zustand merken und beim Wiederanzeigen wiederherstellen | ⬜ |
-| 4 | Neues Home-Fenster: kein grauer Hintergrund für Notizbuch/Ordner, „Zwischenablage"-Bereich, keine Trennlinien unter „Dokumente" | ⬜ |
+| 15 | Bar 3 (obere Seitenleiste) Zustand merken und beim Wiederanzeigen wiederherstellen („Obere Leiste ausblenden" → exakt derselbe Zustand) | ✅ |
+| 4 | Neues Home-Fenster: kein grauer Hintergrund für Notizbuch/Ordner, „Zwischenablage"-Bereich, keine Trennlinien unter „Dokumente" | ✅ |
 | 10 | Home-Design: Notizbuch-Cover links eckig/rechts abgerundet (Schattenseite), Stern knapp am Cover mit pixelbasiertem Kontrast, „Alle auswählen/abwählen"-Pill ausgeschrieben, Sortieren-Filter unverändert, Press-/Hover-Animationen der Pill-Buttons | ✅ |
-| 17 | „In neuem Fenster öffnen" → echtes neues App-Fenster | ⬜ |
-| 18 | Mehrseiten-Dokument: Apple-Scrollbar rechts, Zoom-adaptiv, ziehbar; nur Seitenhöhen cachen | ⬜ |
+| 17 | „In neuem Fenster öffnen" → echtes neues App-Fenster (`UIWindowScene.ActivationRequestOptions`) | ✅ |
+| 18 | Mehrseiten-Dokument: Apple-Scrollbar rechts, Zoom-adaptiv, ziehbar; nur Seitenhöhen cachen; Lade-Overlay für alle Seiten-Operationen | 🟡 (Scrollbar + Overlays ja, Seitenhöhen-Cache offen) |
 | 19 | Timer: Segmented „Zeit ab jetzt"/„Bis zu einer Uhrzeit", zwei Räder, Umrechnung, Min. 5 Min., nicht persistiert, transparentes Fenster während Lauf | ⬜ |
 | 20 | Textfeld-Zwischenablage: Einfügen-Icon in der Bar, Cursor-Einfügen, Kopieren des ganzen Textfelds, iPad-Clipboard verknüpft, Long-Press „einsetzen" | 🟡 (System-Clipboard steht, Textfeld-UI fehlt) |
 | 22 | Bewegen-Fenster: gleiche Animation/Größe, nichts gedimmt, kein „eigener Ordner", Pfad expandiert+zentriert, bessere Expand-Animation, Blattwerk-Pfeil, Seite direkt verschiebbar | ✅ |
-| 24 | Export-Fenster: Icon nicht grau bei unselektiertem Typ, leerer Dateiname mit Platzhalter, Scrollen bei Tastatur | ⬜ |
-| 26 | Eigener Dateityp `.goodnotesadvanced` (Export + „Seite hinzufügen"), nur Seiten importierbar | ⬜ |
+| 24 | Export-Fenster: Icon nicht grau bei unselektiertem Typ, leerer Dateiname mit Platzhalter, Scrollen bei Tastatur | ✅ |
+| 26 | Eigener Dateityp `.goodnotesadvanced` (Export + „Seite hinzufügen"), nur Seiten importierbar | ✅ |
 | 27 | Notizbuch-Auswahl/Cover: Name tiefer+dünn, Cover-Picker im Stil der Papier-Vorlagen-Seite (grauer Hero, „Umschlag"+Typ, Einstellungen rechts) | ✅ |
 | 29 | Neues Cover-System: Pflicht-Cover beim Anlegen, 2 Startseiten, Cover = Seite 1 (`isCoverPage`), Umschlag/Papier-Umschalter über „Vorlage ändern" auf Seite 1, in der Seitenleiste als „Umschlag" beschriftet | ✅ |
 | 30 | Standard-Cover-Vorlagen neu gestalten: gemeinsames Material-Finish (Lichtverlauf, Leinengewebe, geprägter Innenrand) + echter Buchrücken (weicher Schatten, Naht, Fadenstiche) | ✅ |
 | 12 | Speichersystem-Hinweise im Agent-File | ✅ (Agent18) |
-| 8 | Blockierendes dunkles Overlay + Apple-Spinner für lange Aktionen | ⬜ |
+| 8 | Blockierendes dunkles Overlay + Apple-Spinner für lange Aktionen | ✅ |
 | 2 | Letzte Bestätigung am Gerät nötig (Füllung darf wirklich erst bei geschlossener Form erscheinen) | 🟡 Code fertig, Gerätetest offen |
 
 ## Arbeitsweise
