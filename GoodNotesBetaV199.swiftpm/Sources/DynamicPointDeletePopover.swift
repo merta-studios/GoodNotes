@@ -519,6 +519,10 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
     var onFeedback: ((UIView, Bool) -> Void)?
     var onLiveTitleChange: ((String) -> Void)?
     var onCloseOthers: (() -> Void)?
+    /// V200 (#17): the document belonging to this tab; enables "In neuem Fenster öffnen".
+    var documentID: UUID?
+    /// V200 (#17): really spawn a second app window showing that document.
+    var onOpenInNewWindow: ((UUID) -> Void)?
 
     private let initialTitle: String
     private let closeOthersEnabled: Bool
@@ -626,7 +630,11 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
     @objc private func tappedNewWindow() {
         titleField.resignFirstResponder()
         onFeedback?(newWindowButton, newWindowButton.wasPressedByPencil)
+        let target = documentID
+        newWindowButton.isEnabled = false
+        newWindowButton.alpha = 0.42
         onBubbleDismiss?()
+        if let target { onOpenInNewWindow?(target) }
     }
 
     @objc private func tappedCloseOthers() {

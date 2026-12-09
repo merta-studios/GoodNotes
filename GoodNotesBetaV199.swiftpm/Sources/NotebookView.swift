@@ -1507,6 +1507,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// sidebar folds Bar 3 away; closing it used to leave Bar 3 gone forever. This remembers the
     /// pre-sidebar state so it is restored exactly (Bar 3 only — the Dock itself is untouched).
     private var bar3HiddenBySidebar = false
+    /// V200 (#15): "Bar 2 › … › Obere Leiste ausblenden" folds Bar 3 away with the top bars.
+    /// Remember whether the user had Bar 3 visible so revealing the top bars restores EXACTLY
+    /// that state, and never forces Bar 3 back on for someone who had hidden it themselves.
+    private var bar3HiddenByTopBars = false
     private var animatingFloatingVisibility = false
     private var floatingVisibilityEpoch = 0
     // Zoom-independent screen diameters: 1.25× of the 28/50/80 pt Bar-3 rings
@@ -15106,6 +15110,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         panel.onTrashPage = { [weak self, weak cardView] in
             self?.confirmAndDeletePage(at: index, from: cardView)
         }
+        // V200 (#17): the sidebar page menu can spawn a real second window too.
+        panel.onOpenInNewWindow = { [weak self] in
+            guard let self else { return }
+            self.prepareForReturningHome()
+            if let docID = self.activeDocumentID,
+               AppWindowOpener.openDocumentInNewWindow(docID) {
+                return
+            }
+            self.showNotice("Neues Fenster wird auf diesem Gerät nicht unterstützt")
+        }
 
         let cardInSelf = cardView.convert(cardView.bounds, to: self)
         let bubbleW = panel.preferredContentSize.width + 16
@@ -16645,6 +16659,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard isTopBarsHidden != hidden else { return }
         if hidden {
             dismissAllOpenPopovers(animated: animated, restorePreparedTool: false)
+            // V200 (#15): capture Bar 3's real state BEFORE the top bars fold it away.
+            bar3HiddenByTopBars = bar3VisibleForTopBarMemory
         }
         // V107 (#2): Capture exact document screen origin before `canvasRect` expands to y = 0
         // so hiding/showing Top Bars keeps the paper 100% locked in place (0 pt jump!).
@@ -16748,7 +16764,40 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 historyBar.transform = .identity
             }
         }
+        // V200 (#15): revealing the top bars brings back the *tool bar state* the user left.
+        if !hidden { restoreBar3AfterTopBarsReveal() }
         updateHoverCursor()
+    }
+
+    /// True when Bar 3 is on screen and owned by the user (not folded by lasso / prepared tool).
+    private var bar3VisibleForTopBarMemory: Bool {
+        guard !isReadOnlyMode, tool != .lasso, preparedTool == nil || preparedTool!.hasEmptyDock else {
+            return false
+        }
+        if compactStickyActive { return !compactStickyBar3.isHidden && !floatingHidden }
+        return !floatingHidden && !floatingBar.isHidden
+    }
+
+    /// V200 (#15): restores Bar 3 after the top bars come back without ever overriding a choice
+    /// the user made while the bars were hidden (they could not interact with the editor then,
+    /// so the stored flag is still authoritative).
+    private func restoreBar3AfterTopBarsReveal() {
+        guard bar3HiddenByTopBars else { return }
+        bar3HiddenByTopBars = false
+        guard !floatingHidden, tool != .lasso,
+              preparedTool == nil || preparedTool!.hasEmptyDock else { return }
+        if compactStickyActive {
+            compactStickyBar3.isHidden = isReadOnlyMode
+            layoutCompactStickyBar3()
+            return
+        }
+        floatingBar.layer.removeAllAnimations()
+        floatingBar.isHidden = false
+        configureFloating(square: false, edge: floatingDock)
+        floatingBar.center = dockCenter(floatingDock)
+        floatingVisibilityEpoch += 1
+        animatingFloatingVisibility = false
+        setNeedsLayout()
     }
 
     private func centerBar2ToolViews() -> [UIView] {
@@ -37626,6 +37675,18 @@ extension NotebookView: UITextViewDelegate {
         }
         panel.onCloseOthers = { [weak self] in
             self?.closeOtherBar1Tabs(keeping: tabID)
+        }
+        // V200 (#17): "In neuem Fenster öffnen" really creates a second app window.
+        panel.documentID = bar1Tabs[idx].documentID
+        panel.onOpenInNewWindow = { [weak self] docID in
+            guard let self else { return }
+            // Flush first: the new window reads the library + tab session from disk.
+            self.saveActiveBar1TabState()
+            self.persistTabSessionToStore(broadcast: true, immediate: true)
+            self.flushAutoSaveNow()
+            if !AppWindowOpener.openDocumentInNewWindow(docID) {
+                self.showNotice("Neues Fenster wird auf diesem Gerät nicht unterstützt")
+            }
         }
         panel.onLiveTitleChange = { [weak self] newTitle in
             guard let self,

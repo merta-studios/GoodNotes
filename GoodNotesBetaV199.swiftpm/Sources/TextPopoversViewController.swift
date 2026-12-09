@@ -3581,6 +3581,8 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
     var onExportPage: (() -> Void)?
     var onClearPage: (() -> Void)?
     var onTrashPage: (() -> Void)?
+    /// V200 (#17): open this notebook in a second app window.
+    var onOpenInNewWindow: (() -> Void)?
 
     private let canPastePage: Bool
     private let canDeletePage: Bool
@@ -3666,7 +3668,7 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
                         destructive: false, enabled: true, action: #selector(exportTapped)),
                 RowSpec(title: "In neuem Fenster öffnen",
                         icon: makeRowIcon(assetName: "B01OpenInNewWindowGreen", fallbackSymbol: "rectangle.badge.plus"),
-                        destructive: false, enabled: true, action: nil)
+                        destructive: false, enabled: true, action: #selector(newWindowTapped))
             ],
             [
                 RowSpec(title: "Seite leeren",
@@ -3774,6 +3776,12 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
         onInteraction?(sender, sender.wasPressedByPencil)
         PopoverChrome.dismiss(self)
         onDuplicatePage?()
+    }
+
+    @objc private func newWindowTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        PopoverChrome.dismiss(self)
+        onOpenInNewWindow?()
     }
 
     @objc private func rotateTapped(_ sender: RoundedActionButton) {
