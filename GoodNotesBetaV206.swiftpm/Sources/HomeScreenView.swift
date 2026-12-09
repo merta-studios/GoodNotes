@@ -3327,10 +3327,25 @@ private final class HomeNewGridTileButton: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // V206 (#6): the full-width "Zwischenablage" row (280×74) used the vertical tile
+        // stack — icon44 + label started at y59 and overflowed the74 pt row, so the button
+        // looked "total verrutscht". Wide strips lay out horizontally instead; grid tiles
+        // (w/h ≤ 1.5) keep the vertical stack unchanged.
+        if bounds.width > bounds.height * 1.5 {
+            let iconSide: CGFloat = 30
+            iconView.bounds = CGRect(x: 0, y: 0, width: iconSide, height: iconSide)
+            iconView.center = CGPoint(x: 16 + iconSide * 0.5, y: bounds.midY)
+            label.textAlignment = .left
+            label.frame = CGRect(x: 16 + iconSide + 10, y: bounds.midY - 9,
+                                 width: max(12, bounds.width - (16 + iconSide + 10) - 12),
+                                 height: 18)
+            return
+        }
         let iconSide: CGFloat = featured ? 54 : 44
         let topOff: CGFloat = featured ? 13 : 10
         iconView.bounds = CGRect(x: 0, y: 0, width: iconSide, height: iconSide)
         iconView.center = CGPoint(x: bounds.midX, y: topOff + iconSide * 0.5)
+        label.textAlignment = .center
         label.frame = CGRect(x: 4, y: topOff + iconSide + (featured ? 7 : 5),
                              width: max(12, bounds.width - 8), height: featured ? 20 : 18)
     }

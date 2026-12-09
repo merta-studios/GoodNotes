@@ -9215,9 +9215,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             )
             // V200 (#36): the barrel angle is halved, so the snap windows are halved as well —
             // the physical rotation needed to snap (and to leave a snap) stays exactly as before.
+            // V206 (#36): eval "Einrasten jetzt zu schwach" — widen the barrel windows again
+            // (arc6.25 → 9.0 pt, angle0.07 → 0.10 rad) while staying below the handle-drag
+            // values (12.5 / 0.14), so the first snap feel is unchanged but rotation actually
+            // locks in.
             let arcDistPt = abs(angle - nearest) * handleRadiusPt
-            let snapArcLimitPt: CGFloat = barrelRotationActive ? 6.25 : 12.5
-            let maxRotAngle: CGFloat = barrelRotationActive ? 0.07 : 0.14
+            let snapArcLimitPt: CGFloat = barrelRotationActive ? 9.0 : 12.5
+            let maxRotAngle: CGFloat = barrelRotationActive ? 0.10 : 0.14
             if (!barrelRotationActive || barrelRotationHasMovedOffStart) &&
                arcDistPt <= snapArcLimitPt && abs(angle - nearest) < maxRotAngle {
                 angle = nearest
@@ -38339,7 +38343,9 @@ extension NotebookView: UITextViewDelegate {
                 self.onAllTabsClosed?()
                 return
             }
-            UIView.animate(withDuration: 0.30, delay: 0,
+            // V206 (#7): eval "zu schnell animiert" — the dynamic tab-length spring is slowed
+            // from0.30 s to0.55 s (same damping), so the width change reads as an animation.
+            UIView.animate(withDuration: 0.55, delay: 0,
                            usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
                            options: [.allowUserInteraction]) {
                 self.layoutBar1Tabs(tabHeight: tabH)
@@ -38421,7 +38427,8 @@ extension NotebookView: UITextViewDelegate {
         } completion: { _ in
             for v in removedViews { v.removeFromSuperview() }
             self.bar1TabLayoutHold = false
-            UIView.animate(withDuration: 0.28, delay: 0,
+            // V206 (#7): same dynamic-length spring, slowed0.28 → 0.52 s.
+            UIView.animate(withDuration: 0.52, delay: 0,
                            usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
                            options: [.allowUserInteraction]) {
                 self.layoutBar1Tabs(tabHeight: tabH)

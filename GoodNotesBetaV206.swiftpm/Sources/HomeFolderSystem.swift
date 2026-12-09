@@ -831,9 +831,9 @@ final class HomeFolderGraphicView: UIView {
         CATransaction.commit()
 
         if !iconView.isHidden {
-            // V197 (#3): The folder icon was noticeably too small inside the folder body.
-            // 0.36 → 0.44 keeps it clearly inside the front cover but reads at a glance.
-            let iconSide = round(frontRect.height * 0.44)
+            // V197 (#3):0.36 → 0.44. V206 (#5): eval "Icons sind immer noch nicht größer"
+            // —0.44 → 0.50; still comfortably inside the front cover (half its height).
+            let iconSide = round(frontRect.height * 0.50)
             iconView.frame = CGRect(
                 x: round(frontRect.midX - iconSide * 0.5),
                 y: round(frontRect.midY - iconSide * 0.5 + 1),
@@ -1369,7 +1369,9 @@ private final class HomeMiniRainbowSwatchButton: UIControl {
 
     private static func makeRainbowImage(scale: CGFloat) -> UIImage {
         // V191 (#5): Exact pixel-for-pixel match with Lasso multi-color circle (`SelectionControls.swift:389`).
-        SharedRainbowCircleRenderer.makeImage(diameter: 28, scale: max(2.0, scale))
+        // V206 (#5): eval "Regenbogenkreis ist so groß, soll so groß wie die anderen sein" —
+        // the standard swatches show a23×23 dot; the rainbow now matches it (was28).
+        SharedRainbowCircleRenderer.makeImage(diameter: 23, scale: max(2.0, scale))
             .withRenderingMode(.alwaysOriginal)
     }
 
@@ -1407,11 +1409,12 @@ private final class HomeMiniRainbowSwatchButton: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let dotRect = CGRect(x: (bounds.width - 28) * 0.5, y: (bounds.height - 28) * 0.5, width: 28, height: 28)
+        // V206 (#5): wheel matches the standard23×23 swatch dot (was28).
+        let dotRect = CGRect(x: (bounds.width - 23) * 0.5, y: (bounds.height - 23) * 0.5, width: 23, height: 23)
         wheelImageView.bounds = CGRect(origin: .zero, size: dotRect.size)
         wheelImageView.center = CGPoint(x: bounds.midX, y: bounds.midY)
         dotOverlay.isHidden = true
-        ringLayer.path = UIBezierPath(roundedRect: dotRect.insetBy(dx: -3, dy: -3), cornerRadius: 17).cgPath
+        ringLayer.path = UIBezierPath(roundedRect: dotRect.insetBy(dx: -3, dy: -3), cornerRadius: 14.5).cgPath
     }
 
     @objc private func handleHover(_ g: UIHoverGestureRecognizer) {

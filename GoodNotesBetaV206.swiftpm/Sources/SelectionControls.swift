@@ -59,11 +59,13 @@ enum SelectionGlyph {
             }.withRenderingMode(.alwaysOriginal)
         }
         if action == .fold || action == .unfold {
-            // V200 (#39): scaled down to the same optical size as every other Lasso icon —
-            // the raw asset used to fill the button and get clipped by its circle.
+            // V200 (#39): scaled down so the raw asset no longer fills the button and gets
+            // clipped by its circle. V206 (#39): 21 pt read as "too small" next to the other
+            // Lasso glyphs (27–28 pt canvases, ~24 pt optical) — 24 pt matches them while
+            // staying inside the circular button (12·√2 ≈ 17 < 18 pt radius).
             guard let raw = UIImage(named: action == .fold ? "NoteFold" : "NoteUnfold",
                                     in: .module, compatibleWith: nil) else { return nil }
-            let side: CGFloat = 21
+            let side: CGFloat = 24
             let format = UIGraphicsImageRendererFormat.default()
             format.opaque = false
             return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
