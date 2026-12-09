@@ -15935,13 +15935,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func startExport(request: ExportJobRequest) {
         // V188 (#20): Single-flight export guard — block parallel exports from checkmark spam!
-        guard exportProgressOverlay == nil, !isExportJobStarting else { return }
+        // V202 (#26): the modal disables Close/Confirm BEFORE calling us — EVERY early return
+        // must re-enable it, otherwise the dialog stays blocked forever (the frozen-app state
+        // the user hit with .goodnotesAdvanced).
+        guard exportProgressOverlay == nil, !isExportJobStarting else {
+            exportModalOverlay?.setExportInProgress(false)
+            return
+        }
         let pagePool = exportSourcePages
         let rawIndices = exportModalPageIndices.isEmpty ? [activePageIndex] : exportModalPageIndices
         let indices = rawIndices.filter { pagePool.indices.contains($0) }
-        guard !indices.isEmpty else { return }
+        guard !indices.isEmpty else {
+            exportModalOverlay?.setExportInProgress(false)
+            return
+        }
 
-        guard request.format == .pdf || request.format == .image else { return }
+        // V202 (#26): the old guard (`pdf || image`) silently rejected `.goodnotesAdvanced` —
+        // the modal had already disabled Close/Confirm (`setExportInProgress(true)`), so the app
+        // sat in a blocked export dialog forever (user: „App einfrieren, Neustart nötig") and NO
+        // file was ever written. The `.goodnotesAdvanced` case in the switch below was dead code
+        // because of this guard — proof it was simply forgotten when V200 added the format.
+        guard request.format == .pdf || request.format == .image ||
+                request.format == .goodnotesAdvanced else {
+            exportModalOverlay?.setExportInProgress(false)
+            return
+        }
         isExportJobStarting = true
         exportModalOverlay?.setExportInProgress(true)
 
