@@ -1079,9 +1079,29 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return CGSize(width: w, height: h)
     }
 
+    /// V200 (#18): Cached page layout. `documentLayout` is read many times per scroll frame and
+    /// used to rebuild the whole page-size array (plus every origin) each time. The layout only
+    /// depends on the page templates, the page count, `basePageWidth` and `pageGap`, so it is
+    /// invalidated by `documentTemplateVersion` — exactly the counter every structural/template
+    /// change already bumps.
+    private var cachedDocumentLayout: DocumentPagesLayout?
+    private var cachedDocumentLayoutKey: (version: UInt64, count: Int, baseWidth: CGFloat, gap: CGFloat)?
+
     private var documentLayout: DocumentPagesLayout {
+        let key = (version: documentTemplateVersion,
+                   count: pages.count,
+                   baseWidth: basePageWidth,
+                   gap: pageGap)
+        if let cached = cachedDocumentLayout, let old = cachedDocumentLayoutKey,
+           old.version == key.version, old.count == key.count,
+           old.baseWidth == key.baseWidth, old.gap == key.gap {
+            return cached
+        }
         let sizes = pages.map { displaySize(for: $0.template) }
-        return DocumentPagesLayout(pageSizes: sizes, pageGap: pageGap)
+        let layout = DocumentPagesLayout(pageSizes: sizes, pageGap: pageGap)
+        cachedDocumentLayout = layout
+        cachedDocumentLayoutKey = key
+        return layout
     }
 
     private var page: NotebookPage {

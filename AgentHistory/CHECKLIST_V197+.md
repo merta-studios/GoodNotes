@@ -36,7 +36,7 @@ Legende: ✅ im Code umgesetzt und gemergt · 🟡 teilweise · ⬜ offen
 | 4 | Neues Home-Fenster: kein grauer Hintergrund für Notizbuch/Ordner, „Zwischenablage"-Bereich, keine Trennlinien unter „Dokumente" | ✅ |
 | 10 | Home-Design: Notizbuch-Cover links eckig/rechts abgerundet (Schattenseite), Stern knapp am Cover mit pixelbasiertem Kontrast, „Alle auswählen/abwählen"-Pill ausgeschrieben, Sortieren-Filter unverändert, Press-/Hover-Animationen der Pill-Buttons | ✅ |
 | 17 | „In neuem Fenster öffnen" → echtes neues App-Fenster (`UIWindowScene.ActivationRequestOptions`) | ✅ |
-| 18 | Mehrseiten-Dokument: Apple-Scrollbar rechts, Zoom-adaptiv, ziehbar; nur Seitenhöhen cachen; Lade-Overlay für alle Seiten-Operationen | 🟡 (Scrollbar + Overlays ja, Seitenhöhen-Cache offen) |
+| 18 | Mehrseiten-Dokument: Apple-Scrollbar rechts, Zoom-adaptiv, ziehbar; nur Seitenhöhen cachen; Lade-Overlay für alle Seiten-Operationen | ✅ (Scrollbar + Lade-Overlays + gecachtes Seitenlayout) |
 | 19 | Timer: Segmented „Zeit ab jetzt"/„Bis zu einer Uhrzeit", zwei Räder, Umrechnung, Min. 5 Min., nicht persistiert, transparentes Fenster während Lauf | ✅ (nicht mehr persistiert, halbtransparent während Lauf) |
 | 20 | Textfeld-Zwischenablage: Einfügen-Icon in der Bar, Cursor-Einfügen, Kopieren des ganzen Textfelds, iPad-Clipboard verknüpft, Long-Press „einsetzen" | ✅ (Einfügen am Cursor, Textfeld kopieren, System-Clipboard, Long-Press „Einsetzen") |
 | 22 | Bewegen-Fenster: gleiche Animation/Größe, nichts gedimmt, kein „eigener Ordner", Pfad expandiert+zentriert, bessere Expand-Animation, Blattwerk-Pfeil, Seite direkt verschiebbar | ✅ |
