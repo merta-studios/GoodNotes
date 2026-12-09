@@ -2349,11 +2349,10 @@ enum MetalStrokeTessellator {
         outlineAlpha: CGFloat,
         to out: inout [MetalSolidVertex]
     ) -> CGRect {
+        // V197 (#2): Fill only on a genuinely snapped closed form (see `isSnappedClosedForm`).
         guard stroke.tool == .highlighter,
-              let shape = stroke.shape,
-              stroke.appearance.fillOpacity > 0.001,
-              [.circle, .ellipse, .rectangle, .polyline].contains(shape.kind),
-              shape.kind != .polyline || shape.isClosed else {
+              stroke.isSnappedClosedForm,
+              stroke.appearance.fillOpacity > 0.001 else {
             return .null
         }
         // Build deduplicated simple ring (drop closing duplicate & collinear micro-steps).
@@ -2455,10 +2454,9 @@ enum MetalStrokeTessellator {
         points: [CGPoint],
         color: UIColor
     ) -> ([SIMD2<Float>], CGRect, UInt32) {
-        guard let shape = stroke.shape,
-              stroke.appearance.fillOpacity > 0.001,
-              [.circle, .ellipse, .rectangle, .polyline].contains(shape.kind),
-              shape.kind != .polyline || shape.isClosed else {
+        // V197 (#2): Fill only on a genuinely snapped closed form (see `isSnappedClosedForm`).
+        guard stroke.isSnappedClosedForm,
+              stroke.appearance.fillOpacity > 0.001 else {
             return ([], .null, 0)
         }
         // V187 (#8): Highlighter closed-shape fill always uses subtle translucent marker alpha

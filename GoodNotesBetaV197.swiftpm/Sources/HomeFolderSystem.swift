@@ -168,20 +168,70 @@ final class HomeDraggedBatch {
 final class HomeFolderStore {
     static let shared = HomeFolderStore()
 
-    private struct CopiedFolderNode {
-        let name: String
-        let colorHex: String
-        let iconName: String?
-        let isFavorite: Bool
-        let children: [CopiedFolderNode]
+    /// V197 (#21): The folder snapshot is Codable so it can be written to the SYSTEM pasteboard
+    /// instead of only living in memory. A folder copied before an app relaunch stays pasteable.
+    struct CopiedFolderNode: Codable {
+        var name: String
+        var colorHex: String
+        var iconName: String?
+        var isFavorite: Bool
+        var children: [CopiedFolderNode]
     }
 
     private(set) var allFolders: [HomeFolderItem] = []
-    private var copiedSubtree: CopiedFolderNode?
+    private var copiedSubtree: CopiedFolderNode? {
+        didSet { if !suppressClipboardMirror { persistClipboardSnapshot() } }
+    }
+    /// V197 (#21): Guards against writing a just-restored snapshot straight back to the pasteboard
+    /// (that would bump `changeCount` and defeat the relaunch fallback).
+    private var suppressClipboardMirror = false
     private let fileURL: URL
 
-    var hasCopiedFolder: Bool { copiedSubtree != nil }
-    var copiedFolderName: String? { copiedSubtree?.name }
+    /// V197 (#21): Reads through to the system clipboard, so a folder copied in another instance
+    /// (or before a relaunch) still counts as pasteable.
+    var hasCopiedFolder: Bool {
+        if copiedSubtree != nil { return true }
+        return reloadClipboardSnapshotIfNeeded()
+    }
+    var copiedFolderName: String? {
+        if let copiedSubtree { return copiedSubtree.name }
+        _ = reloadClipboardSnapshotIfNeeded()
+        return copiedSubtree?.name
+    }
+
+    /// V197 (#21): Mirrors the copied snapshot into the system pasteboard (as JSON under the app's
+    /// private type) so it survives relaunches and stays available while the user is in another app.
+    private func persistClipboardSnapshot() {
+        guard let node = copiedSubtree else { return }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(node) else { return }
+        let payload = SystemClipboard.Payload(kind: .folder,
+                                              ids: [],
+                                              documentID: nil,
+                                              strokesData: data,
+                                              label: node.name,
+                                              createdAt: Date(),
+                                              sourceWidthMM: nil)
+        SystemClipboard.shared.copy(payload)
+    }
+
+    /// Restores the snapshot from the system clipboard when the in-memory one is empty.
+    @discardableResult
+    private func reloadClipboardSnapshotIfNeeded() -> Bool {
+        if copiedSubtree != nil { return true }
+        guard let payload = SystemClipboard.shared.currentPayload(),
+              payload.kind == .folder,
+              let data = payload.strokesData else { return false }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let node = try? decoder.decode(CopiedFolderNode.self, from: data) else { return false }
+        // Assign without re-persisting (the pasteboard already holds exactly this payload).
+        suppressClipboardMirror = true
+        copiedSubtree = node
+        suppressClipboardMirror = false
+        return true
+    }
 
     private init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -771,7 +821,9 @@ final class HomeFolderGraphicView: UIView {
         CATransaction.commit()
 
         if !iconView.isHidden {
-            let iconSide = round(frontRect.height * 0.36)
+            // V197 (#3): The folder icon was noticeably too small inside the folder body.
+            // 0.36 → 0.44 keeps it clearly inside the front cover but reads at a glance.
+            let iconSide = round(frontRect.height * 0.44)
             iconView.frame = CGRect(
                 x: round(frontRect.midX - iconSide * 0.5),
                 y: round(frontRect.midY - iconSide * 0.5 + 1),
@@ -1325,6 +1377,9 @@ private final class HomeMiniRainbowSwatchButton: UIControl {
         wheelImageView.image = Self.makeRainbowImage(scale: traitCollection.displayScale)
         wheelImageView.contentMode = .scaleAspectFit
         wheelImageView.isUserInteractionEnabled = false
+        // V197 (#3): The rainbow wheel was the loudest element in the whole dialog. It is now
+        // noticeably paler so it reads as "eigene Farbe" and not as a selected colour.
+        wheelImageView.alpha = 0.62
         addSubview(wheelImageView)
 
         dotOverlay.isUserInteractionEnabled = false
@@ -1360,11 +1415,12 @@ private final class HomeMiniRainbowSwatchButton: UIControl {
         ringLayer.isHidden = !(isSelectedSwatch || isHovered)
         // V191 (#5): Keep pure 72-sector Lasso rainbow circle uncovered (no inner dot!).
         dotOverlay.isHidden = true
-        if let c = customColor, isSelectedSwatch {
-            ringLayer.strokeColor = c.cgColor
-        } else {
-            ringLayer.strokeColor = UIColor.systemGray2.cgColor
-        }
+        // V197 (#3): The selection ring must be the SAME neutral grey as every other swatch ring.
+        // Using the chosen colour here made the custom button look permanently different from the
+        // rest of the palette. Whether a custom colour is active is conveyed by the ring being
+        // visible at all, not by tinting it.
+        ringLayer.strokeColor = UIColor.systemGray2.cgColor
+        _ = customColor
         backgroundColor = isHovered ? AppTheme.hover.withAlphaComponent(0.16) : .clear
         let sc: CGFloat = isHighlighted ? 1.25 : 1.0
         UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -2227,7 +2283,7 @@ final class HomeFolderActionMenuOverlay: UIView, UITextFieldDelegate {
         let groupGap: CGFloat = 10
         let fieldH: CGFloat = 38
         let g1Y: CGFloat = 12 + fieldH + 10
-        let g2Y: CGFloat = g1Y + rowH * 2 + groupGap
+        let g2Y: CGFloat = g1Y + rowH + groupGap
         let g3Y: CGFloat = g2Y + rowH * 3 + groupGap
         let bodyH: CGFloat = g3Y + rowH + 12
         let arrowH: CGFloat = 12
@@ -2875,7 +2931,6 @@ extension HomeNotebookCellView: UIGestureRecognizerDelegate {
 /// (never over the name): Inline Name, Dokument anpassen, Exportieren, Kopieren, Einfügen, In den Papierkorb.
 final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
     var onLiveRename: ((String) -> Void)?
-    var onCustomizeDocument: (() -> Void)?
     var onExport: (() -> Void)?
     var onMove: (() -> Void)?
     var onCopy: (() -> Void)?
@@ -2887,7 +2942,6 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
     private let backdropButton = UIControl()
     private let bubble = AccessoryBubble(frame: .zero)
     private let titleField = UITextField()
-    private let customizeButton = RoundedActionButton(frame: .zero)
     private let exportButton = RoundedActionButton(frame: .zero)
     private let g1Divider = UIView()
     private let moveButton = RoundedActionButton(frame: .zero)
@@ -2931,17 +2985,13 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         let green = AppTheme.penSelection
 
         // V191 (#18): Real Blattwerk icons across the entire Home notebook dropdown menu.
-        let nbIcon = BlattwerkArtwork.fixed("B03NotebookGreen", traits: traitCollection)
-            ?? UIImage(systemName: "book.closed", withConfiguration: symCfg)?.withTintColor(green, renderingMode: .alwaysOriginal)
-        configureRow(customizeButton, title: "Dokument anpassen", icon: nbIcon,
-                     corners: [.layerMinXMinYCorner, .layerMaxXMinYCorner], radius: 13)
-        customizeButton.addTarget(self, action: #selector(customizeTapped), for: .touchUpInside)
-        bubble.contentView.addSubview(customizeButton)
-
         let expIcon = BlattwerkArtwork.fixed("B02ExportGreen", traits: traitCollection)
             ?? UIImage(systemName: "square.and.arrow.up", withConfiguration: symCfg)?.withTintColor(green, renderingMode: .alwaysOriginal)
+        // V197 (#28): "Dokument anpassen" was removed — the title is edited directly in the text
+        // field at the top of this menu, so the extra window duplicated nothing but confusion.
         configureRow(exportButton, title: "Exportieren", icon: expIcon,
-                     corners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner], radius: 13)
+                     corners: [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                               .layerMinXMaxYCorner, .layerMaxXMaxYCorner], radius: 13)
         exportButton.addTarget(self, action: #selector(exportTapped), for: .touchUpInside)
         bubble.contentView.addSubview(exportButton)
         bubble.contentView.addSubview(g1Divider)
@@ -3017,7 +3067,7 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         titleField.backgroundColor = rowBg
         titleField.textColor = AppTheme.ink.resolvedColor(with: traitCollection)
         titleField.tintColor = AppTheme.penSelection
-        for btn in [customizeButton, exportButton, moveButton, copyButton, pasteButton, deleteButton] {
+        for btn in [exportButton, moveButton, copyButton, pasteButton, deleteButton] {
             btn.restingColor = rowBg
             btn.backgroundColor = rowBg
         }
@@ -3059,8 +3109,7 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         bubble.contentView.contentSize = CGSize(width: popW, height: bodyH)
 
         titleField.frame = CGRect(x: pad, y: 12, width: listW, height: fieldH)
-        customizeButton.setRestingFrame(CGRect(x: pad, y: g1Y, width: listW, height: rowH))
-        exportButton.setRestingFrame(CGRect(x: pad, y: g1Y + rowH, width: listW, height: rowH))
+        exportButton.setRestingFrame(CGRect(x: pad, y: g1Y, width: listW, height: rowH))
         // V191 (#11): Full-width edge-to-edge menu separators.
         g1Divider.frame = CGRect(x: pad, y: g1Y + rowH - 0.35, width: listW, height: 0.7)
 
@@ -3121,7 +3170,6 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         return true
     }
 
-    @objc private func customizeTapped() { HomePencilHaptics.tap(in: customizeButton); onCustomizeDocument?() }
     @objc private func exportTapped() { HomePencilHaptics.tap(in: exportButton); onExport?() }
     @objc private func moveTapped() { HomePencilHaptics.tap(in: moveButton); onMove?() }
     @objc private func copyTapped() { HomePencilHaptics.tap(in: copyButton, strong: true); onCopy?() }

@@ -200,6 +200,43 @@ enum Bar2AccessoryTool: String, CaseIterable, Codable {
     }
 }
 
+/// V197 (#1): Movement evidence gathered before the first ink is committed.
+///
+/// A capacitive pen and a finger are physically indistinguishable to UIKit, so the decision has
+/// to be made from MOTION. Handwriting is slow, short and changes direction constantly;
+/// panning/pinching is fast, long and (initially) straight. These thresholds are deliberately
+/// conservative — a borderline gesture is treated as navigation, because a lost stroke is
+/// recoverable while a stuck viewport is not.
+/// V197 (#1): Contact radius above which a `.direct` touch is definitely a finger.
+/// Fine capacitive pen tips report ~5–22 pt; a normal fingertip is reliably wider.
+let fingerDefiniteRadiusPt: CGFloat = 26.0
+
+enum MovementIntent {
+    /// Slow / short / direction-changing → writing.
+    case undecided
+    /// Fast and/or far without reversing → pan or scroll.
+    case navigation
+
+    /// - Parameters:
+    ///   - travelPt: distance travelled since touch-down, in points.
+    ///   - elapsed: seconds since touch-down.
+    ///   - directionChanges: how often the movement reversed noticeably.
+    var impliesNavigation: Bool {
+        self == .navigation
+    }
+
+    static func evaluate(travelPt: CGFloat,
+                         elapsed: TimeInterval,
+                         directionChanges: Int) -> MovementIntent {
+        guard elapsed > 0.02 else { return .undecided }
+        let speed = travelPt / CGFloat(max(0.02, elapsed))
+        // A deliberate swipe: clearly fast, or already far away while staying straight.
+        if directionChanges <= 1, speed > 900, travelPt > 26 { return .navigation }
+        if directionChanges == 0, travelPt > 110 { return .navigation }
+        return .undecided
+    }
+}
+
 /// Discriminates capacitive third-party styli, human fingers, and palms when
 /// Apple Pencil is not active (`stylusInputMode == .otherStylus`) and all
 /// touch events arrive from UIKit as `.direct`.
@@ -224,7 +261,8 @@ enum CapacitiveTouchClassifier {
     static func classify(_ touch: UITouch,
                          allTouches: Set<UITouch>? = nil,
                          activeStylusTouch: UITouch? = nil,
-                         isOnPaper: Bool = true) -> DirectTouchRole {
+                         isOnPaper: Bool = true,
+                         intent: MovementIntent? = nil) -> DirectTouchRole {
         if touch.type == .pencil { return .stylus }
         guard AppSettingsStore.shared.stylusInputMode == .otherStylus else {
             return .finger
@@ -232,7 +270,10 @@ enum CapacitiveTouchClassifier {
         let palmR = minPalmRadius
         let radius = touch.majorRadius
         let effectiveLowerBound = max(0, radius - touch.majorRadiusTolerance)
-        let isClearlyPalm = radius >= palmR || effectiveLowerBound >= palmR - 4.0
+        // V197 (#1): Using `effectiveLowerBound >= palmR - 4` rejected ordinary fingertips whose
+        // tolerance pushed them close to the palm threshold, which made writing feel unresponsive.
+        // Only a genuinely wide contact is a palm.
+        let isClearlyPalm = radius >= palmR || effectiveLowerBound >= palmR + 2.0
         if isClearlyPalm {
             return .palm
         }
@@ -265,6 +306,16 @@ enum CapacitiveTouchClassifier {
         // V189 (#1): When NO Apple Pencil is paired (`.otherStylus`), a single non-palm finger
         // ON THE PAPER behaves like Apple Pencil (stylus input), and OUTSIDE the paper behaves
         // like a normal finger!
+        //
+        // V197 (#1) REFINEMENT — this was the "zooming is still hard" complaint. A plain finger
+        // tap on the paper started a STROKE, so the first finger of an intended two-finger pinch
+        // had already begun drawing (and the pinch then looked broken). Three objective signals
+        // now decide BEFORE any ink is touched, and all three default to navigation:
+        //   • a rather large contact radius is a finger, not a fine pen tip;
+        //   • a fast, long travel is a scroll/pinch swipe, not handwriting;
+        //   • a second finger landing is ALWAYS navigation (handled at the call sites).
+        if radius >= fingerDefiniteRadiusPt { return .finger }
+        if let intent, intent.impliesNavigation { return .finger }
         return isOnPaper ? .stylus : .finger
     }
 

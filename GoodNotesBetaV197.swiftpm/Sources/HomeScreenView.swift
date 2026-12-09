@@ -1107,16 +1107,6 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
                 cell.configure(with: fresh)
             }
         }
-        menu.onCustomizeDocument = { [weak self, weak menu] in
-            guard let self else { return }
-            if self.activeNotebookMenu === menu {
-                self.activeNotebookMenu = nil
-                self.activeNotebookMenuAnchor = nil
-            }
-            menu?.dismissAnimated { [weak self] in
-                self?.presentEmptyDocumentCustomizeModal()
-            }
-        }
         menu.onExport = { [weak self, weak menu] in
             guard let self else { return }
             if self.activeNotebookMenu === menu {
@@ -1195,16 +1185,6 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         activeNotebookMenu = menu
         activeNotebookMenuAnchor = anchorView
         menu.presentAnimated()
-    }
-
-    private func presentEmptyDocumentCustomizeModal() {
-        activeDocumentEditModal?.removeFromSuperview()
-        let modal = DocumentEditModalOverlayView(frame: bounds)
-        modal.onDismiss = { [weak self, weak modal] in
-            if self?.activeDocumentEditModal === modal { self?.activeDocumentEditModal = nil }
-        }
-        activeDocumentEditModal = modal
-        modal.presentAnimated(in: self)
     }
 
     private func confirmDeleteDocument(id: UUID) {
