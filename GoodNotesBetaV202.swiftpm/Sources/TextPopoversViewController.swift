@@ -4575,8 +4575,9 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         fileNameField.attributedPlaceholder = NSAttributedString(
             // V202 (#24): the grey placeholder must show the DOCUMENT name (the user's
             // original spec), not the generic word „Dokument" — it is exactly what will
-            // be used when the field stays empty.
-            string: defaultFileName,
+            // be used when the field stays empty. `self.` is required: inside `init` the
+            // unqualified name would resolve to the optional `String?` parameter.
+            string: self.defaultFileName,
             attributes: [
                 .foregroundColor: AppTheme.unavailableInk,
                 .font: AppTheme.futuraMedium(14.5)
