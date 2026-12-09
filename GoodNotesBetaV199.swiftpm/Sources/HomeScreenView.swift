@@ -1,4 +1,5 @@
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - V185–V189 (#2, #10, #16–#19, #22): Home Screen ("GoodNotes Advanced") + Persistent Folder System
 
@@ -115,7 +116,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
     private let selectionToolbarHost = UIView()
     private let selectAllPillContainer = UIView()
     private var selectAllGlassView: UIVisualEffectView?
-    private let selectAllButton = HomeLabeledIconButton(assetName: "", title: "Alle", systemSymbol: "checkmark.circle")
+    private let selectAllButton = HomeLabeledIconButton(assetName: "", title: "Alle auswählen",
+                                                        systemSymbol: "checkmark.circle")
     private let selectionCountLabel = UILabel()
     private let selectionActionsScroll = UIScrollView()
     private let selCopyPillContainer = UIView()
@@ -218,7 +220,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
 
         lowerSheetView.layer.cornerRadius = 28
         lowerSheetView.layer.cornerCurve = .continuous
-        lowerSheetView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        // V200 (#10): the sheet is flush with the left screen edge — square there, rounded right.
+        lowerSheetView.layer.maskedCorners = [.layerMaxXMinYCorner]
         lowerSheetView.layer.shadowColor = UIColor.black.cgColor
         lowerSheetView.layer.shadowRadius = 18
         lowerSheetView.layer.shadowOffset = CGSize(width: 0, height: -4)
@@ -228,7 +231,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         lowerSheetTopHairline.isUserInteractionEnabled = false
         lowerSheetTopHairline.layer.cornerRadius = 28
         lowerSheetTopHairline.layer.cornerCurve = .continuous
-        lowerSheetTopHairline.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        lowerSheetTopHairline.layer.maskedCorners = [.layerMaxXMinYCorner]
         lowerSheetTopHairline.layer.borderWidth = 0.75
         lowerSheetTopHairline.backgroundColor = .clear
         lowerSheetView.addSubview(lowerSheetTopHairline)
@@ -304,7 +307,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         contentView.addSubview(selectionToolbarHost)
 
         configureGlassPill(container: selectAllPillContainer, storage: &selectAllGlassView, cornerRadius: 21)
-        selectAllButton.accessibilityLabel = "Alle auswählen"
+        selectAllButton.accessibilityLabel = "Alle auswählen oder abwählen"
         selectAllButton.addTarget(self, action: #selector(toggleSelectAllTapped), for: .touchUpInside)
         selectAllPillContainer.addSubview(selectAllButton)
         selectionToolbarHost.addSubview(selectAllPillContainer)
@@ -1594,7 +1597,9 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
 
         // V191 (#12): Selection mode toolbar layout (left select-all, center count + actions scroll, far right green ✓).
         let compactSel = w < 690
-        selectAllButton.isIconOnly = w < 450
+        // V200 (#10): keep the full „Alle auswählen" wording on iPad widths — only very narrow
+        // windows collapse it to the icon.
+        selectAllButton.isIconOnly = w < 380
         let allW: CGFloat = selectAllButton.isIconOnly ? pillH : selectAllButton.fullPreferredWidth
         selectAllPillContainer.frame = CGRect(x: sidePad, y: 0, width: allW, height: pillH)
         selectAllGlassView?.frame = selectAllPillContainer.bounds
@@ -1829,7 +1834,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         let totalSelected = selectedFolderIDs.count + selectedDocumentIDs.count
         let allSelected = totalVisible > 0 && totalSelected == totalVisible
 
-        selectAllButton.setTitle(allSelected ? "Keine" : "Alle")
+        // V200 (#10): the pill spells out what it does instead of a bare „Alle"/„Keine".
+        selectAllButton.setTitle(allSelected ? "Alle abwählen" : "Alle auswählen")
         selectAllButton.setSystemSymbol(allSelected ? "checkmark.circle.fill" : "checkmark.circle")
         selectAllButton.isEnabled = totalVisible > 0
         selectAllPillContainer.alpha = totalVisible > 0 ? 1.0 : 0.42
@@ -1840,6 +1846,13 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
             selectionCountLabel.text = "1 ausgewählt"
         } else {
             selectionCountLabel.text = "\(totalSelected) ausgewählt"
+        }
+
+        // V200 (#10): with a filter active, say WHY „Alle" only reaches the visible items.
+        if totalVisible == 0 {
+            selectionCountLabel.text = emptyMessageForCurrentState()
+        } else if totalSelected == 0 && selectedFilter != .all {
+            selectionCountLabel.text = "Auswählen · Filter „\(selectedFilter.rawValue)\""
         }
 
         let hasAny = totalSelected > 0
@@ -1968,6 +1981,109 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
             let label = movedCount == 1 ? "1 Objekt" : "\(movedCount) Objekte"
             showToast("\(label) nach „\(destName)“ bewegt")
         }
+    }
+
+    /// V200 (#4): one "Zwischenablage" action on Home. Order of precedence mirrors the context
+    /// menus: explicitly copied folders/notebooks → copied folder → copied notebook → image/PDF.
+    private func pasteClipboardIntoCurrentLocation() {
+        let target = currentFolderID
+        let after = displayedOrderByParent[orderKey(for: target)]?.last
+        if !copiedBatchFolderIDs.isEmpty || !copiedBatchDocumentIDs.isEmpty {
+            pasteBatchClipboard(into: target, insertAfterID: after)
+            return
+        }
+        if HomeFolderStore.shared.hasCopiedFolder {
+            if let pasted = HomeFolderStore.shared.pasteCopiedFolder(into: target) {
+                let targetKey = orderKey(for: target)
+                if var list = displayedOrderByParent[targetKey] {
+                    list.append(pasted.id)
+                    displayedOrderByParent[targetKey] = list
+                }
+            }
+            syncFolderCells(animated: true)
+            return
+        }
+        if let copiedDoc = DocumentLibraryStore.shared.copiedDocumentID {
+            DocumentLibraryStore.shared.duplicateDocument(id: copiedDoc, into: target) { [weak self] pasted in
+                guard let self, let pasted else { return }
+                let targetKey = self.orderKey(for: target)
+                if var list = self.displayedOrderByParent[targetKey] {
+                    list.append(pasted.id)
+                    self.displayedOrderByParent[targetKey] = list
+                }
+                self.syncFolderCells(animated: true)
+            }
+            return
+        }
+        // An image / PDF in the pasteboard is turned into a new notebook with that one page.
+        let pb = UIPasteboard.general
+        if pb.hasImages || pb.contains(pasteboardTypes: [UTType.pdf.identifier]) {
+            importClipboardAsNotebook(into: target)
+            return
+        }
+        showToast("Zwischenablage ist leer")
+    }
+
+    /// V200 (#4): an image / PDF in the clipboard becomes a new notebook with exactly that page.
+    private func importClipboardAsNotebook(into parentID: UUID?) {
+        let pb = UIPasteboard.general
+        var page: NotebookPage?
+        if let image = pb.image {
+            let desc = PageTemplateDescriptor.importedImage(from: image)
+            if let aid = desc.importedImageID {
+                DocumentLibraryStore.shared.persistAssetAsync(image, id: aid)
+            }
+            page = NotebookPage(strokes: [], template: desc)
+        } else if let data = pb.data(forPasteboardType: UTType.pdf.identifier),
+                  let rendered = Self.renderFirstPDFPageAsPage(data) {
+            page = rendered
+        }
+        guard let page else {
+            showToast("Zwischenablage ist leer")
+            return
+        }
+        let stamp = Self.clipboardNotebookNameFormatter.string(from: Date())
+        let item = DocumentLibraryStore.shared.createNotebook(
+            name: stamp,
+            template: page.template,
+            parentID: parentID,
+            initialPages: [page])
+        syncFolderCells(animated: true, insertAfterID: nil, newlyAddedIDs: [item.id])
+        showToast("✓  Eingefügt")
+    }
+
+    private static let clipboardNotebookNameFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.dateFormat = "Zwischenablage dd.MM. HH.mm"
+        return f
+    }()
+
+    /// Renders the first page of a PDF at print resolution into a blank page template.
+    private static func renderFirstPDFPageAsPage(_ data: Data) -> NotebookPage? {
+        guard let provider = CGDataProvider(data: data as CFData),
+              let doc = CGPDFDocument(provider),
+              let pdfPage = doc.page(at: 1) else { return nil }
+        let box = pdfPage.getBoxRect(.mediaBox)
+        guard box.width > 1, box.height > 1 else { return nil }
+        let targetScale = min(3.0, 2600.0 / max(box.width, box.height))
+        let size = CGSize(width: round(box.width * targetScale), height: round(box.height * targetScale))
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let cg = ctx.cgContext
+            cg.translateBy(x: 0, y: size.height)
+            cg.scaleBy(x: targetScale, y: -targetScale)
+            cg.drawPDFPage(pdfPage)
+        }
+        let desc = PageTemplateDescriptor.importedImage(from: image)
+        if let aid = desc.importedImageID {
+            DocumentLibraryStore.shared.persistAssetAsync(image, id: aid)
+        }
+        return NotebookPage(strokes: [], template: desc)
     }
 
     private func pasteBatchClipboard(into targetParentID: UUID?, insertAfterID: UUID?, targetName: String? = nil) {
@@ -2274,6 +2390,11 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
             pop?.dismissAnimated { [weak self] in
                 self?.presentFolderEditor(mode: .create)
             }
+        }
+        pop.onPasteClipboard = { [weak self, weak pop] in
+            if self?.activeNewPopover === pop { self?.activeNewPopover = nil }
+            // V200 (#4): paste into the folder that is currently open (or the top level).
+            self?.pasteClipboardIntoCurrentLocation()
         }
         pop.onDismiss = { [weak self, weak pop] in
             if self?.activeNewPopover === pop { self?.activeNewPopover = nil }
@@ -2913,6 +3034,16 @@ private final class HomeNewItemPopoverOverlay: UIView {
     private let bubble = AccessoryBubble(frame: .zero)
     private var featuredButtons: [HomeNewGridTileButton] = []
     private var secondaryButtons: [HomeNewGridTileButton] = []
+    /// V200 (#4): own "Zwischenablage" section above the grid, so pasting a copied notebook or
+    /// image never has to hide behind the generic tiles. Hidden while the pasteboard is empty.
+    private let clipboardHeading = UILabel()
+    private let clipboardRow = HomeNewGridTileButton(title: "Zwischenablage",
+                                                     assetName: "B01Paste",
+                                                     featured: false)
+    private var clipboardAvailable = false
+    private var pasteboardObserver: NSObjectProtocol?
+    /// Supplies the paste request; set by `HomeScreenView`.
+    var onPasteClipboard: (() -> Void)?
 
     init(frame: CGRect, anchorRect: CGRect) {
         self.anchorRect = anchorRect
@@ -2951,6 +3082,48 @@ private final class HomeNewItemPopoverOverlay: UIView {
             bubble.contentView.addSubview(tile)
             secondaryButtons.append(tile)
         }
+
+        // V200 (#4): "Zwischenablage" — only visible when the pasteboard really holds something
+        // this app can insert (a copied notebook card, an image, a PDF or a copied page).
+        clipboardHeading.text = "Zwischenablage"
+        clipboardHeading.font = AppTheme.futuraMedium(11.5)
+        clipboardHeading.textColor = AppTheme.muted.resolvedColor(with: traitCollection)
+        bubble.contentView.addSubview(clipboardHeading)
+
+        clipboardRow.accessibilityLabel = "Zwischenablage"
+        clipboardRow.addTarget(self, action: #selector(clipboardTapped), for: .touchUpInside)
+        bubble.contentView.addSubview(clipboardRow)
+
+        refreshClipboardAvailability()
+        pasteboardObserver = NotificationCenter.default.addObserver(
+            forName: UIPasteboard.changedNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshClipboardAvailability()
+        }
+    }
+
+    deinit {
+        if let pasteboardObserver { NotificationCenter.default.removeObserver(pasteboardObserver) }
+    }
+
+    /// V200 (#4): live pasteboard check (never a stored flag, the pasteboard changes constantly).
+    private func refreshClipboardAvailability() {
+        let pb = UIPasteboard.general
+        let hasImages = pb.hasImages
+        let hasPDF = pb.contains(pasteboardTypes: [UTType.pdf.identifier])
+        let hasCopiedFolders = HomeFolderStore.shared.hasCopiedFolder
+        let hasCopiedDocument = DocumentLibraryStore.shared.copiedDocumentID != nil
+        let available = hasImages || hasPDF || hasCopiedFolders || hasCopiedDocument
+        guard available != clipboardAvailable else { return }
+        clipboardAvailable = available
+        clipboardHeading.isHidden = !available
+        clipboardRow.isHidden = !available
+        setNeedsLayout()
+    }
+
+    @objc private func clipboardTapped(_ sender: UIView) {
+        HomePencilHaptics.tap(in: sender, strong: true)
+        onPasteClipboard?()
+        onDismiss?()
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:anchorRect:)") }
@@ -2973,7 +3146,13 @@ private final class HomeNewItemPopoverOverlay: UIView {
         let innerW = tileW * CGFloat(cols) + colGap * CGFloat(cols - 1)
         let popW = padH * 2 + innerW
         let secRows = Int(ceil(Double(secondaryButtons.count) / Double(cols)))
-        let bodyH = gridTop
+        // V200 (#4): the "Zwischenablage" strip adds its own block on top of the grid; there are
+        // deliberately NO divider lines under "Dokumente" — the clipboard row is the only
+        // separated area and only exists while the pasteboard really holds something.
+        let clipHeadingH: CGFloat = clipboardAvailable ? 16 : 0
+        let clipRowH: CGFloat = clipboardAvailable ? 74 : 0
+        let clipBlockH: CGFloat = clipboardAvailable ? (clipHeadingH + 4 + clipRowH + 12) : 0
+        let bodyH = clipBlockH + gridTop
             + featuredH + rowGap
             + tileH * CGFloat(secRows) + rowGap * CGFloat(max(0, secRows - 1))
             + bottomPad
@@ -2986,18 +3165,25 @@ private final class HomeNewItemPopoverOverlay: UIView {
         bubble.layoutIfNeeded()
         bubble.contentView.contentSize = CGSize(width: popW, height: bodyH)
 
+        // V200 (#4): "Zwischenablage" heading + full-width row at the very top of the bubble.
+        if clipboardAvailable {
+            clipboardHeading.frame = CGRect(x: padH, y: 0, width: innerW, height: clipHeadingH)
+            clipboardRow.frame = CGRect(x: padH, y: clipHeadingH + 4,
+                                        width: innerW, height: clipRowH)
+        }
+
         let featGap: CGFloat = 10
         let featW = floor((innerW - featGap) * 0.5)
         for (i, tile) in featuredButtons.enumerated() {
             tile.frame = CGRect(
                 x: padH + CGFloat(i) * (featW + featGap),
-                y: gridTop,
+                y: clipBlockH + gridTop,
                 width: featW,
                 height: featuredH
             )
         }
 
-        let secTop = gridTop + featuredH + rowGap
+        let secTop = clipBlockH + gridTop + featuredH + rowGap
         for (index, tile) in secondaryButtons.enumerated() {
             let r = index / cols
             let c = index % cols
@@ -3116,9 +3302,9 @@ private final class HomeNewGridTileButton: UIControl {
             bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.18 : 0.12)
         } else if isHovered {
             bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.11 : 0.065)
-        } else if featured {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.06 : 0.035)
         } else {
+            // V200 (#4): Notizbuch/Ordner must NOT sit on a grey plate at rest — the tinted
+            // background only appears while hovering or pressing.
             bg = .clear
         }
         let sc: CGFloat = isHighlighted ? 0.93 : (isHovered ? 1.07 : 1.0)

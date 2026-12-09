@@ -1507,6 +1507,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// sidebar folds Bar 3 away; closing it used to leave Bar 3 gone forever. This remembers the
     /// pre-sidebar state so it is restored exactly (Bar 3 only — the Dock itself is untouched).
     private var bar3HiddenBySidebar = false
+    /// V200 (#15): "Bar 2 › … › Obere Leiste ausblenden" folds Bar 3 away with the top bars.
+    /// Remember whether the user had Bar 3 visible so revealing the top bars restores EXACTLY
+    /// that state, and never forces Bar 3 back on for someone who had hidden it themselves.
+    private var bar3HiddenByTopBars = false
     private var animatingFloatingVisibility = false
     private var floatingVisibilityEpoch = 0
     // Zoom-independent screen diameters: 1.25× of the 28/50/80 pt Bar-3 rings
@@ -1620,6 +1624,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lastPinchDistance: CGFloat?
     private var canvasPinch: UIPinchGestureRecognizer?
     private let fingerScrollView = FingerCanvasScrollView()
+    /// V200 (#18): Apple-style, zoom-adaptive, draggable vertical scroll indicator on the right
+    /// edge of the visible paper (the native one never shows because we own the pan gesture).
+    private let pageScrollIndicator = PageScrollIndicatorView()
+    private var pageScrollIndicatorVisibleFraction: CGFloat = 1
+    private var pageScrollIndicatorProgress: CGFloat = 0
     // User-owned finger navigation. UIScrollView remains a clipping/layout
     // host; it is never allowed to drive the user's pan, zoom or rebound.
     private var ownedPan: UIPanGestureRecognizer?
@@ -2775,7 +2784,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.isOpaque = false
         fingerScrollView.contentInsetAdjustmentBehavior = .never
         fingerScrollView.showsHorizontalScrollIndicator = false
-        fingerScrollView.showsVerticalScrollIndicator = true
+        // V200 (#18): replaced by our own always-grabbable Apple scrollbar.
+        fingerScrollView.showsVerticalScrollIndicator = false
         fingerScrollView.delaysContentTouches = false
         fingerScrollView.clipsToBounds = true
         fingerScrollView.bounces = false
@@ -2936,6 +2946,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.panGestureRecognizer.isEnabled = false
         fingerScrollView.pinchGestureRecognizer?.isEnabled = false
         insertSubview(fingerScrollView, at: 0)
+        // V200 (#18): the draggable Apple scrollbar lives directly above the paper.
+        pageScrollIndicator.alpha = 0
+        pageScrollIndicator.onDragBegan = { [weak self] in
+            guard let self else { return }
+            self.cancelActiveScrollAnimationsForDocumentMutation()
+            self.beginOwnedNavigation()
+        }
+        pageScrollIndicator.onDragProgress = { [weak self] p in
+            self?.applyScrollIndicatorProgress(p)
+        }
+        pageScrollIndicator.onDragEnded = { [weak self] in
+            guard let self else { return }
+            self.updatePageScrollIndicator(flash: false)
+        }
+        insertSubview(pageScrollIndicator, aboveSubview: fingerScrollView)
         // V136: invisible animation surface. It never draws or receives
         // touches; it only lets Core Animation interpolate the visible paper
         // rectangle in the same transaction as the native scroll view.
@@ -12517,6 +12542,57 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         overlay.presentAnimated(in: self)
     }
 
+    // MARK: - V200 (#29): Umschlag/Papier-Umschalter auf der Cover-Seite
+
+    /// True while the ACTIVE page is the notebook cover (page 1 of a freshly created book).
+    private var activePageIsCover: Bool {
+        pages.indices.contains(activePageIndex) && pages[activePageIndex].isCoverPage
+    }
+
+    /// Lets the user switch the cover page between „Umschlag" (the cover artwork) and
+    /// „Papier" (a normal writable page) without leaving the notebook.
+    func presentCoverPageModeSheet() {
+        guard activePageIsCover, let host = hostViewController ?? window?.rootViewController else { return }
+        closePopover(animated: false)
+        let sheet = UIAlertController(title: "Seite 1", message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Als Umschlag", style: .default) { [weak self] _ in
+            self?.showCoverArtworkOnActivePage()
+        })
+        sheet.addAction(UIAlertAction(title: "Als Papier", style: .default) { [weak self] _ in
+            self?.convertCoverPageToPaper()
+        })
+        sheet.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = self
+            pop.sourceRect = CGRect(x: bounds.midX - 20, y: bounds.midY - 20, width: 40, height: 40)
+            pop.permittedArrowDirections = [.any]
+        }
+        host.present(sheet, animated: true)
+    }
+
+    /// Re-draws the stored cover artwork onto page 1 („Als Umschlag").
+    private func showCoverArtworkOnActivePage() {
+        guard pages.indices.contains(activePageIndex), let docID = activeDocumentID,
+              let doc = DocumentLibraryStore.shared.document(withID: docID),
+              doc.hasCover,
+              let cover = DocumentLibraryStore.shared.coverImage(for: doc) else { return }
+        guard let tpl = DocumentLibraryStore.coverPageTemplate(from: cover) else { return }
+        beginGlobalLoadingOverlay()
+        applyTemplateToActivePage(tpl, scaleExistingContent: false)
+        pages[activePageIndex].isCoverPage = true
+        endGlobalLoadingOverlay()
+        showNotice("Umschlag auf Seite 1")
+    }
+
+    /// Turns page 1 into a regular paper page („Als Papier").
+    private func convertCoverPageToPaper() {
+        guard pages.indices.contains(activePageIndex) else { return }
+        let tpl = DocumentLibraryStore.shared.lastUsedNotebookTemplate
+        applyTemplateToActivePage(tpl, scaleExistingContent: false)
+        pages[activePageIndex].isCoverPage = false
+        showNotice("Seite 1 ist jetzt Papier")
+    }
+
     private func startCustomTemplateImport(source: AddPageImportSource, categoryID: String) {
         guard let host = hostViewController ?? window?.rootViewController else { return }
         pendingCustomTemplateImportCategoryID = categoryID
@@ -12537,7 +12613,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             host.present(picker, animated: true)
         case .importFile:
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf, .image], asCopy: true)
+            // V200 (#26): the picker also accepts our own page file (.goodnotesadvanced).
+            let picker = UIDocumentPickerViewController(
+                forOpeningContentTypes: [.pdf, .image, GoodNotesAdvancedFile.contentType], asCopy: true)
             picker.allowsMultipleSelection = false
             picker.delegate = self
             picker.presentationController?.delegate = self
@@ -12724,11 +12802,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// preserving sticky note parent links) directly after `index`.
     private func duplicatePage(at index: Int) {
         guard pages.indices.contains(index) else { return }
+        // V200 (#8): cloning a dense page is heavy and must not be interruptible.
+        let heavy = pages[index].strokes.count > 120
+        if heavy { beginGlobalLoadingOverlay() }
         let cloned = clonedPageCopy(from: pages[index])
         if index != activePageIndex {
             switchActivePage(to: index, scrollToVisible: false)
         }
         insertNewPages([cloned], at: .afterCurrent)
+        if heavy { endGlobalLoadingOverlay() }
     }
 
     @discardableResult
@@ -14956,7 +15038,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self?.confirmAndDeletePage(at: targetPageIndex)
         }
         panel.onChangeTemplate = { [weak self] in
-            self?.presentMoreTemplatesOverlay(changeCurrentPage: true)
+            guard let self else { return }
+            // V200 (#29): page 1 is the cover — switching it belongs to the cover/papier switch.
+            if self.activePageIsCover {
+                self.presentCoverPageModeSheet()
+            } else {
+                self.presentMoreTemplatesOverlay(changeCurrentPage: true)
+            }
         }
         panel.onRotatePage = { [weak self] direction in
             self?.rotateActivePage(by: direction)
@@ -15105,6 +15193,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         panel.onTrashPage = { [weak self, weak cardView] in
             self?.confirmAndDeletePage(at: index, from: cardView)
+        }
+        // V200 (#17): the sidebar page menu can spawn a real second window too.
+        panel.onOpenInNewWindow = { [weak self] in
+            guard let self else { return }
+            self.prepareForReturningHome()
+            if let docID = self.activeDocumentID,
+               AppWindowOpener.openDocumentInNewWindow(docID) {
+                return
+            }
+            self.showNotice("Neues Fenster wird auf diesem Gerät nicht unterstützt")
         }
 
         let cardInSelf = cardView.convert(cardView.bounds, to: self)
@@ -15673,11 +15771,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         overlay.onConfirm = { [weak self] request in
             guard let self else { return }
             switch request.format {
-            case .goodnotes, .goodnotesAdvanced:
+            case .goodnotes:
                 // V181 (#9): noch nicht verfügbar — Hinweis statt Export.
                 self.showNotice("GoodNotes-Export noch nicht verfügbar — bald verfügbar")
                 return
-            case .pdf, .image:
+            case .pdf, .image, .goodnotesAdvanced:
                 break
             }
             self.startExport(request: request)
@@ -15809,8 +15907,51 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             case .image:
                 self.exportImageStep(at: 0, indices: indices, box: box, baseName: baseName,
                                      request: request, dir: dir, progress: progress)
-            case .goodnotes, .goodnotesAdvanced:
+            case .goodnotesAdvanced:
+                // V200 (#26): own page file format (.goodnotesadvanced).
+                self.exportGoodNotesAdvancedPages(indices: indices, baseName: baseName,
+                                                  dir: dir, progress: progress)
+            case .goodnotes:
                 self.cleanupExport(dir: dir, progress: progress)
+            }
+        }
+    }
+
+    /// V200 (#26): writes the selected pages as a `.goodnotesadvanced` archive (own file format,
+    /// ZIP container with the app's page model, so ink/templates/text boxes survive exactly).
+    private func exportGoodNotesAdvancedPages(indices: [Int],
+                                              baseName: String,
+                                              dir: URL,
+                                              progress: ExportProgressOverlayView) {
+        progress.setProgress(fraction: 0.35, statusText: "Seiten werden gesichert…")
+        let source = exportSourcePages
+        let selected = indices.compactMap { source.indices.contains($0) ? source[$0] : nil }
+        guard !selected.isEmpty else {
+            showNotice("Keine Seiten zum Exportieren")
+            cleanupExport(dir: dir, progress: progress)
+            return
+        }
+        let url = dir.appendingPathComponent("\(baseName).\(GoodNotesAdvancedFile.fileExtension)")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var failure: String?
+            do {
+                try GoodNotesAdvancedFile.writeArchive(pages: selected, title: baseName, to: url)
+            } catch {
+                failure = "Datei konnte nicht erstellt werden"
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.exportSessionCancelled {
+                    self.cleanupExport(dir: dir, progress: progress)
+                    return
+                }
+                if let failure {
+                    self.showNotice(failure)
+                    self.cleanupExport(dir: dir, progress: progress)
+                    return
+                }
+                progress.setProgress(fraction: 1.0, statusText: "Fertig")
+                self.completeExport(urls: [url], dir: dir, progress: progress)
             }
         }
     }
@@ -16454,6 +16595,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let valid = indices.filter { pages.indices.contains($0) }.sorted()
         guard !valid.isEmpty else { return }
         let moving = valid.map { pages[$0] }
+        // V200 (#8): moving pages rewrites both documents on disk — block the UI until it's done.
+        beginGlobalLoadingOverlay()
+        var overlayFinished = false
+        let finishOverlay = { [weak self] in
+            guard !overlayFinished else { return }
+            overlayFinished = true
+            self?.endGlobalLoadingOverlay()
+        }
         if valid.count < pages.count {
             deletePages(at: valid)
         }
@@ -16463,6 +16612,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             sourceWindowID: UUID()
         ) { [weak self] _, _ in
             guard let self else { return }
+            finishOverlay()
             if let tabIdx = self.bar1Tabs.firstIndex(where: { $0.documentID == targetDocID }) {
                 self.bar1Tabs[tabIdx].hasLoadedPages = false
                 self.switchBar1Tab(to: self.bar1Tabs[tabIdx].id)
@@ -16504,6 +16654,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             deletePage(at: valid[0])
             return
         }
+        // V200 (#8): removing several pages rebuilds the whole stack + all thumbnails.
+        let useOverlay = valid.count > 2
+        if useOverlay { beginGlobalLoadingOverlay() }
+        defer { if useOverlay { endGlobalLoadingOverlay() } }
         cancelActiveScrollAnimationsForDocumentMutation()
         if editingTextStrokeID != nil {
             commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
@@ -16645,6 +16799,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard isTopBarsHidden != hidden else { return }
         if hidden {
             dismissAllOpenPopovers(animated: animated, restorePreparedTool: false)
+            // V200 (#15): capture Bar 3's real state BEFORE the top bars fold it away.
+            bar3HiddenByTopBars = bar3VisibleForTopBarMemory
         }
         // V107 (#2): Capture exact document screen origin before `canvasRect` expands to y = 0
         // so hiding/showing Top Bars keeps the paper 100% locked in place (0 pt jump!).
@@ -16748,7 +16904,40 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 historyBar.transform = .identity
             }
         }
+        // V200 (#15): revealing the top bars brings back the *tool bar state* the user left.
+        if !hidden { restoreBar3AfterTopBarsReveal() }
         updateHoverCursor()
+    }
+
+    /// True when Bar 3 is on screen and owned by the user (not folded by lasso / prepared tool).
+    private var bar3VisibleForTopBarMemory: Bool {
+        guard !isReadOnlyMode, tool != .lasso, preparedTool == nil || preparedTool!.hasEmptyDock else {
+            return false
+        }
+        if compactStickyActive { return !compactStickyBar3.isHidden && !floatingHidden }
+        return !floatingHidden && !floatingBar.isHidden
+    }
+
+    /// V200 (#15): restores Bar 3 after the top bars come back without ever overriding a choice
+    /// the user made while the bars were hidden (they could not interact with the editor then,
+    /// so the stored flag is still authoritative).
+    private func restoreBar3AfterTopBarsReveal() {
+        guard bar3HiddenByTopBars else { return }
+        bar3HiddenByTopBars = false
+        guard !floatingHidden, tool != .lasso,
+              preparedTool == nil || preparedTool!.hasEmptyDock else { return }
+        if compactStickyActive {
+            compactStickyBar3.isHidden = isReadOnlyMode
+            layoutCompactStickyBar3()
+            return
+        }
+        floatingBar.layer.removeAllAnimations()
+        floatingBar.isHidden = false
+        configureFloating(square: false, edge: floatingDock)
+        floatingBar.center = dockCenter(floatingDock)
+        floatingVisibilityEpoch += 1
+        animatingFloatingVisibility = false
+        setNeedsLayout()
     }
 
     private func centerBar2ToolViews() -> [UIView] {
@@ -17959,6 +18148,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !animatingTimerBar {
             layoutTimerBar(animated: false)
         }
+        // V200 (#18): keep the Apple scrollbar glued to the visible paper and zoom-adaptive.
+        updatePageScrollIndicator(flash: false)
         if openPopover != nil { positionPopover(animated: false) }
         if penPanel != nil { layoutPenPanel(animated: false) }
         if arrowheadBarPopover != nil { positionArrowheadBar() }
@@ -20038,6 +20229,59 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return UIEdgeInsets(top: finalTopY, left: leftInset, bottom: botY + activeKeyboardHeight, right: rightInset)
     }
 
+    // MARK: - V200 (#18) Apple-Scrollbar
+
+    /// Recomputes the thumb from the CURRENT live viewport. Called from layout, from every
+    /// scroll/zoom callback and after page mutations, so the bar is always zoom-adaptive.
+    func updatePageScrollIndicator(flash: Bool = true) {
+        guard canvasRect.width > 1, canvasRect.height > 1, pageSize.width > 0 else {
+            pageScrollIndicator.alpha = 0
+            return
+        }
+        pageScrollIndicator.frame = CGRect(x: canvasRect.maxX - 30, y: canvasRect.minY,
+                                           width: 30, height: canvasRect.height)
+        let z = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom * 1.2)
+        let total = max(1, documentLayout.contentSize.height * z)
+        let visible = max(1, canvasRect.height)
+        let fraction = min(1.0, visible / total)
+        let insets = fingerScrollView.contentInset
+        let minY = -insets.top
+        let maxY = max(minY, total + insets.bottom - visible)
+        let span = max(0.0001, maxY - minY)
+        let progress = min(1.0, max(0.0, (fingerScrollView.contentOffset.y - minY) / span))
+        // Only show a rail when the document is actually longer than the viewport.
+        let needed = total > visible + 4
+        pageScrollIndicator.isUserInteractionEnabled = needed
+        pageScrollIndicator.isHidden = !needed
+        guard needed else { return }
+        pageScrollIndicatorVisibleFraction = fraction
+        pageScrollIndicatorProgress = progress
+        pageScrollIndicator.update(visibleFraction: fraction, progress: progress)
+        if flash {
+            pageScrollIndicator.flash(hideAfter: 0.9)
+        } else if pageScrollIndicator.alpha < 0.05 {
+            // Drag ended / programmatic update: keep it visible briefly, then fade.
+            pageScrollIndicator.flash(hideAfter: 0.9)
+        }
+    }
+
+    /// Drag on the rail → move the paper 1:1. Uses the same clamped offset machinery as the
+    /// hand-written pan, so the indicator and the document can never desynchronise.
+    private func applyScrollIndicatorProgress(_ progress: CGFloat) {
+        guard canvasRect.height > 1 else { return }
+        let z = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom * 1.2)
+        let total = max(1, documentLayout.contentSize.height * z)
+        let insets = fingerScrollView.contentInset
+        let minY = -insets.top
+        let maxY = max(minY, total + insets.bottom - canvasRect.height)
+        let targetY = minY + (maxY - minY) * min(1.0, max(0.0, progress))
+        let target = CGPoint(x: fingerScrollView.contentOffset.x, y: targetY)
+        applyOwnedFrame(offset: target, zoom: fingerScrollView.zoomScale)
+        pageScrollIndicatorProgress = progress
+        pageScrollIndicator.update(visibleFraction: pageScrollIndicatorVisibleFraction,
+                                   progress: progress)
+    }
+
     private func clampedFingerOffset(_ offset: CGPoint, for insets: UIEdgeInsets,
                                      zoomScale: CGFloat) -> CGPoint {
         let docSize = documentLayout.contentSize
@@ -21171,11 +21415,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
         updateActivePageFocusDuringScroll()
         if isZoomViewActive { syncZoomOverviewOverlay() }
+        // V200 (#18): every scroll tick keeps the Apple scrollbar in sync and visible.
+        updatePageScrollIndicator(flash: true)
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         guard scrollView === fingerScrollView, !ownedApplyingFrame,
               !syncingFingerScrollView else { return }
+        // V200 (#18): the thumb length is `visible / total`, so it must follow the zoom live.
+        updatePageScrollIndicator(flash: true)
         if ownedNavigationActive || ownedMotionLink != nil || ownedGlideLink != nil { return }
         resumeLiveFingerMotionIfNeeded()
         // V137: UIKit reports the final zoom while Core Animation animates the
@@ -30650,6 +30898,25 @@ extension NotebookView: PHPickerViewControllerDelegate,
                     hasPDFHeader
                 copiedInputs.append((data: data, isPDF: isPDFType, isGIF: false))
             }
+            // V200 (#26): our own page archive -> insert its pages verbatim (ink & formatting kept).
+            if let advancedURL = urls.first(where: {
+                $0.pathExtension.lowercased() == GoodNotesAdvancedFile.fileExtension
+            }) {
+                guard let advancedPages = try? GoodNotesAdvancedFile.readPages(from: advancedURL),
+                      !advancedPages.isEmpty else {
+                    showNotice("Datei enthält keine lesbaren Seiten")
+                    return
+                }
+                beginGlobalLoadingOverlay()
+                DispatchQueue.main.async {
+                    self.insertNewPages(advancedPages, at: pageImport.position)
+                    DispatchQueue.main.async {
+                        self.endGlobalLoadingOverlay()
+                        self.showNotice("✓  \(advancedPages.count) Seite(n) hinzugefügt")
+                    }
+                }
+                return
+            }
             guard !copiedInputs.isEmpty else {
                 showNotice("Datei konnte nicht importiert werden")
                 return
@@ -30831,6 +31098,11 @@ extension NotebookView: UITextViewDelegate {
         textEditorView.autocorrectionType = .default
         textEditorView.spellCheckingType = .default
         textEditorView.tintColor = AppTheme.selected
+        // V200 (#20): long-press inside the text box → "Einsetzen" uses the same insert path
+        // as the bar button (system clipboard linked both ways).
+        textEditorView.onPasteRequested = { [weak self] in
+            self?.insertFromSystemClipboardAtCaret()
+        }
         textEditorContainer.addSubview(textEditorView)
 
         // V89: Clean solid border only in "Text bearbeiten" (drawn by SelectionOverlay).
@@ -30870,6 +31142,12 @@ extension NotebookView: UITextViewDelegate {
                         isPinned: isTextToolPinned,
                         activeControl: activeTextPopoverControl,
                         vertical: isVert)
+        // V200 (#20): "Einfügen" only lit when the system clipboard holds text, "Textfeld
+        // kopieren" only when the box actually has content.
+        let pb = UIPasteboard.general
+        textDock.updatePasteAvailability(pb.hasStrings || pb.hasImages ||
+            pb.contains(pasteboardTypes: [UTType.pdf.identifier]))
+        textDock.updateCopyableText(!(textEditorView.text ?? "").isEmpty)
         if editingTextStrokeID != nil {
             selectionBar.updateTextActionVisuals(formatting: activeTextFormatting,
                                                  activeAction: activeSelectionTextAction)
@@ -32830,6 +33108,12 @@ extension NotebookView: UITextViewDelegate {
             insertSubview(previewOverlay, aboveSubview: canvasTopAnchor)
         }
         var upperChromeAnchor: UIView = (previewOverlay.superview === self) ? previewOverlay : canvasTopAnchor
+        // V200 (#18): the scrollbar must never be covered by the paper or the Metal layer,
+        // but toolbars/popovers stay above it so it can't overlap their hit areas.
+        if pageScrollIndicator.superview === self {
+            insertSubview(pageScrollIndicator, aboveSubview: upperChromeAnchor)
+            upperChromeAnchor = pageScrollIndicator
+        }
         let chromeViews: [UIView] = [
             floatingBar,
             compactStickyBar3,
@@ -35554,6 +35838,15 @@ extension NotebookView: UITextViewDelegate {
         refreshTextDock()
 
         switch control {
+        case .paste:
+            // V200 (#20): insert the system clipboard (text, or an image/PDF as inline content)
+            // at the caret — plus the same action on long-press inside the text field.
+            insertFromSystemClipboardAtCaret()
+            return
+        case .copyBox:
+            // V200 (#20): copy the WHOLE text box, not only the current selection.
+            copyWholeActiveTextBoxToClipboard()
+            return
         case .fontFamily:
             let vc = TextFontFamilyPopoverViewController(
                 selectedFamily: activeTextFormatting.fontFamily,
@@ -35657,6 +35950,57 @@ extension NotebookView: UITextViewDelegate {
         case .pin:
             break
         }
+    }
+
+    // MARK: - V200 (#20) Text box clipboard
+
+    /// Inserts the system clipboard at the caret. Text is inserted as attributed text; an image or
+    /// PDF cannot live inside a text box, so it is added to the page as a new page content instead
+    /// of silently doing nothing.
+    private func insertFromSystemClipboardAtCaret() {
+        guard editingTextStrokeID != nil else { return }
+        let pb = UIPasteboard.general
+        if let text = pb.string, !text.isEmpty {
+            let sel = textEditorView.selectedRange
+            textEditorView.insertText(text)
+            // Keep the caret right after the inserted text.
+            let newLoc = min((textEditorView.text as NSString).length, sel.location + (text as NSString).length)
+            textEditorView.selectedRange = NSRange(location: newLoc, length: 0)
+            textViewDidChange(textEditorView)
+            ensureEditingCaretVisible(animated: true)
+            return
+        }
+        if pb.hasImages || pb.contains(pasteboardTypes: [UTType.pdf.identifier]) {
+            // Commit first so nothing typed is lost, then add the clipboard content as new pages.
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+            importPagesFromClipboard(at: .afterCurrent)
+            return
+        }
+        showNotice("Zwischenablage ist leer")
+    }
+
+    /// Copies the complete text of the active text box (not just the selection) as rich text.
+    private func copyWholeActiveTextBoxToClipboard() {
+        guard editingTextStrokeID != nil else { return }
+        let attributed = textEditorView.attributedText ?? NSAttributedString()
+        guard !attributed.string.isEmpty else {
+            showNotice("Textfeld ist leer")
+            return
+        }
+        let pb = UIPasteboard.general
+        pb.items = [[
+            UTType.utf8PlainText.identifier: attributed.string,
+            UTType.rtf.identifier: Self.rtfData(from: attributed) ?? Data()
+        ]]
+        // Legacy mirror so the editor's own "Einfügen" and the system paste both work.
+        pb.string = attributed.string
+        showNotice("✓  Textfeld kopiert")
+    }
+
+    private static func rtfData(from attributed: NSAttributedString) -> Data? {
+        let range = NSRange(location: 0, length: attributed.length)
+        return try? attributed.data(from: range,
+                                    documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
     }
 
     private func createAndEditTextBox(at screenPoint: CGPoint) {
@@ -36215,6 +36559,8 @@ extension NotebookView: UITextViewDelegate {
 
     func textViewDidChange(_ textView: UITextView) {
         guard textView === textEditorView else { return }
+        // V200 (#20): keep the clipboard buttons in sync with the text box content.
+        textDock.updateCopyableText(!(textView.text ?? "").isEmpty)
         recomputeEditingTextBoxGeometry()
         layoutActiveTextEditor()
         selectionBar.setColors(selectedColorsForSelectionBar())
@@ -36281,7 +36627,19 @@ extension NotebookView: UITextViewDelegate {
                   editMenuForTextIn range: NSRange,
                   suggestedActions: [UIMenuElement]) -> UIMenu? {
         guard textView === textEditorView else { return nil }
-        return UIMenu(children: [])
+        // V200 (#20): exactly one entry — "Einsetzen" — is allowed, and it runs our own insert
+        // path so the iPad clipboard and the bar button stay in sync. Everything else (Select,
+        // Select All, AutoFill, Look Up, Writing Tools) stays suppressed.
+        let pb = UIPasteboard.general
+        guard pb.hasStrings || pb.hasImages ||
+              pb.contains(pasteboardTypes: [UTType.pdf.identifier]) else {
+            return UIMenu(children: [])
+        }
+        let paste = UIAction(title: "Einsetzen",
+                             image: UIImage(systemName: "doc.on.clipboard")) { [weak self] _ in
+            self?.insertFromSystemClipboardAtCaret()
+        }
+        return UIMenu(children: [paste])
     }
 
     // MARK: - V171 (#16): Real Multi-Document Bar 1 Tabs + "+" New Tab Button
@@ -37627,6 +37985,18 @@ extension NotebookView: UITextViewDelegate {
         panel.onCloseOthers = { [weak self] in
             self?.closeOtherBar1Tabs(keeping: tabID)
         }
+        // V200 (#17): "In neuem Fenster öffnen" really creates a second app window.
+        panel.documentID = bar1Tabs[idx].documentID
+        panel.onOpenInNewWindow = { [weak self] docID in
+            guard let self else { return }
+            // Flush first: the new window reads the library + tab session from disk.
+            self.saveActiveBar1TabState()
+            self.persistTabSessionToStore(broadcast: true, immediate: true)
+            self.flushAutoSaveNow()
+            if !AppWindowOpener.openDocumentInNewWindow(docID) {
+                self.showNotice("Neues Fenster wird auf diesem Gerät nicht unterstützt")
+            }
+        }
         panel.onLiveTitleChange = { [weak self] newTitle in
             guard let self,
                   let targetIdx = self.bar1Tabs.firstIndex(where: { $0.id == tabID }) else { return }
@@ -38137,13 +38507,32 @@ final class DocumentEditModalOverlayView: UIView {
 }
 
 private final class NotebookTextView: UITextView {
+    /// V200 (#20): set by `NotebookView`, so the long-press callout offers a working "Einsetzen".
+    var onPasteRequested: (() -> Void)?
+
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        false
+        // iOS never offers its own paste/copy menu in the editor (all menus are custom), except for
+        // the single "Einsetzen" entry we route into our own clipboard pipeline.
+        if action == #selector(paste(_:)) {
+            return UIPasteboard.general.hasStrings || UIPasteboard.general.hasImages
+        }
+        return false
+    }
+
+    override func paste(_ sender: Any?) {
+        onPasteRequested?()
     }
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
+        // V200 (#20): the long-press callout keeps exactly ONE standard action ("Einsetzen"),
+        // everything else stays removed so the custom editor chrome is not polluted.
         builder.remove(menu: .standardEdit)
+        builder.insertChild(UIMenu(title: "", options: .displayInline, children: [
+            UIAction(title: "Einsetzen",
+                     image: UIImage(systemName: "doc.on.clipboard"),
+                     handler: { [weak self] _ in self?.onPasteRequested?() })
+        ]), atStartOfMenu: .standardEdit)
         builder.remove(menu: .lookup)
         builder.remove(menu: .share)
         builder.remove(menu: .replace)

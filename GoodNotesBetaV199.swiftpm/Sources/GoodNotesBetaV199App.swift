@@ -17,6 +17,10 @@ struct GoodNotesBetaV199App: App {
         WindowGroup {
             NotebookSurface()
                 .ignoresSafeArea()
+                .onContinueUserActivity(AppWindowOpener.openDocumentActivity) { activity in
+                    // V200 (#17): iPadOS just created a SECOND window for "In neuem Fenster öffnen".
+                    AppWindowOpener.adopt(activity: activity)
+                }
                 .onOpenURL { url in
                     // V186 (#13): Entering via iOS Share Sheet / "In App öffnen" opens the empty
                     // "Importieren" modal and closes any other open windows/modals.
@@ -42,6 +46,10 @@ private final class NotebookHostViewController: UIViewController {
     private weak var homeTrashOverlay: TrashOverlayView?
     private weak var importModalOverlay: ImportModalOverlayView?
     private var shareURLObserver: NSObjectProtocol?
+    /// V200 (#17): observer for a document handed to this brand-new window.
+    private var newWindowDocumentObserver: NSObjectProtocol?
+    /// V200 (#17): true while this window is still adopting its initial document.
+    private var isAdoptingInitialWindowDocument = false
     private var isShowingEditor = false
     private var isTransitioning = false
     private var hasPlayedInitialHomeAnimation = false
@@ -49,6 +57,9 @@ private final class NotebookHostViewController: UIViewController {
     deinit {
         if let shareURLObserver {
             NotificationCenter.default.removeObserver(shareURLObserver)
+        }
+        if let newWindowDocumentObserver {
+            NotificationCenter.default.removeObserver(newWindowDocumentObserver)
         }
     }
 
@@ -97,6 +108,17 @@ private final class NotebookHostViewController: UIViewController {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.presentShareImportModal()
+            }
+        }
+        // V200 (#17): this window was just created for "In neuem Fenster öffnen".
+        newWindowDocumentObserver = NotificationCenter.default.addObserver(
+            forName: .goodNotesOpenDocumentInThisWindow,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            Task { @MainActor [weak self] in
+                guard let id = note.object as? UUID else { return }
+                self?.openDocumentInThisFreshWindow(id)
             }
         }
     }
@@ -181,6 +203,34 @@ private final class NotebookHostViewController: UIViewController {
             self.hideHomeLoadingSpinner()
             self.rootView.isUserInteractionEnabled = true
             self.transitionHomeToEditor(from: sourceView)
+        }
+    }
+
+    /// V200 (#17): a freshly created window posts the document *before* its view hierarchy is
+    /// ready. Drain whatever is still pending the moment this window actually appears.
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if let pending = AppWindowOpener.takePendingDocument() {
+            openDocumentInThisFreshWindow(pending)
+        }
+    }
+
+    /// Opens a document that was handed to this window at creation time, skipping the Home zoom
+    /// animation (there is no Home card to zoom out of in a fresh window).
+    private func openDocumentInThisFreshWindow(_ id: UUID) {
+        guard !isShowingEditor, !isTransitioning, !isAdoptingInitialWindowDocument else { return }
+        guard DocumentLibraryStore.shared.document(withID: id) != nil else { return }
+        // Only the window that received the activity may consume it.
+        _ = AppWindowOpener.takePendingDocument()
+        isAdoptingInitialWindowDocument = true
+        rootView.isUserInteractionEnabled = false
+        showHomeLoadingSpinner()
+        notebookView.openDocument(id: id, preloadedPages: nil) { [weak self] in
+            guard let self else { return }
+            self.isAdoptingInitialWindowDocument = false
+            self.hideHomeLoadingSpinner()
+            self.rootView.isUserInteractionEnabled = true
+            self.transitionHomeToEditor(from: nil)
         }
     }
 

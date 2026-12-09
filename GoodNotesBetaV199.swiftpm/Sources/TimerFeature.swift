@@ -16,6 +16,21 @@ enum ZeitmesserMode: String, Codable, Equatable {
     }
 }
 
+/// V200 (#19): Timer duration can be entered two ways.
+/// `.duration` = "Zeit ab jetzt" (hours/minutes wheels),
+/// `.clockTarget` = "Bis zu einer Uhrzeit" (hour/minute wheels for the wall-clock time).
+enum ZeitmesserInterval: String, Codable, Equatable {
+    case duration
+    case clockTarget
+
+    var title: String {
+        switch self {
+        case .duration: return "Zeit ab jetzt"
+        case .clockTarget: return "Bis zu einer Uhrzeit"
+        }
+    }
+}
+
 enum ZeitmesserState: String, Codable, Equatable {
     case idle
     case running
@@ -40,6 +55,7 @@ final class TimerEngine {
         static let savedTimestamp = "goodnotes.timer.savedTimestamp"
         static let pauseOnAppClose = "goodnotes.timer.pauseOnAppClose"
         static let pauseOnToolDeactivate = "goodnotes.timer.pauseOnToolDeactivate"
+        static let interval = "goodnotes.timer.interval"
     }
 
     private let defaults = UserDefaults.standard
@@ -55,6 +71,12 @@ final class TimerEngine {
     private(set) var currentSeconds: Int = defaultTimerSeconds
     /// True when app launched with a previously active/paused session that must auto-show the bar.
     private(set) var shouldAutoShowOnLaunch = false
+    /// V200 (#19): how the configured timer was entered. Never persisted as "running state" —
+    /// only the resulting duration is, so a relaunch always shows a plain duration countdown.
+    private(set) var interval: ZeitmesserInterval = .duration
+    /// V200 (#19): "Bis zu einer Uhrzeit" picks a wall-clock target; the configured duration is
+    /// always derived from it so the engine itself only ever counts seconds.
+    static let minimumTimerSeconds: Int = 5 * 60
     /// V105 (#11): User-configurable pause rules (both default OFF, persisted in UserDefaults).
     var pauseOnAppClose: Bool {
         get { defaults.bool(forKey: Key.pauseOnAppClose) }
@@ -131,11 +153,50 @@ final class TimerEngine {
         notifyChanged()
     }
 
+    func setInterval(_ newInterval: ZeitmesserInterval) {
+        guard mode == .timer, state == .idle, interval != newInterval else { return }
+        interval = newInterval
+        notifyChanged()
+    }
+
+    /// V200 (#19): "Bis zu einer Uhrzeit" — converts the picked wall-clock time into the remaining
+    /// seconds from now (next occurrence of that time, so 08:00 at 09:00 means tomorrow).
+    func setTargetClock(hour: Int, minute: Int) {
+        guard mode == .timer, state == .idle else { return }
+        let h = max(0, min(23, hour))
+        let m = max(0, min(59, minute))
+        let cal = Calendar.current
+        let now = Date()
+        var comps = cal.dateComponents([.year, .month, .day], from: now)
+        comps.hour = h
+        comps.minute = m
+        comps.second = 0
+        guard var target = cal.date(from: comps) else { return }
+        if target <= now { target = cal.date(byAdding: .day, value: 1, to: target) ?? target }
+        interval = .clockTarget
+        let remaining = max(Self.minimumTimerSeconds, Int(target.timeIntervalSince(now).rounded()))
+        configuredSeconds = min(Self.maxSeconds, remaining)
+        currentSeconds = configuredSeconds
+        persistCurrentState()
+        notifyChanged()
+    }
+
+    /// The wall-clock time the timer currently points at (for the "Bis zu einer Uhrzeit" wheels).
+    func targetClockComponents() -> (hour: Int, minute: Int) {
+        let cal = Calendar.current
+        let target = Date().addingTimeInterval(TimeInterval(max(0, configuredSeconds)))
+        let comps = cal.dateComponents([.hour, .minute], from: target)
+        return (comps.hour ?? 0, comps.minute ?? 0)
+    }
+
     func setConfiguredTimer(hours: Int, minutes: Int, seconds: Int) {
         let h = max(0, min(99, hours))
         let m = max(0, min(59, minutes))
         let s = max(0, min(59, seconds))
-        let total = min(Self.maxSeconds, h * 3600 + m * 60 + s)
+        // V200 (#19): a timer below 5 minutes is not useful for note taking — clamp up.
+        let raw = h * 3600 + m * 60 + s
+        let total = raw <= 0 ? 0 : max(Self.minimumTimerSeconds, min(Self.maxSeconds, raw))
+        if raw > 0 { interval = .duration }
         configuredSeconds = total
         if mode == .timer && state == .idle {
             currentSeconds = total
@@ -819,8 +880,29 @@ final class TimerBarView: UIView {
         timeButton.isPencilHovered = timeTappable ? timeButton.isPencilHovered : false
         timeButton.accessibilityLabel = "\(engine.mode.title) \(engine.formattedDisplayTime)"
 
+        // V200 (#19): while the timer actually runs, its window becomes translucent so it never
+        // hides the page underneath; idle/paused/finished stay fully opaque for readability.
+        applyRunningTranslucency(running: engine.state == .running)
+
         setNeedsLayout()
         onSizeChanged?()
+    }
+
+    /// V200 (#19): transparent window during the run.
+    private func applyRunningTranslucency(running: Bool) {
+        let target: CGFloat = running ? 0.82 : 1.0
+        let targetSurface: UIColor = running
+            ? AppTheme.surface.withAlphaComponent(0.62)
+            : AppTheme.surface
+        guard abs(layer.opacity - Float(target)) > 0.001 ||
+              backgroundColor != targetSurface else { return }
+        layer.removeAllAnimations()
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.layer.opacity = Float(target)
+            self.backgroundColor = targetSurface
+            self.layer.shadowOpacity = running ? 0.10 : 0.14
+        }
     }
 
     override func layoutSubviews() {
@@ -952,6 +1034,16 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
     private let minutesCaption = UILabel()
     private let secondsCaption = UILabel()
     private let picker = UIPickerView()
+    /// V200 (#19): "Zeit ab jetzt" / "Bis zu einer Uhrzeit".
+    private let intervalControl = UISegmentedControl(items: [
+        ZeitmesserInterval.duration.title,
+        ZeitmesserInterval.clockTarget.title
+    ])
+    /// V200 (#19): "Bis zu einer Uhrzeit" only needs TWO wheels (Stunde, Minute).
+    private let clockPicker = UIPickerView()
+    private let clockHourCaption = UILabel()
+    private let clockMinuteCaption = UILabel()
+    private let clockContainer = UIView()
 
     // V105 (#11): Two custom PencilSwitch toggles at the bottom of the Zeitmesser popover.
     private let switchesDivider = UIView()
@@ -989,7 +1081,8 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
     private func computePreferredSize() -> CGSize {
         let isTimer = (TimerEngine.shared.mode == .timer)
         // V105 (#11): Room for the two custom pause switches cleanly at the bottom.
-        return CGSize(width: 332, height: isTimer ? 414 : 232)
+        // V200 (#19): the interval switch needs its own row above the wheels.
+        return CGSize(width: 332, height: isTimer ? 470 : 232)
     }
 
     override func viewDidLoad() {
@@ -1025,6 +1118,24 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
         picker.dataSource = self
         picker.delegate = self
         pickerContainer.addSubview(picker)
+
+        // V200 (#19): segmented "Zeit ab jetzt" / "Bis zu einer Uhrzeit" + its own two wheels.
+        intervalControl.selectedSegmentIndex = (TimerEngine.shared.interval == .clockTarget) ? 1 : 0
+        intervalControl.addTarget(self, action: #selector(intervalChanged), for: .valueChanged)
+        view.addSubview(intervalControl)
+
+        clockContainer.backgroundColor = .clear
+        view.addSubview(clockContainer)
+        for (lbl, title) in [(clockHourCaption, "Std."), (clockMinuteCaption, "Min.")] {
+            lbl.text = title
+            lbl.font = AppTheme.futuraDemi(12.5)
+            lbl.textColor = AppTheme.muted
+            lbl.textAlignment = .center
+            clockContainer.addSubview(lbl)
+        }
+        clockPicker.dataSource = self
+        clockPicker.delegate = self
+        clockContainer.addSubview(clockPicker)
 
         switchesDivider.backgroundColor = AppTheme.border
         view.addSubview(switchesDivider)
@@ -1157,8 +1268,38 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
         let isTimer = (TimerEngine.shared.mode == .timer)
         timerModeButton.setActive(isTimer)
         stopwatchModeButton.setActive(!isTimer)
-        pickerContainer.isHidden = !isTimer
+        let isClock = isTimer && TimerEngine.shared.interval == .clockTarget
+        intervalControl.isHidden = !isTimer
+        intervalControl.selectedSegmentIndex = isClock ? 1 : 0
+        pickerContainer.isHidden = !isTimer || isClock
+        clockContainer.isHidden = !isClock
+        syncWheelsFromEngine(animated: false)
+        syncClockWheelsFromEngine(animated: false)
         preferredContentSize = computePreferredSize()
+    }
+
+    /// V200 (#19): the two clock wheels show the wall-clock target of the configured timer.
+    private func syncClockWheelsFromEngine(animated: Bool) {
+        let target = TimerEngine.shared.targetClockComponents()
+        clockPicker.selectRow(target.hour, inComponent: 0, animated: animated)
+        clockPicker.selectRow(target.minute, inComponent: 1, animated: animated)
+    }
+
+    @objc private func intervalChanged() {
+        feedbackForSegment(intervalControl)
+        let target: ZeitmesserInterval = intervalControl.selectedSegmentIndex == 1 ? .clockTarget : .duration
+        TimerEngine.shared.setInterval(target)
+        if target == .clockTarget {
+            let comps = TimerEngine.shared.targetClockComponents()
+            TimerEngine.shared.setTargetClock(hour: comps.hour, minute: comps.minute)
+        }
+        applyModeVisuals()
+        view.setNeedsLayout()
+        onBubbleSizeChange?()
+    }
+
+    private func feedbackForSegment(_ control: UISegmentedControl) {
+        onFeedback?(control, false)
     }
 
     @objc private func selectTimerMode() {
@@ -1198,6 +1339,20 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
         stopwatchModeButton.setRestingFrame(CGRect(x: pad + tabW + gap, y: 60, width: tabW, height: 44))
 
         var yCursor: CGFloat = 114
+        if !intervalControl.isHidden {
+            intervalControl.frame = CGRect(x: pad, y: yCursor, width: w - pad * 2, height: 34)
+            yCursor += 42
+        }
+        if !clockContainer.isHidden {
+            let pickerH: CGFloat = 178
+            clockContainer.frame = CGRect(x: pad, y: yCursor, width: w - pad * 2, height: pickerH)
+            let colW = clockContainer.bounds.width / 2
+            clockHourCaption.frame = CGRect(x: 0, y: 0, width: colW, height: 18)
+            clockMinuteCaption.frame = CGRect(x: colW, y: 0, width: colW, height: 18)
+            clockPicker.frame = CGRect(x: 0, y: 18, width: clockContainer.bounds.width,
+                                       height: max(120, pickerH - 18))
+            yCursor += pickerH + 4
+        }
         if !pickerContainer.isHidden {
             let pickerH: CGFloat = 178
             pickerContainer.frame = CGRect(x: pad, y: yCursor, width: w - pad * 2, height: pickerH)
@@ -1233,14 +1388,18 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
 
     // MARK: UIPickerViewDataSource & UIPickerViewDelegate
 
-    func numberOfComponents(in pickerView: UIPickerView) -> Int { 3 }
+    func numberOfComponents(in pickerView: UIPickerView) -> Int {
+        pickerView === clockPicker ? 2 : 3
+    }
 
     func pickerView(_ pickerView: UIPickerView, numberOfRowsInComponent component: Int) -> Int {
-        component == 0 ? 100 : 60
+        if pickerView === clockPicker { return component == 0 ? 24 : 60 }
+        return component == 0 ? 100 : 60
     }
 
     func pickerView(_ pickerView: UIPickerView, widthForComponent component: Int) -> CGFloat {
-        max(60, (pickerView.bounds.width - 12) / 3)
+        let count: CGFloat = pickerView === clockPicker ? 2 : 3
+        return max(60, (pickerView.bounds.width - 12) / count)
     }
 
     func pickerView(_ pickerView: UIPickerView, rowHeightForComponent component: Int) -> CGFloat { 34 }
@@ -1259,6 +1418,12 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
     }
 
     func pickerView(_ pickerView: UIPickerView, didSelectRow row: Int, inComponent component: Int) {
+        if pickerView === clockPicker {
+            let hour = clockPicker.selectedRow(inComponent: 0)
+            let minute = clockPicker.selectedRow(inComponent: 1)
+            TimerEngine.shared.setTargetClock(hour: hour, minute: minute)
+            return
+        }
         if lastObservedWheelRows.indices.contains(component) && lastObservedWheelRows[component] != row {
             lastObservedWheelRows[component] = row
             emitWheelStepHaptic(forComponent: component)

@@ -847,22 +847,115 @@ enum CoverTemplateRenderer {
             }
         }
 
+        // V200 (#30): shared material finish turns the flat vector covers into printed
+        // book covers — directional light, cloth grain, embossed edge and a real hinge.
+        drawCoverFinish(in: ctx, frame: frame)
         drawSpineCrease(in: ctx, frame: frame, subtle: false)
     }
 
+    /// V200 (#30): tactile finish shared by all standard covers.
+    private static func drawCoverFinish(in ctx: CGContext, frame: CGRect) {
+        let w = frame.width
+        let h = frame.height
+        let m = min(w, h)
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.clip(to: frame)
+
+        // Soft directional light from the top-left -> bottom-right falloff.
+        let light = [UIColor.white.withAlphaComponent(0.13).cgColor,
+                     UIColor.white.withAlphaComponent(0.0).cgColor,
+                     UIColor.black.withAlphaComponent(0.16).cgColor] as CFArray
+        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                 colors: light, locations: [0.0, 0.52, 1.0]) {
+            ctx.drawLinearGradient(grad,
+                                   start: CGPoint(x: frame.minX, y: frame.minY),
+                                   end: CGPoint(x: frame.maxX, y: frame.maxY),
+                                   options: [])
+        }
+
+        // Cloth grain: two thin line sets, deterministic and cheap.
+        ctx.setLineWidth(max(0.5, m * 0.0016))
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.055).cgColor)
+        let step = max(5.0, m * 0.012)
+        var gy = frame.minY
+        while gy < frame.maxY {
+            ctx.move(to: CGPoint(x: frame.minX, y: gy))
+            ctx.addLine(to: CGPoint(x: frame.maxX, y: gy + step * 0.18))
+            gy += step
+        }
+        ctx.strokePath()
+        ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.045).cgColor)
+        var gx = frame.minX
+        while gx < frame.maxX {
+            ctx.move(to: CGPoint(x: gx, y: frame.minY))
+            ctx.addLine(to: CGPoint(x: gx + step * 0.16, y: frame.maxY))
+            gx += step
+        }
+        ctx.strokePath()
+
+        // Embossed inner edge: light top/left, shadow bottom/right.
+        let inset = max(2.0, m * 0.014)
+        let inner = frame.insetBy(dx: inset, dy: inset)
+        ctx.setLineWidth(max(1.0, m * 0.006))
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.16).cgColor)
+        ctx.move(to: CGPoint(x: inner.minX, y: inner.maxY))
+        ctx.addLine(to: CGPoint(x: inner.minX, y: inner.minY))
+        ctx.addLine(to: CGPoint(x: inner.maxX, y: inner.minY))
+        ctx.strokePath()
+        ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.14).cgColor)
+        ctx.move(to: CGPoint(x: inner.maxX, y: inner.minY))
+        ctx.addLine(to: CGPoint(x: inner.maxX, y: inner.maxY))
+        ctx.addLine(to: CGPoint(x: inner.minX, y: inner.maxY))
+        ctx.strokePath()
+    }
+
     private static func drawSpineCrease(in ctx: CGContext, frame: CGRect, subtle: Bool) {
-        let creaseX = frame.minX + frame.width * 0.065
-        ctx.setFillColor(UIColor.black.withAlphaComponent(subtle ? 0.08 : 0.14).cgColor)
-        ctx.fill(CGRect(x: frame.minX, y: frame.minY, width: frame.width * 0.022, height: frame.height))
-        ctx.setStrokeColor(UIColor.black.withAlphaComponent(subtle ? 0.10 : 0.18).cgColor)
-        ctx.setLineWidth(max(0.8, frame.width * 0.006))
+        let w = frame.width
+        let h = frame.height
+        let m = min(w, h)
+        let creaseX = frame.minX + w * 0.065
+        ctx.saveGState()
+        ctx.clip(to: frame)
+        // Rounded hinge shadow that falls off into the cover instead of a hard black bar.
+        let hinge = [UIColor.black.withAlphaComponent(subtle ? 0.14 : 0.26).cgColor,
+                     UIColor.black.withAlphaComponent(0.0).cgColor] as CFArray
+        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                 colors: hinge, locations: [0.0, 1.0]) {
+            ctx.saveGState()
+            ctx.clip(to: CGRect(x: frame.minX, y: frame.minY,
+                                width: w * 0.11, height: h))
+            ctx.drawLinearGradient(grad,
+                                   start: CGPoint(x: frame.minX, y: frame.minY),
+                                   end: CGPoint(x: frame.minX + w * 0.11, y: frame.minY),
+                                   options: [])
+            ctx.restoreGState()
+        }
+        ctx.setFillColor(UIColor.black.withAlphaComponent(subtle ? 0.09 : 0.16).cgColor)
+        ctx.fill(CGRect(x: frame.minX, y: frame.minY, width: w * 0.022, height: h))
+        ctx.setStrokeColor(UIColor.black.withAlphaComponent(subtle ? 0.12 : 0.22).cgColor)
+        ctx.setLineWidth(max(0.8, w * 0.006))
         ctx.move(to: CGPoint(x: creaseX, y: frame.minY))
         ctx.addLine(to: CGPoint(x: creaseX, y: frame.maxY))
         ctx.strokePath()
-        ctx.setStrokeColor(UIColor.white.withAlphaComponent(subtle ? 0.08 : 0.16).cgColor)
-        ctx.move(to: CGPoint(x: creaseX + max(1, frame.width * 0.008), y: frame.minY))
-        ctx.addLine(to: CGPoint(x: creaseX + max(1, frame.width * 0.008), y: frame.maxY))
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(subtle ? 0.10 : 0.20).cgColor)
+        ctx.move(to: CGPoint(x: creaseX + max(1, w * 0.008), y: frame.minY))
+        ctx.addLine(to: CGPoint(x: creaseX + max(1, w * 0.008), y: frame.maxY))
         ctx.strokePath()
+        // Hand-stitched hinge: fine thread dashes just right of the crease.
+        let stitchX = frame.minX + w * 0.038
+        ctx.setLineCap(.round)
+        ctx.setLineWidth(max(1.0, m * 0.008))
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(subtle ? 0.12 : 0.22).cgColor)
+        var sy = frame.minY + m * 0.05
+        let dash = max(3.0, m * 0.022)
+        while sy < frame.maxY - m * 0.05 {
+            ctx.move(to: CGPoint(x: stitchX, y: sy))
+            ctx.addLine(to: CGPoint(x: stitchX, y: sy + dash))
+            sy += dash * 2.4
+        }
+        ctx.strokePath()
+        ctx.restoreGState()
     }
 
     private static func drawLeafCluster(in ctx: CGContext, origin: CGPoint, angle: CGFloat,
@@ -1024,6 +1117,10 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
     private let heroGraySection = UIView()
     private let previewShadowWrap = UIView()
     private let previewImageView = UIImageView()
+    /// V200 (#27): mirror of the paper picker — small grey „Umschlag" caption above the preview
+    /// and the template type below it.
+    private let heroTopCaptionLabel = UILabel()
+    private let heroBottomTypeLabel = UILabel()
     private let lockedNoticeLabel = UILabel()
     private let settingsCard = UIView()
     private var settingRows: [UIView] = []
@@ -1197,6 +1294,18 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         previewImageView.layer.cornerCurve = .continuous
         previewImageView.clipsToBounds = true
         previewShadowWrap.addSubview(previewImageView)
+
+        // V200 (#27): identical hero typography to `MoreTemplatesOverlayView` („Papier"/Typ).
+        heroTopCaptionLabel.text = "Umschlag"
+        heroTopCaptionLabel.font = AppTheme.futuraMedium(12.5)
+        heroTopCaptionLabel.textColor = AppTheme.muted
+        heroTopCaptionLabel.textAlignment = .center
+        heroGraySection.addSubview(heroTopCaptionLabel)
+
+        heroBottomTypeLabel.font = AppTheme.futuraMedium(12.5)
+        heroBottomTypeLabel.textColor = AppTheme.muted
+        heroBottomTypeLabel.textAlignment = .center
+        heroGraySection.addSubview(heroBottomTypeLabel)
 
         lockedNoticeLabel.font = AppTheme.futuraMedium(13.5)
         lockedNoticeLabel.textColor = .secondaryLabel
@@ -1740,6 +1849,10 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
             scale: max(2.0, traitCollection.displayScale)
         )
         previewImageView.image = img
+        // V200 (#27): the type line mirrors the picker: cover title, or „Ohne Umschlag".
+        heroBottomTypeLabel.text = selectedCover.isNoCover
+            ? "Ohne Umschlag"
+            : "\(selectedCover.title) · \(selectedCover.paperSize.title)"
         setNeedsLayout()
     }
 
@@ -2148,6 +2261,10 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         let sidePad: CGFloat = 22
         var cursorY: CGFloat = 0
 
+        // V200 (#27): the hero captions belong to the browse hero only.
+        heroTopCaptionLabel.isHidden = mode != .browse
+        heroBottomTypeLabel.isHidden = mode != .browse
+
         if mode == .browse {
             let isCompact = panelW < 520
             let rowH: CGFloat = 45
@@ -2170,9 +2287,16 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
                 let boxH: CGFloat = 192
                 var fw = boxW, fh = fw * aspect
                 if fh > boxH { fh = boxH; fw = fh / max(0.2, aspect) }
-                previewShadowWrap.frame = CGRect(x: round((panelW - fw) * 0.5), y: 18, width: round(fw), height: round(fh))
+                let prevX = round((panelW - fw) * 0.5)
+                // V200 (#27): caption above, preview, type below — same stack as the paper picker.
+                heroTopCaptionLabel.isHidden = false
+                heroTopCaptionLabel.frame = CGRect(x: sidePad, y: 10, width: panelW - sidePad * 2, height: 18)
+                previewShadowWrap.frame = CGRect(x: prevX, y: 32, width: round(fw), height: round(fh))
                 previewImageView.frame = previewShadowWrap.bounds
-                var sy = previewShadowWrap.frame.maxY + 18
+                heroBottomTypeLabel.isHidden = false
+                heroBottomTypeLabel.frame = CGRect(x: sidePad, y: previewShadowWrap.frame.maxY + 8,
+                                                   width: panelW - sidePad * 2, height: 18)
+                var sy = heroBottomTypeLabel.frame.maxY + 16
                 if selectedCover.hasEditableSettings {
                     settingsCard.frame = CGRect(x: sidePad, y: sy, width: panelW - sidePad * 2, height: rowsH)
                     layoutSettingsCardRows(rowH: rowH)
@@ -2197,16 +2321,25 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
                 let heroH = max(248, rightTotalH + 36)
                 heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: heroH)
 
+                // V200 (#27): left column = „Umschlag" caption, big preview, cover type below,
+                // vertically centred as one block (exactly the paper-templates hero).
                 let maxPW = min(leftW - 12, 196)
-                let maxPH = heroH - 42
+                let maxPH = heroH - 76
                 var fw = maxPW, fh = fw * aspect
                 if fh > maxPH { fh = maxPH; fw = fh / max(0.2, aspect) }
+                let blockH = 20 + 8 + fh + 10 + 18
+                let blockTop = round((heroH - blockH) * 0.5)
+                heroTopCaptionLabel.isHidden = false
+                heroTopCaptionLabel.frame = CGRect(x: sidePad, y: blockTop, width: leftW, height: 20)
                 previewShadowWrap.frame = CGRect(
                     x: round(sidePad + (leftW - fw) * 0.5),
-                    y: round((heroH - fh) * 0.5),
+                    y: blockTop + 28,
                     width: round(fw), height: round(fh)
                 )
                 previewImageView.frame = previewShadowWrap.bounds
+                heroBottomTypeLabel.isHidden = false
+                heroBottomTypeLabel.frame = CGRect(x: sidePad, y: previewShadowWrap.frame.maxY + 10,
+                                                   width: leftW, height: 18)
 
                 let ry = round((heroH - rightTotalH) * 0.5)
                 if selectedCover.hasEditableSettings {
