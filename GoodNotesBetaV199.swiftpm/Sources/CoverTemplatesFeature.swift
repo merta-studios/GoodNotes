@@ -847,22 +847,115 @@ enum CoverTemplateRenderer {
             }
         }
 
+        // V200 (#30): shared material finish turns the flat vector covers into printed
+        // book covers — directional light, cloth grain, embossed edge and a real hinge.
+        drawCoverFinish(in: ctx, frame: frame)
         drawSpineCrease(in: ctx, frame: frame, subtle: false)
     }
 
+    /// V200 (#30): tactile finish shared by all standard covers.
+    private static func drawCoverFinish(in ctx: CGContext, frame: CGRect) {
+        let w = frame.width
+        let h = frame.height
+        let m = min(w, h)
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.clip(to: frame)
+
+        // Soft directional light from the top-left -> bottom-right falloff.
+        let light = [UIColor.white.withAlphaComponent(0.13).cgColor,
+                     UIColor.white.withAlphaComponent(0.0).cgColor,
+                     UIColor.black.withAlphaComponent(0.16).cgColor] as CFArray
+        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                 colors: light, locations: [0.0, 0.52, 1.0]) {
+            ctx.drawLinearGradient(grad,
+                                   start: CGPoint(x: frame.minX, y: frame.minY),
+                                   end: CGPoint(x: frame.maxX, y: frame.maxY),
+                                   options: [])
+        }
+
+        // Cloth grain: two thin line sets, deterministic and cheap.
+        ctx.setLineWidth(max(0.5, m * 0.0016))
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.055).cgColor)
+        let step = max(5.0, m * 0.012)
+        var gy = frame.minY
+        while gy < frame.maxY {
+            ctx.move(to: CGPoint(x: frame.minX, y: gy))
+            ctx.addLine(to: CGPoint(x: frame.maxX, y: gy + step * 0.18))
+            gy += step
+        }
+        ctx.strokePath()
+        ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.045).cgColor)
+        var gx = frame.minX
+        while gx < frame.maxX {
+            ctx.move(to: CGPoint(x: gx, y: frame.minY))
+            ctx.addLine(to: CGPoint(x: gx + step * 0.16, y: frame.maxY))
+            gx += step
+        }
+        ctx.strokePath()
+
+        // Embossed inner edge: light top/left, shadow bottom/right.
+        let inset = max(2.0, m * 0.014)
+        let inner = frame.insetBy(dx: inset, dy: inset)
+        ctx.setLineWidth(max(1.0, m * 0.006))
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.16).cgColor)
+        ctx.move(to: CGPoint(x: inner.minX, y: inner.maxY))
+        ctx.addLine(to: CGPoint(x: inner.minX, y: inner.minY))
+        ctx.addLine(to: CGPoint(x: inner.maxX, y: inner.minY))
+        ctx.strokePath()
+        ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.14).cgColor)
+        ctx.move(to: CGPoint(x: inner.maxX, y: inner.minY))
+        ctx.addLine(to: CGPoint(x: inner.maxX, y: inner.maxY))
+        ctx.addLine(to: CGPoint(x: inner.minX, y: inner.maxY))
+        ctx.strokePath()
+    }
+
     private static func drawSpineCrease(in ctx: CGContext, frame: CGRect, subtle: Bool) {
-        let creaseX = frame.minX + frame.width * 0.065
-        ctx.setFillColor(UIColor.black.withAlphaComponent(subtle ? 0.08 : 0.14).cgColor)
-        ctx.fill(CGRect(x: frame.minX, y: frame.minY, width: frame.width * 0.022, height: frame.height))
-        ctx.setStrokeColor(UIColor.black.withAlphaComponent(subtle ? 0.10 : 0.18).cgColor)
-        ctx.setLineWidth(max(0.8, frame.width * 0.006))
+        let w = frame.width
+        let h = frame.height
+        let m = min(w, h)
+        let creaseX = frame.minX + w * 0.065
+        ctx.saveGState()
+        ctx.clip(to: frame)
+        // Rounded hinge shadow that falls off into the cover instead of a hard black bar.
+        let hinge = [UIColor.black.withAlphaComponent(subtle ? 0.14 : 0.26).cgColor,
+                     UIColor.black.withAlphaComponent(0.0).cgColor] as CFArray
+        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                 colors: hinge, locations: [0.0, 1.0]) {
+            ctx.saveGState()
+            ctx.clip(to: CGRect(x: frame.minX, y: frame.minY,
+                                width: w * 0.11, height: h))
+            ctx.drawLinearGradient(grad,
+                                   start: CGPoint(x: frame.minX, y: frame.minY),
+                                   end: CGPoint(x: frame.minX + w * 0.11, y: frame.minY),
+                                   options: [])
+            ctx.restoreGState()
+        }
+        ctx.setFillColor(UIColor.black.withAlphaComponent(subtle ? 0.09 : 0.16).cgColor)
+        ctx.fill(CGRect(x: frame.minX, y: frame.minY, width: w * 0.022, height: h))
+        ctx.setStrokeColor(UIColor.black.withAlphaComponent(subtle ? 0.12 : 0.22).cgColor)
+        ctx.setLineWidth(max(0.8, w * 0.006))
         ctx.move(to: CGPoint(x: creaseX, y: frame.minY))
         ctx.addLine(to: CGPoint(x: creaseX, y: frame.maxY))
         ctx.strokePath()
-        ctx.setStrokeColor(UIColor.white.withAlphaComponent(subtle ? 0.08 : 0.16).cgColor)
-        ctx.move(to: CGPoint(x: creaseX + max(1, frame.width * 0.008), y: frame.minY))
-        ctx.addLine(to: CGPoint(x: creaseX + max(1, frame.width * 0.008), y: frame.maxY))
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(subtle ? 0.10 : 0.20).cgColor)
+        ctx.move(to: CGPoint(x: creaseX + max(1, w * 0.008), y: frame.minY))
+        ctx.addLine(to: CGPoint(x: creaseX + max(1, w * 0.008), y: frame.maxY))
         ctx.strokePath()
+        // Hand-stitched hinge: fine thread dashes just right of the crease.
+        let stitchX = frame.minX + w * 0.038
+        ctx.setLineCap(.round)
+        ctx.setLineWidth(max(1.0, m * 0.008))
+        ctx.setStrokeColor(UIColor.white.withAlphaComponent(subtle ? 0.12 : 0.22).cgColor)
+        var sy = frame.minY + m * 0.05
+        let dash = max(3.0, m * 0.022)
+        while sy < frame.maxY - m * 0.05 {
+            ctx.move(to: CGPoint(x: stitchX, y: sy))
+            ctx.addLine(to: CGPoint(x: stitchX, y: sy + dash))
+            sy += dash * 2.4
+        }
+        ctx.strokePath()
+        ctx.restoreGState()
     }
 
     private static func drawLeafCluster(in ctx: CGContext, origin: CGPoint, angle: CGFloat,
