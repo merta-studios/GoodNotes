@@ -1866,13 +1866,18 @@ private final class GlassSelectAllPillButton: UIButton {
 
 private final class MultiSelectPlaceholderActionButton: UIControl {
     var wasPressedByPencil = false
-    /// V197 (#9): "Mehr" opens an Apple menu on tap. `UIControl` already implements
-    /// `UIContextMenuInteractionDelegate`, so only `menu` + `showsMenuAsPrimaryAction` are needed —
-    /// adding our own conformance was a redundant re-declaration.
+    /// V197 (#9): "Mehr" opens an Apple menu on tap.
+    /// `UIControl` already conforms to `UIContextMenuInteractionDelegate` (re-declaring it was a
+    /// redundant-conformance error), so the delegate method is an `override` and the interaction is
+    /// added by hand — `menu`/`showsMenuAsPrimaryAction` are `UIButton`-only, not `UIControl`.
+    private var actionMenu: UIMenu?
+    private var hasMenuInteraction = false
     var contextMenu: UIMenu? {
         didSet {
-            menu = contextMenu
-            showsMenuAsPrimaryAction = (contextMenu != nil)
+            actionMenu = contextMenu
+            guard contextMenu != nil, !hasMenuInteraction else { return }
+            hasMenuInteraction = true
+            addInteraction(UIContextMenuInteraction(delegate: self))
         }
     }
     private var isPencilHovered = false
@@ -1911,6 +1916,13 @@ private final class MultiSelectPlaceholderActionButton: UIControl {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(assetName:fallbackSymbol:title:isDestructive:)") }
+
+    override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let actionMenu else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in actionMenu }
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
