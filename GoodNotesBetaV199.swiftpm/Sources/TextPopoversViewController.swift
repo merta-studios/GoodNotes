@@ -2968,14 +2968,6 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
                 .font: AppTheme.futuraMedium(14.5)
             ]
         )
-        // V200 (#24): the panel moves up so the file-name field is never hidden by the keyboard.
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(keyboardWillChange(_:)),
-            name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(keyboardWillHide(_:)),
-            name: UIResponder.keyboardWillHideNotification, object: nil)
-
         let kbBar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 42))
         kbBar.items = [
             UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
@@ -4570,6 +4562,14 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
                 .font: AppTheme.futuraMedium(14.5)
             ]
         )
+        // V200 (#24): the export panel moves up so "Dateiname" is never hidden by the keyboard.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardWillChange(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardWillHide(_:)),
+            name: UIResponder.keyboardWillHideNotification, object: nil)
+
         let kbBar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 42))
         kbBar.items = [
             UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
