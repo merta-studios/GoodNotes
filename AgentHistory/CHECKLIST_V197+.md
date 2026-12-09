@@ -34,7 +34,7 @@ Legende: ✅ im Code umgesetzt und gemergt · 🟡 teilweise · ⬜ offen
 | 14 | Papierkorb: Grid, Datum (Heute/Gestern/Vorgestern + Uhrzeit), Wiederherstellen/Endgültig löschen, „…"-Menü (Alles löschen/wiederherstellen/Auswählen), persistiert | ⬜ |
 | 15 | Bar 3 (obere Seitenleiste) Zustand merken und beim Wiederanzeigen wiederherstellen | ⬜ |
 | 4 | Neues Home-Fenster: kein grauer Hintergrund für Notizbuch/Ordner, „Zwischenablage"-Bereich, keine Trennlinien unter „Dokumente" | ⬜ |
-| 10 | Home-Design: Sternposition, Sortieren, Ecken links eckig, ein gemeinsamer Hintergrund, Finger-Press-Effekt, Sternfarbe auf dunklen Covern, Button-Animationen, Auswahlkreis, „Alle auswählen/abwählen", Leerzustände, Ordner-Animationen | ⬜ |
+| 10 | Home-Design: Notizbuch-Cover links eckig/rechts abgerundet (Schattenseite), Stern knapp am Cover mit pixelbasiertem Kontrast, „Alle auswählen/abwählen"-Pill ausgeschrieben, Sortieren-Filter unverändert, Press-/Hover-Animationen der Pill-Buttons | ✅ |
 | 17 | „In neuem Fenster öffnen" → echtes neues App-Fenster | ⬜ |
 | 18 | Mehrseiten-Dokument: Apple-Scrollbar rechts, Zoom-adaptiv, ziehbar; nur Seitenhöhen cachen | ⬜ |
 | 19 | Timer: Segmented „Zeit ab jetzt"/„Bis zu einer Uhrzeit", zwei Räder, Umrechnung, Min. 5 Min., nicht persistiert, transparentes Fenster während Lauf | ⬜ |

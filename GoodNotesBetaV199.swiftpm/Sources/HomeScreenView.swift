@@ -116,7 +116,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
     private let selectionToolbarHost = UIView()
     private let selectAllPillContainer = UIView()
     private var selectAllGlassView: UIVisualEffectView?
-    private let selectAllButton = HomeLabeledIconButton(assetName: "", title: "Alle", systemSymbol: "checkmark.circle")
+    private let selectAllButton = HomeLabeledIconButton(assetName: "", title: "Alle auswählen",
+                                                        systemSymbol: "checkmark.circle")
     private let selectionCountLabel = UILabel()
     private let selectionActionsScroll = UIScrollView()
     private let selCopyPillContainer = UIView()
@@ -305,7 +306,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         contentView.addSubview(selectionToolbarHost)
 
         configureGlassPill(container: selectAllPillContainer, storage: &selectAllGlassView, cornerRadius: 21)
-        selectAllButton.accessibilityLabel = "Alle auswählen"
+        selectAllButton.accessibilityLabel = "Alle auswählen oder abwählen"
         selectAllButton.addTarget(self, action: #selector(toggleSelectAllTapped), for: .touchUpInside)
         selectAllPillContainer.addSubview(selectAllButton)
         selectionToolbarHost.addSubview(selectAllPillContainer)
@@ -1595,7 +1596,9 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
 
         // V191 (#12): Selection mode toolbar layout (left select-all, center count + actions scroll, far right green ✓).
         let compactSel = w < 690
-        selectAllButton.isIconOnly = w < 450
+        // V200 (#10): keep the full „Alle auswählen" wording on iPad widths — only very narrow
+        // windows collapse it to the icon.
+        selectAllButton.isIconOnly = w < 380
         let allW: CGFloat = selectAllButton.isIconOnly ? pillH : selectAllButton.fullPreferredWidth
         selectAllPillContainer.frame = CGRect(x: sidePad, y: 0, width: allW, height: pillH)
         selectAllGlassView?.frame = selectAllPillContainer.bounds
@@ -1830,7 +1833,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         let totalSelected = selectedFolderIDs.count + selectedDocumentIDs.count
         let allSelected = totalVisible > 0 && totalSelected == totalVisible
 
-        selectAllButton.setTitle(allSelected ? "Keine" : "Alle")
+        // V200 (#10): the pill spells out what it does instead of a bare „Alle"/„Keine".
+        selectAllButton.setTitle(allSelected ? "Alle abwählen" : "Alle auswählen")
         selectAllButton.setSystemSymbol(allSelected ? "checkmark.circle.fill" : "checkmark.circle")
         selectAllButton.isEnabled = totalVisible > 0
         selectAllPillContainer.alpha = totalVisible > 0 ? 1.0 : 0.42
