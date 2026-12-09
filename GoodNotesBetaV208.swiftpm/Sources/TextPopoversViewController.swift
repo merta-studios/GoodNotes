@@ -4118,6 +4118,15 @@ private final class ExportFormatOptionCard: UIControl {
         } else if option == .image {
             self.selectedIconImage = Self.makeExportPhotoIcon(size: CGSize(width: 28, height: 28), grayscale: false)
             self.unselectedIconImage = Self.makeExportPhotoIcon(size: CGSize(width: 28, height: 28), grayscale: true)
+        } else if option == .goodnotes || option == .goodnotesAdvanced {
+            // V208 (#25): the two GoodNotes types show their REAL app logos —
+            // GoodNotes = blue logo (IMG_9667), GoodNotes Advanced = green logo (634FB38A) —
+            // desaturated to gray while that type is not selected („Icon grau wenn Typ nicht gewählt“).
+            let sym = UIImage(systemName: option.symbolName, withConfiguration: cfg)
+            let assetName = option == .goodnotes ? "GoodNotesLogo" : "AppLogo"
+            let logo = UIImage(named: assetName, in: .module, compatibleWith: nil)
+            self.selectedIconImage = logo ?? sym
+            self.unselectedIconImage = logo.map(Self.grayscaleLogo) ?? sym
         } else {
             let sym = UIImage(systemName: option.symbolName, withConfiguration: cfg)
             self.selectedIconImage = sym
@@ -4160,7 +4169,7 @@ private final class ExportFormatOptionCard: UIControl {
         guard w > 1, h > 1 else { return }
         let padX: CGFloat = 15
         let padY: CGFloat = 13
-        let iconSize: CGFloat = (option == .pdf || option == .image) ? 28 : 22
+        let iconSize: CGFloat = 28
         let maxTitleW = max(40, w - padX * 2)
         let titleFit = titleLabel.sizeThatFits(CGSize(width: maxTitleW, height: max(20, h - padY * 2 - 12)))
         let titleH = min(max(18, ceil(titleFit.height)), max(20, h - padY * 2 - 12))
@@ -4227,6 +4236,21 @@ private final class ExportFormatOptionCard: UIControl {
 
     /// V189 (#15) / V190 (#7): Refined layered gallery photo icon — warm amber-gold when selected,
     /// neutral gray when unselected.
+    /// V208 (#25): desaturated copy of a raster logo for the unselected card state
+    /// (saturation blend against gray = classic grayscale trick, no CoreImage needed).
+    private static func grayscaleLogo(_ image: UIImage) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: image.size, format: format).image { ctx in
+            let rect = CGRect(origin: .zero, size: image.size)
+            image.draw(in: rect)
+            ctx.cgContext.setBlendMode(.saturation)
+            ctx.cgContext.setFillColor(UIColor(white: 0.5, alpha: 1).cgColor)
+            ctx.cgContext.fill(rect)
+        }
+    }
+
     private static func makeExportPhotoIcon(size: CGSize, grayscale: Bool = false) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = UIScreen.main.scale

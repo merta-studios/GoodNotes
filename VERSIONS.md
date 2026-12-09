@@ -1,4 +1,14 @@
-**Aktuelle Version: 207** (`VERSION` ist maßgeblich). **Tape-Gerade-Ausrichtung (#35), grünes App-Logo (#25), #23 + #28 als code-fertig verifiziert** — Runde 7 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+**Aktuelle Version: 208** (`VERSION` ist maßgeblich). **Export-Fenster-Logos (#25/#24), Home-Kachel Hover/Klick (#12), Notizbuch-Erstellen-Fenster notiert (#27)** — Runde 8 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+
+**#25/#24 Export-Fenster-Logos:** Nutzer-Vorgabe: „im Export-Fenster gibt es ja GoodNotes und GoodNotes Advanced. Das normale GoodNotes bekommt das blaue und GoodNotes Advanced bekommt das grüne Logo." **Fix V208:** neues Asset `GoodNotesLogo` (blaues `IMG_9667`, 256/512/768) plus bestehendes `AppLogo` (grün `634FB38A`) werden in den Format-Karten verwendet; nicht gewähltes Icon grau (Saturation-Blend), Icon-Größe 28 pt.
+
+**#12 Home-Kacheln (Teil-Fix):** Nutzer-Vorgabe: „wenn man eine Sache anklickt, sollte sie abgedunkelt werden — die Sache, nicht nur der Hintergrund (der auch grau wird)"; „Hover- und Klick-Hintergrund exakt um alles: Name, Pfeil nach unten und die Vorschau." **Fix V208:** EINE Highlight-Box um die ganze Kachel (Ordner- + Notizbuch-Zellen in HomeFolderSystem), Klick dunkelt Vorschau/Icon + Namen ab (Alpha 0,74), Hintergrund grau; Chevron-Farbe unangetastet (V190). Offen in #12: Sterne/Sortierung/Ecken/quadratische Hover-Form/Buttons.
+
+**#27 Notizbuch-Erstellen-Fenster:** Nutzer-Vorgabe (V208): Umschlag+Papier klein und nebeneinander, exakt designt wie das Fenster unter dem Dokumentnamen, Dokumentname dünn wie beim Ordner — als nächste Runde geplant.
+
+Kein iPad-Laufzeittest — Gerätebestätigung am Ende (Nutzer-Wunsch).
+
+**Version 207** (`VERSION` ist maßgeblich). **Tape-Gerade-Ausrichtung (#35), grünes App-Logo (#25), #23 + #28 als code-fertig verifiziert**.
 
 **#35 Tape „Gerade Linie":** Eval „beim Ansetzen wird die Linie jetzt immer gerade statt gedreht." Beweis: V200 erzwang im CG-Pfad `upright + π/2` als Roll — jede geradete Tape-Strich wurde **horizontal** gerendert, während der Metal-Tessellator (GPU-Referenz) schon den **Linienwinkel** `atan2(Δ)` nutzte — die beiden Pfade widersprachen sich. **Fix V207:** CG nutzt wie Metal den Linienwinkel + Roll-Delta (Spec „Standardrotation + Delta"), Metal bekommt dasselbe Delta → beide Pfade identisch, das Band liegt in Linienrichtung mit EINER festen Drehung. „Erst nach Loslassen bei ansatzweise gerader Linie" (V200) bleibt unverändert.
 

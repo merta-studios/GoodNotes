@@ -1777,25 +1777,9 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
 
     /// V191 (#12): Rich springy finger tap/press animation on folder cards.
     private func updateIconAppearance(animated: Bool) {
-        let dark = traitCollection.userInterfaceStyle == .dark
-        let bgColor: UIColor
-        if isIconPressed {
-            bgColor = dark
-                ? UIColor.white.withAlphaComponent(0.22)
-                : UIColor.black.withAlphaComponent(0.14)
-        } else if isSelectionMode && isMultiSelected {
-            bgColor = AppTheme.penSelection.withAlphaComponent(dark ? 0.24 : 0.14)
-        } else if isIconHovered {
-            bgColor = dark
-                ? UIColor.white.withAlphaComponent(0.09)
-                : UIColor.black.withAlphaComponent(0.055)
-        } else {
-            bgColor = .clear
-        }
         let scale: CGFloat = isIconPressed ? 0.905 : (isDropTargetActive ? 1.08 : (isIconHovered ? 1.025 : 1.0))
         let targetAlpha: CGFloat = isDropTargetActive ? 0.72 : 1.0
         let apply = {
-            self.iconHighlightView.backgroundColor = bgColor
             self.graphicView.transform = CGAffineTransform(scaleX: scale, y: scale)
             self.alpha = targetAlpha
         }
@@ -1811,22 +1795,51 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
             apply()
             CATransaction.commit()
         }
+        updateTileHighlight(animated: animated)
     }
 
-    private func updateMetaAppearance(animated: Bool) {
+    /// V208 (#12): ONE hover/press box around the WHOLE tile — folder icon + name +
+    /// down-chevron — instead of two separate boxes, and the pressed item's CONTENT
+    /// darkens while the background also grays („die Sache abgedunkelt, Hintergrund
+    /// trotzdem grau“). The chevron tint stays untouched (V190).
+    private func updateTileHighlight(animated: Bool) {
         let dark = traitCollection.userInterfaceStyle == .dark
         let bg: UIColor
-        if isMetaPressed {
+        if isSelectionMode && isMultiSelected {
+            bg = AppTheme.penSelection.withAlphaComponent(dark ? 0.24 : 0.14)
+        } else if isIconPressed || isMetaPressed {
             bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.18 : 0.12)
-        } else if isMetaHovered {
+        } else if isIconHovered || isMetaHovered {
             bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.09 : 0.055)
         } else {
             bg = .clear
         }
+        let dim: CGFloat = (isIconPressed || isMetaPressed) ? 0.74 : 1.0
+        let apply = {
+            self.iconHighlightView.backgroundColor = bg
+            self.metaControl.backgroundColor = .clear
+            self.graphicView.alpha = dim
+            self.nameLabel.alpha = dim
+        }
+        if animated {
+            UIView.animate(withDuration: 0.14, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: apply)
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            apply()
+            CATransaction.commit()
+        }
+    }
+
+    private func updateMetaAppearance(animated: Bool) {
         // V190 (#9): Down-chevron MUST NEVER change color on hover or press!
+        // V208 (#12): the meta area no longer paints its own box — it feeds the ONE
+        // whole-tile highlight (updateTileHighlight) that wraps everything.
         let chevronTint = AppTheme.muted.resolvedColor(with: traitCollection)
         let apply = {
-            self.metaControl.backgroundColor = bg
+            self.metaControl.backgroundColor = .clear
             self.chevronImageView.tintColor = chevronTint
         }
         if animated {
@@ -1836,6 +1849,7 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         } else {
             apply()
         }
+        updateTileHighlight(animated: animated)
     }
 
     override func layoutSubviews() {
@@ -1908,6 +1922,9 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
             width: chevronW,
             height: 11
         )
+        // V208 (#12): ONE hover/press box around the WHOLE tile — icon + name + chevron.
+        iconHighlightView.frame = CGRect(x: 4, y: 2, width: w - 8,
+                                         height: metaControl.frame.maxY)
     }
 
     // MARK: - Touch / Hover Actions
@@ -2707,25 +2724,18 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
     }
 
     /// V191 (#12): Rich springy finger tap/press animation on notebook cards.
+    /// V208 (#12): the press/hover box moved to the ONE whole-tile highlight; the card
+    /// itself darkens on press while the background also grays.
     private func updatePreviewAppearance(animated: Bool) {
-        let dark = traitCollection.userInterfaceStyle == .dark
-        let bg: UIColor
         let scale: CGFloat
         if isPreviewPressed {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.20 : 0.13)
             scale = 0.905
-        } else if isSelectionMode && isMultiSelected {
-            bg = AppTheme.penSelection.withAlphaComponent(dark ? 0.24 : 0.14)
-            scale = 1.0
         } else if isPreviewHovered {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.08 : 0.045)
             scale = 1.025
         } else {
-            bg = .clear
             scale = 1.0
         }
         let apply = {
-            self.previewHighlightView.backgroundColor = bg
             self.previewShadowHost.transform = CGAffineTransform(scaleX: scale, y: scale)
         }
         if animated {
@@ -2740,22 +2750,50 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
             apply()
             CATransaction.commit()
         }
+        updateTileHighlight(animated: animated)
     }
 
-    private func updateMetaAppearance(animated: Bool) {
+    /// V208 (#12): ONE hover/press box around the WHOLE notebook tile — cover preview +
+    /// name + down-chevron — plus content darkening on press („die Sache abgedunkelt,
+    /// Hintergrund trotzdem grau“). Chevron tint untouched (V190).
+    private func updateTileHighlight(animated: Bool) {
         let dark = traitCollection.userInterfaceStyle == .dark
         let bg: UIColor
-        if isMetaPressed {
+        if isSelectionMode && isMultiSelected {
+            bg = AppTheme.penSelection.withAlphaComponent(dark ? 0.24 : 0.14)
+        } else if isPreviewPressed || isMetaPressed {
             bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.18 : 0.12)
-        } else if isMetaHovered {
+        } else if isPreviewHovered || isMetaHovered {
             bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.09 : 0.055)
         } else {
             bg = .clear
         }
+        let dim: CGFloat = (isPreviewPressed || isMetaPressed) ? 0.74 : 1.0
+        let apply = {
+            self.previewHighlightView.backgroundColor = bg
+            self.metaControl.backgroundColor = .clear
+            self.previewShadowHost.alpha = dim
+            self.nameLabel.alpha = dim
+        }
+        if animated {
+            UIView.animate(withDuration: 0.14, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: apply)
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            apply()
+            CATransaction.commit()
+        }
+    }
+
+    private func updateMetaAppearance(animated: Bool) {
         // V190 (#9): Chevron MUST NEVER change color on hover/press!
+        // V208 (#12): the meta area no longer paints its own box — it feeds the ONE
+        // whole-tile highlight (updateTileHighlight) that wraps everything.
         let chevronTint = AppTheme.muted.resolvedColor(with: traitCollection)
         let apply = {
-            self.metaControl.backgroundColor = bg
+            self.metaControl.backgroundColor = .clear
             self.chevronImageView.tintColor = chevronTint
         }
         if animated {
@@ -2765,6 +2803,7 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         } else {
             apply()
         }
+        updateTileHighlight(animated: animated)
     }
 
     override func layoutSubviews() {
@@ -2861,6 +2900,9 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
             width: chevronW,
             height: 11
         )
+        // V208 (#12): ONE hover/press box around the WHOLE tile — preview + name + chevron.
+        previewHighlightView.frame = CGRect(x: 4, y: 2, width: w - 8,
+                                            height: metaControl.frame.maxY)
     }
 
     /// V200 (#10): rectangle with square LEFT corners and rounded RIGHT corners.
