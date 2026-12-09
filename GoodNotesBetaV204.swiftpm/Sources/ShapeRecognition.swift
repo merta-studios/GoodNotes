@@ -752,12 +752,10 @@ enum ShapeRecognition {
         let rawEndDist = distance(points[0], points[points.count - 1])
         // V191 (#2): ONLY produce a closed/filled shape when the stroke ends DIRECTLY on
         // the start point — never beside it.
-        // V200 (#40): the allowed gap now scales with the shape. A hand-drawn circle of 400 pt
-        // diameter lands 4–5 pt off its own start point far more often than a 40 pt square, and
-        // the old hard 2.6 pt cap rejected those big shapes while still accepting tiny sloppy
-        // ones. The upper bound keeps "ends beside the start" a hard no.
-        let sizeScaledClose = size * 0.032
-        let maxCloseDist = min(max(2.6 / pageWidth, sizeScaledClose), 7.0 / pageWidth)
+        // V204 (#4): EXACT closure again — a fixed 3 pt physical cap. The V200 size-scaled
+        // slack (up to 7 pt) let visibly open forms count as closed and get filled
+        // ("noch weiter nicht geschlossene Formen werden gefüllt").
+        let maxCloseDist = 3.0 / pageWidth
         let trimmed = rawEndDist <= maxCloseDist
             ? trimClosedOvershoot(points, size: size)
             : points

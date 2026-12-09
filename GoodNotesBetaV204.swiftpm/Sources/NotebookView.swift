@@ -565,6 +565,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var pagesWindowPanel: UIView?
     /// V109 (#11): Large centered square `"Einstellungen"` modal window.
     private var settingsModalOverlay: SettingsModalOverlayView?
+    // V204 (#14): Settings rows inside a notebook — cover manage + trash.
+    private var manageCoverTemplatesOverlay: CoverTemplatesOverlayView?
+    private var trashOverlay: TrashOverlayView?
     /// V175: Centered square `"Ausgewählte Seiten exportieren"` modal window.
     private var exportModalOverlay: ExportPagesModalOverlayView?
     /// V181 (#9): Pages chosen when the export modal was opened (current page or all pages).
@@ -5838,8 +5841,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }()
             let recognized = ShapeRecognition.recognize(samples, pageWidth: pageFrame.width)
             let rawPolygon = ShapeChains.contour(samples.map(\.point), pageWidth: pageFrame.width)
-            // V190 (#4): Only accept a closed contour when the stroke ends directly on the start point.
-            let polygon = (rawStartEndPt <= 5.0) ? rawPolygon : nil
+            // V190 (#4) / V204 (#4): Only accept a closed contour when the stroke ends
+            // EXACTLY on the start point (≤3 pt — the same cap as ShapeRecognition).
+            let polygon = (rawStartEndPt <= 3.0) ? rawPolygon : nil
             let alignEnabled = penSettings.options(.shape).alignShapes
             let existingAnchors: [CGPoint] = alignEnabled ? page.strokes.dropLast().flatMap { stroke -> [CGPoint] in
                 guard stroke.tool == .drawShape || stroke.tool == .fineliner,
@@ -5857,7 +5861,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                      (last.y - first.y) * pageFrame.height)
                 let reach = max(extent.width * pageFrame.width,
                                 extent.height * pageFrame.height)
-                nearStart = distance < 8.0 && reach > 24
+                // V204 (#4): exact snap only — was 8 pt, which flagged near-miss strokes
+                // as closed fragments and filled them.
+                nearStart = distance < 3.0 && reach > 24
             } else { nearStart = false }
             if let polygon, recognized == nil || recognized?.kind == .polyline ||
                 recognized?.kind == .line || recognized?.kind == .curve {
@@ -15769,6 +15775,35 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.updateFingerScrollViewTouchPolicy()
             self.presentMoreTemplatesOverlay(changeCurrentPage: false, directEditMode: true)
         }
+        // V204 (#14): inside a notebook the cover-manage, trash and delete-all rows existed
+        // but their closures were never set — the taps did nothing
+        // ("Zu Umschlag vorlagen bearbeiten kommt man nicht. Zu Papierkorb kommt man nicht.").
+        overlay.onManageCoverTemplates = { [weak self] in
+            guard let self else { return }
+            self.settingsModalOverlay?.removeFromSuperview()
+            self.settingsModalOverlay = nil
+            self.updateFingerScrollViewTouchPolicy()
+            self.presentManageCoverTemplatesOverlay()
+        }
+        overlay.onOpenTrash = { [weak self] in
+            guard let self else { return }
+            self.settingsModalOverlay?.removeFromSuperview()
+            self.settingsModalOverlay = nil
+            self.updateFingerScrollViewTouchPolicy()
+            self.presentTrashOverlay()
+        }
+        overlay.onDeleteAllDocuments = { [weak self] in
+            guard let self else { return }
+            self.settingsModalOverlay?.removeFromSuperview()
+            self.settingsModalOverlay = nil
+            self.updateFingerScrollViewTouchPolicy()
+            // Same behaviour as the Home settings: persist local state first, then the
+            // established store calls — the tab-sync handler closes this window when the
+            // (now empty) tab session comes back.
+            self.prepareForReturningHome()
+            HomeFolderStore.shared.deleteAllFolders()
+            DocumentLibraryStore.shared.deleteAllDocumentsAndFolders(sourceWindowID: nil)
+        }
         addSubview(overlay)
         bringSubviewToFront(hoverOverlay)
         settingsModalOverlay = overlay
@@ -15785,6 +15820,45 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             self.updateFingerScrollViewTouchPolicy()
         }
+    }
+
+    /// V204 (#14): „Umschlag-Vorlagen bearbeiten" from Settings — the same direct-edit
+    /// cover catalog the Home settings open.
+    private func presentManageCoverTemplatesOverlay() {
+        manageCoverTemplatesOverlay?.removeFromSuperview()
+        let overlay = CoverTemplatesOverlayView(initialCover: CoverTemplateStore.shared.lastUsedCover)
+        overlay.hostViewController = hostViewController ?? window?.rootViewController
+        overlay.onDismiss = { [weak self, weak overlay] in
+            if self?.manageCoverTemplatesOverlay === overlay {
+                self?.manageCoverTemplatesOverlay = nil
+            }
+        }
+        overlay.frame = bounds
+        addSubview(overlay)
+        bringSubviewToFront(hoverOverlay)
+        manageCoverTemplatesOverlay = overlay
+        overlay.startInDirectEditMode()
+        overlay.presentAnimated()
+    }
+
+    /// V204 (#14): Papierkorb from Settings — the same window the Home settings open.
+    private func presentTrashOverlay() {
+        trashOverlay?.removeFromSuperview()
+        let overlay = TrashOverlayView(frame: bounds)
+        overlay.onDismiss = { [weak self, weak overlay] in
+            overlay?.dismissAnimated {
+                if self?.trashOverlay === overlay {
+                    self?.trashOverlay = nil
+                }
+            }
+        }
+        overlay.onInteraction = { [weak self] view, pencil in
+            self?.interactionFeedback(view, pencil: pencil)
+        }
+        addSubview(overlay)
+        bringSubviewToFront(hoverOverlay)
+        trashOverlay = overlay
+        overlay.presentAnimated(in: self)
     }
 
     /// V175: Opens the centered `"Ausgewählte Seiten exportieren"` modal window

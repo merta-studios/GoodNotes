@@ -3313,7 +3313,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         UIView.animate(withDuration: 0.22, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction],
                        animations: {
-            picker.frame = picker.frame.offsetBy(dx: panel.bounds.width, dy: 0)
+            // V204: explicit self — the typecheck gate (Swift 6 capture semantics)
+            // failed on the bare `panel` reference introduced with V203.
+            picker.frame = picker.frame.offsetBy(dx: self.panel.bounds.width, dy: 0)
         }) { _ in
             picker.removeFromSuperview()
         }
