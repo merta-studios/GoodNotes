@@ -156,6 +156,8 @@ final class TimerEngine {
     func setInterval(_ newInterval: ZeitmesserInterval) {
         guard mode == .timer, state == .idle, interval != newInterval else { return }
         interval = newInterval
+        // V200 (#19): the Zeitmesser is not persisted, so the chosen mode must not linger either.
+        defaults.removeObject(forKey: Key.interval)
         notifyChanged()
     }
 
@@ -369,55 +371,25 @@ final class TimerEngine {
     }
 
     private func persistCurrentState() {
-        // Persist active (running/paused) sessions across restarts.
-        if state == .running || state == .paused {
-            defaults.set(true, forKey: Key.hasPersisted)
-            defaults.set(mode.rawValue, forKey: Key.mode)
-            defaults.set(configuredSeconds, forKey: Key.configuredSeconds)
-            defaults.set(currentSeconds, forKey: Key.currentSeconds)
-            defaults.set(state == .running && !pauseOnAppClose, forKey: Key.wasRunning)
-            defaults.set(Date().timeIntervalSince1970, forKey: Key.savedTimestamp)
-        } else {
-            defaults.removeObject(forKey: Key.hasPersisted)
-            defaults.removeObject(forKey: Key.mode)
-            defaults.removeObject(forKey: Key.configuredSeconds)
-            defaults.removeObject(forKey: Key.currentSeconds)
-            defaults.removeObject(forKey: Key.wasRunning)
-            defaults.removeObject(forKey: Key.savedTimestamp)
-        }
+        // V200 (#19): the Zeitmesser is NOT persisted. A relaunch starts a fresh, idle timer; a
+        // session that was running/paused when the app closed is deliberately forgotten.
+        defaults.removeObject(forKey: Key.hasPersisted)
+        defaults.removeObject(forKey: Key.mode)
+        defaults.removeObject(forKey: Key.configuredSeconds)
+        defaults.removeObject(forKey: Key.currentSeconds)
+        defaults.removeObject(forKey: Key.wasRunning)
+        defaults.removeObject(forKey: Key.savedTimestamp)
     }
 
     private func restorePersistedStateIfNeeded() {
-        guard defaults.bool(forKey: Key.hasPersisted) else {
-            mode = .timer
-            state = .idle
-            configuredSeconds = Self.defaultTimerSeconds
-            currentSeconds = Self.defaultTimerSeconds
-            shouldAutoShowOnLaunch = false
-            return
-        }
-        let rawMode = defaults.string(forKey: Key.mode) ?? ZeitmesserMode.timer.rawValue
-        mode = ZeitmesserMode(rawValue: rawMode) ?? .timer
-        let cfg = defaults.object(forKey: Key.configuredSeconds) as? Int ?? Self.defaultTimerSeconds
-        configuredSeconds = max(0, min(Self.maxSeconds, cfg))
-        let cur = defaults.object(forKey: Key.currentSeconds) as? Int ?? configuredSeconds
-        currentSeconds = max(0, min(Self.maxSeconds, cur))
-        let shouldContinueRunning = defaults.bool(forKey: Key.wasRunning) && !pauseOnAppClose
-        if shouldContinueRunning {
-            let savedTs = defaults.double(forKey: Key.savedTimestamp)
-            let elapsed = savedTs > 0 ? max(0, Int(floor(Date().timeIntervalSince1970 - savedTs))) : 0
-            state = .running
-            applyElapsedWallSeconds(elapsed)
-            if state == .running {
-                lastTickAnchor = CFAbsoluteTimeGetCurrent()
-                accumulatedFrac = 0
-                startTicking()
-            }
-            shouldAutoShowOnLaunch = true
-        } else {
-            state = .paused
-            shouldAutoShowOnLaunch = true
-        }
+        // V200 (#19): the Zeitmesser is deliberately NOT persisted. A relaunch always starts with a
+        // fresh, idle timer — a leftover running state from a previous session is never resumed
+        // (the old restore path could even re-open a window for a timer nobody started).
+        mode = .timer
+        state = .idle
+        configuredSeconds = Self.defaultTimerSeconds
+        currentSeconds = Self.defaultTimerSeconds
+        shouldAutoShowOnLaunch = false
     }
 
     private func notifyChanged() {
