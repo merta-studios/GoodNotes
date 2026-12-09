@@ -1682,6 +1682,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         didSet { updateFingerScrollViewTouchPolicy() }
     }
     private var strokeStart: TimeInterval = 0
+    /// V200 (#35): Pencil roll captured at the stroke's first sample. Tools that use Pencil
+    /// rotation but had no (or a disabled) hover preview never learned their orientation, so
+    /// their strokes used to start at an arbitrary roll. Subsequent roll DELTAS are now applied
+    /// relative to this baseline — the standard upright orientation stays the fallback.
+    private var rollBaselineAtStrokeStart: CGFloat? = nil
     private var lastEraserPoint: CGPoint?
     private var eraserDirtyRegion: CGRect = .null
     // inkLayerCount describes the retained pixels before the live erase began.
@@ -5927,6 +5932,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if !joinConnectedLines() { break }
             }
         }
+        // V200 (#35): Tape „Gerade Linie zeichnen" — converted ONLY on lift and only when the
+        // drawn line is approximately straight (like the text marker). The straightened ribbon
+        // keeps the geometry of the drawn start/end points; the ONE fixed rotation that makes it
+        // read as a straight strip is applied when rendering (see `straightTape` below).
+        if tool == .tape, penSettings.options(.tape).straightTape,
+           let index = page.strokes.indices.last,
+           page.strokes[index].shape == nil,
+           page.strokes[index].samples.count >= 3,
+           MarkerNib.isRoughlyStraightLine(samples: page.strokes[index].samples,
+                                           pageWidth: pageFrame.width,
+                                           pageHeight: pageFrame.height) {
+            page.strokes[index].appearance.straightTape = true
+            if legacyLiveStroke?.id == page.strokes[index].id {
+                legacyLiveStroke = page.strokes[index]
+            }
+        }
         // V189 (#3): "Gerade Linie zeichnen" only activates when the stroke is at least
         // roughly straight (curves, loops, and circles stay freehand!).
         if tool == .highlighter, penSettings.options(.marker).straightLine,
@@ -7917,9 +7938,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             let rolls: [CGFloat]
             if stroke.appearance.straightTape && positions.count > 1 {
-                let a = positions[0], b = positions[1]
-                let angle = atan2(b.y - a.y, b.x - a.x)
-                rolls = [angle, angle]
+                // V200 (#35): one constant rotation for the whole straight tape (hit-testing) —
+                // standard upright orientation plus the roll delta, matching the renderer.
+                let fixed = CGFloat.pi / 2 + (stroke.appearance.reactToRotation
+                    ? -CGFloat(stroke.samples.last?.roll ?? 0) : 0)
+                rolls = [fixed, fixed]
             } else {
                 rolls = TapeNib.stabilizedRolls(indices.map { i in
                     stroke.appearance.reactToRotation ? -CGFloat(stroke.samples[i].roll) : 0
@@ -25640,11 +25663,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 [rawPoints[0], rawPoints[rawPoints.count - 1]] : rawPoints
             let tapeRolls: [CGFloat]
             if appearance.straightTape && tapePoints.count > 1 {
-                // Straight tape always follows the LINE, not Pencil roll,
-                // regardless of the separate rotation preference.
-                let start = tapePoints[0], end = tapePoints[1]
-                let angle = atan2(end.y - start.y, end.x - start.x)
-                tapeRolls = [angle, angle]
+                // V200 (#35): the straightened tape keeps ONE and the same rotation for the whole
+                // ribbon — the standard upright orientation plus the Pencil roll DELTA since the
+                // stroke started (never a direction fitted to the drawn line).
+                let upright = CGFloat.pi / 2
+                let delta = appearance.reactToRotation
+                    ? -CGFloat(stroke.samples.last?.roll ?? 0) : 0
+                let fixed = upright + delta
+                tapeRolls = [fixed, fixed]
             } else { tapeRolls = TapeNib.stabilizedRolls(rolls) }
             let ribbon = TapeNib.sweptPath(points: tapePoints, height: max(8, width), rolls: tapeRolls)
             // V84: Revealed tape drops its shadow and turns semi-transparent.
@@ -25971,11 +25997,36 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         penSettings.options(.main).activeKind == "fountain") ? sqrt(raw) : raw
             return Double(pow(base, sensitivityGamma))
         }()
+        // V200 (#35): rotation deltas relative to the stroke's first roll (see helper above).
+        let adjustedRoll = rotationAdjustedRoll(roll, tool: tool)
         return StrokeSample(x: Double(p.x), y: Double(p.y),
                             time: max(0, touch.timestamp - strokeStart),
                             force: forceValue,
                             altitude: Double(touch.altitudeAngle),
-                            azimuth: Double(touch.azimuthAngle(in: self)), roll: roll)
+                            azimuth: Double(touch.azimuthAngle(in: self)), roll: adjustedRoll)
+    }
+
+    /// V200 (#35): Tools with `reactToRotation` that got NO stroke preview (either because the
+    /// preview is disabled for them or because the pencil started moving before hover could
+    /// appear) must fall back to the standard orientation. Only the roll DELTAS since the stroke
+    /// began are applied, so the first segment is upright instead of arbitrarily rotated.
+    private func rotationAdjustedRoll(_ rawRoll: Double, tool strokeTool: DrawingTool) -> Double {
+        guard let baseline = rollBaselineAtStrokeStart else { return rawRoll }
+        let reacts: Bool = {
+            switch strokeTool {
+            case .tape: return penSettings.options(.tape).reactToRotation
+            case .highlighter: return penSettings.options(.marker).reactToRotation
+            case .fineliner:
+                let opts = penSettings.options(.main)
+                return opts.subtype.fountainRotation
+            case .pencil, .drawShape, .eraser, .lasso: return false
+            }
+        }()
+        guard reacts else { return rawRoll }
+        let delta = rawRoll - Double(baseline)
+        // Wrap into ±180° so a full turn never flips the nib.
+        let wrapped = atan2(sin(delta), cos(delta))
+        return Double(wrapped)
     }
 
     private func trackPencilPose(_ touch: UITouch) {
@@ -25988,6 +26039,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if touch.type == .pencil {
                 currentNibRoll = touch.rollAngle
                 if abs(touch.rollAngle) > 0.001 { observedPencilRoll = true }
+                // V200 (#35): remember the very first roll of this stroke as the baseline.
+                if rollBaselineAtStrokeStart == nil, activePencil != nil {
+                    rollBaselineAtStrokeStart = touch.rollAngle
+                }
             }
         }
     }
@@ -26660,7 +26715,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                              speedEffect: subtype.speedEffect,
                              fountainRotation: subtype.fountainRotation,
                              markerOpacity: tool == .highlighter ? 0.66 : 1,
-                             straightTape: options.straightTape,
+                             // V200 (#35): never straighten the tape WHILE drawing. Like the text
+                             // marker, the straight line is only applied on lift, and then with
+                             // one fixed rotation instead of a rotation fitted to the line.
+                             straightTape: false,
                              straightMarker: options.straightLine,
                              pencilPressure: options.pencilPressure,
                              pencilTilt: options.pencilTilt,
@@ -27660,6 +27718,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 hoverGrainSequence &+= 1
                 updateHistoryButtons()
                 strokeStart = touch.timestamp
+                rollBaselineAtStrokeStart = nil
                 angleSnapDirection = nil
                 lastEraserPoint = nil
                 eraserDirtyRegion = .null
