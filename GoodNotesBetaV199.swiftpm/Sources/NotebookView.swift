@@ -12562,7 +12562,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             host.present(picker, animated: true)
         case .importFile:
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf, .image], asCopy: true)
+            // V200 (#26): the picker also accepts our own page file (.goodnotesadvanced).
+            let picker = UIDocumentPickerViewController(
+                forOpeningContentTypes: [.pdf, .image, GoodNotesAdvancedFile.contentType], asCopy: true)
             picker.allowsMultipleSelection = false
             picker.delegate = self
             picker.presentationController?.delegate = self
@@ -15712,11 +15714,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         overlay.onConfirm = { [weak self] request in
             guard let self else { return }
             switch request.format {
-            case .goodnotes, .goodnotesAdvanced:
+            case .goodnotes:
                 // V181 (#9): noch nicht verfügbar — Hinweis statt Export.
                 self.showNotice("GoodNotes-Export noch nicht verfügbar — bald verfügbar")
                 return
-            case .pdf, .image:
+            case .pdf, .image, .goodnotesAdvanced:
                 break
             }
             self.startExport(request: request)
@@ -15848,8 +15850,51 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             case .image:
                 self.exportImageStep(at: 0, indices: indices, box: box, baseName: baseName,
                                      request: request, dir: dir, progress: progress)
-            case .goodnotes, .goodnotesAdvanced:
+            case .goodnotesAdvanced:
+                // V200 (#26): own page file format (.goodnotesadvanced).
+                self.exportGoodNotesAdvancedPages(indices: indices, baseName: baseName,
+                                                  dir: dir, progress: progress)
+            case .goodnotes:
                 self.cleanupExport(dir: dir, progress: progress)
+            }
+        }
+    }
+
+    /// V200 (#26): writes the selected pages as a `.goodnotesadvanced` archive (own file format,
+    /// ZIP container with the app's page model, so ink/templates/text boxes survive exactly).
+    private func exportGoodNotesAdvancedPages(indices: [Int],
+                                              baseName: String,
+                                              dir: URL,
+                                              progress: ExportProgressOverlayView) {
+        progress.setProgress(fraction: 0.35, statusText: "Seiten werden gesichert…")
+        let source = exportSourcePages
+        let selected = indices.compactMap { source.indices.contains($0) ? source[$0] : nil }
+        guard !selected.isEmpty else {
+            showNotice("Keine Seiten zum Exportieren")
+            cleanupExport(dir: dir, progress: progress)
+            return
+        }
+        let url = dir.appendingPathComponent("\(baseName).\(GoodNotesAdvancedFile.fileExtension)")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var failure: String?
+            do {
+                try GoodNotesAdvancedFile.writeArchive(pages: selected, title: baseName, to: url)
+            } catch {
+                failure = "Datei konnte nicht erstellt werden"
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.exportSessionCancelled {
+                    self.cleanupExport(dir: dir, progress: progress)
+                    return
+                }
+                if let failure {
+                    self.showNotice(failure)
+                    self.cleanupExport(dir: dir, progress: progress)
+                    return
+                }
+                progress.setProgress(fraction: 1.0, statusText: "Fertig")
+                self.completeExport(urls: [url], dir: dir, progress: progress)
             }
         }
     }
@@ -30795,6 +30840,25 @@ extension NotebookView: PHPickerViewControllerDelegate,
                     (UTType(filenameExtension: ext)?.conforms(to: .pdf) == true) ||
                     hasPDFHeader
                 copiedInputs.append((data: data, isPDF: isPDFType, isGIF: false))
+            }
+            // V200 (#26): our own page archive -> insert its pages verbatim (ink & formatting kept).
+            if let advancedURL = urls.first(where: {
+                $0.pathExtension.lowercased() == GoodNotesAdvancedFile.fileExtension
+            }) {
+                guard let advancedPages = try? GoodNotesAdvancedFile.readPages(from: advancedURL),
+                      !advancedPages.isEmpty else {
+                    showNotice("Datei enthält keine lesbaren Seiten")
+                    return
+                }
+                beginGlobalLoadingOverlay()
+                DispatchQueue.main.async {
+                    self.insertNewPages(advancedPages, at: pageImport.position)
+                    DispatchQueue.main.async {
+                        self.endGlobalLoadingOverlay()
+                        self.showNotice("✓  \(advancedPages.count) Seite(n) hinzugefügt")
+                    }
+                }
+                return
             }
             guard !copiedInputs.isEmpty else {
                 showNotice("Datei konnte nicht importiert werden")

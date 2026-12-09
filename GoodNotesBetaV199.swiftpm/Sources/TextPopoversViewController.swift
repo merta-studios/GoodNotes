@@ -4704,7 +4704,9 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         let unavailableRowH: CGFloat = 56
         let showKeep = (selectedFormat == .pdf || selectedFormat == .image)
         let showZip = (selectedFormat == .image)
-        let showUnavailable = (selectedFormat == .goodnotes || selectedFormat == .goodnotesAdvanced)
+        // V200 (#26): .goodnotesAdvanced is a real, working export now — only .goodnotes stays
+        // unavailable, so its explanatory row is no longer shown for our own file type.
+        let showUnavailable = (selectedFormat == .goodnotes)
         var optionH: CGFloat = 0
         if showKeep { optionH += divH + rowH }
         if showZip { optionH += divH + rowH }
@@ -4898,7 +4900,7 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
             keepTemplate: keepTemplateSwitch.isOn,
             asZip: asZipSwitch.isOn,
             pageCount: selectedPageCount)
-        if selectedFormat == .pdf || selectedFormat == .image {
+        if selectedFormat == .pdf || selectedFormat == .image || selectedFormat == .goodnotesAdvanced {
             setExportInProgress(true)
         }
         onConfirm?(request)
