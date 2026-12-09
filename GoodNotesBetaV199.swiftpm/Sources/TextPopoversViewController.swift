@@ -7961,9 +7961,10 @@ final class SettingsModalOverlayView: UIView {
         setNeedsLayoutRefresh()
     }
 
+    /// `SettingsModalOverlayView` is a plain UIView (`view` is the route lookup here), so a
+    /// refresh only has to schedule its own next layout pass.
     private func setNeedsLayoutRefresh() {
         setNeedsLayout()
-        view.setNeedsLayout()
     }
 
     private func layoutHoverPreviewPage(in bounds: CGRect, pad: CGFloat, listW: CGFloat,
