@@ -3138,6 +3138,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if pageSize.width > 0 && inkLayerCount < 0 { rebuildInkLayers() }
         setNeedsDisplay()
         if window != nil {
+            // V200 (#38): A double-tap on the title bar can move the whole editor into a NEW
+            // window (multitasking). The old window's geometry survives on the paper stack, so
+            // re-prime it here — otherwise the page background and the passive pages stay blank
+            // until an unrelated scroll. Two passes: immediately, and once after the window has
+            // actually published its final bounds.
+            layoutIfNeeded()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil else { return }
+                self.setNeedsLayout()
+                self.layoutIfNeeded()
+                self.activePaperTemplateView.setNeedsDisplay()
+                self.syncFingerScrollViewGeometry()
+                self.updateVisiblePassivePages(forceRefresh: true)
+            }
             // V151 (#5): attach-time prime so the FIRST gesture after launch,
             // app switch, or a Stage Manager reconfiguration never reads stale
             // scroll/PencilKit/Metal geometry.
@@ -18234,6 +18248,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Only a real viewport/safe-area/sidebar change may alter the paper geometry.
         var didSizeChange = false
         var didChromeOnlyChange = false
+        // V200 (#38): iPadOS multitasking can hand us a new window size that lands BETWEEN two
+        // layout passes (double-tap on the title bar). If the pass that owns the change is
+        // interrupted — or the app is re-parented into a fresh window — the paper template,
+        // the passive pages and the Metal host used to keep their stale bounds and the page
+        // background (grid/lines) simply stayed blank. This watchdog detects that the applied
+        // geometry no longer matches the live bounds and forces one full, unanimated re-sync.
+        let livePaperNeedsResync: Bool = {
+            guard pageSize.width > 0.5, pageSize.height > 0.5,
+                  canvasRect.width > 1, canvasRect.height > 1 else { return false }
+            if canvasLayoutSize != bounds.size { return true }
+            let expected = displaySize(for: pages.indices.contains(activePageIndex)
+                                       ? pages[activePageIndex].template
+                                       : page.template)
+            if abs(activePaperSheet.frame.width - expected.width) > 0.75 ||
+               abs(activePaperSheet.frame.height - expected.height) > 0.75 { return true }
+            if abs(activePaperTemplateView.frame.width - expected.width) > 0.75 { return true }
+            return false
+        }()
+        if livePaperNeedsResync {
+            didSizeChange = true
+            lastVisibleBandKey = -1
+            activePaperTemplateView.setNeedsDisplay()
+            for (_, slot) in passivePageSlots { slot.setNeedsDisplay() }
+        }
         if sidebarTransitionLink == nil &&
            (canvasLayoutSize != bounds.size || canvasLayoutStatusInset != statusInset ||
             canvasLayoutBottomInset != safeAreaInsets.bottom ||
@@ -19048,6 +19086,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func switchActivePage(to newIndex: Int, scrollToVisible: Bool, suppressBridgeOverlay: Bool = false) {
+        // V200 (#37): a page jump can arrive while the document is mid-reload / a page list is
+        // being rebuilt — without pages there is nothing to switch to and indexing would trap.
+        guard !pages.isEmpty, bounds.width > 1, bounds.height > 1 else { return }
         let willScrollToVisible = scrollToVisible && pageSize.width > 0 && canvasRect.height > 0
         let clamped = max(0, min(pages.count - 1, newIndex))
         if clamped != activePageIndex {

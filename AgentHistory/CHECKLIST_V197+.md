@@ -47,6 +47,20 @@ Legende: ✅ im Code umgesetzt und gemergt · 🟡 teilweise · ⬜ offen
 | 30 | Standard-Cover-Vorlagen neu gestalten: gemeinsames Material-Finish (Lichtverlauf, Leinengewebe, geprägter Innenrand) + echter Buchrücken (weicher Schatten, Naht, Fadenstiche) | ✅ |
 | 12 | Speichersystem-Hinweise im Agent-File | ✅ (Agent18) |
 | 8 | Blockierendes dunkles Overlay + Apple-Spinner für lange Aktionen | ✅ |
+
+### Runde V200 — neue Punkte aus dem Warten (Nutzer, 09.12.)
+| # | Punkt | Status |
+|---|---|---|
+| 31 | Zoom-Ansicht: Zeichnen-und-Halten rastet beim Loslassen manchmal auf eine weit entfernte Linie ein | ⬜ |
+| 32 | Dynamische Kurven / eckige Kurven rasten zu früh ein; Einrasten soll auch von der Strichdicke abhängen | ⬜ |
+| 33 | Lasso-Farbwähler in der Lasso-Bar verändert einen Farb-Slot eines Stift-Tools — darf nicht passieren | ⬜ |
+| 34 | Erweiterte Strichvorschau-Einstellungen: Untermenü „Strichvorschau beim Hovern" (AN/AUS) + „Auftauchen" (Sofort/Verzögert/Langsam/Am Langsamsten/Erst nach erneutem Hover) + „Sichtbarkeit" (25/50/75/100 %) + „Nur mit bestimmten Werkzeugen" (Stift, Textmarker, Buntstift, Tape, Draw Shape, Formen, Laser) | ⬜ |
+| 35 | Tape „Gerade Linie zeichnen": erst nach dem Loslassen aus annähernd gerader Linie, immer gleiche Drehung; Rotations-Tool fällt ohne Strichvorschau auf Standardrotation zurück und nutzt danach die Delta-Drehung | ⬜ |
+| 36 | Drehen beim Verschieben mit dem Stift: doppelt so starke Stiftdrehung nötig (Einrasten unverändert), damit die Drehung nicht zappelt | ⬜ |
+| 37 | Crash: Bar 2 → „Mehr" → „Gehe zu Seite" | ⬜ |
+| 38 | Fenstergrößen-Änderung (Multitasking/Split View) wird manchmal nicht erkannt: Seitenhintergrund fehlt / Ansicht verbuggt | ⬜ |
+| 39 | Ausklappen/Einklappen-Icon in der Lasso-Bar (Notizzettel ausgewählt) zu groß, wird im Kreis geclippt | ⬜ |
+| 40 | Draw-Shape / Zeichnen-und-Halten-Erkennung insgesamt deutlich besser, auch erstes Unter-Tool des Formen-Modus | ⬜ |
 | 2 | Letzte Bestätigung am Gerät nötig (Füllung darf wirklich erst bei geschlossener Form erscheinen) | 🟡 Code fertig, Gerätetest offen |
 
 ## Arbeitsweise

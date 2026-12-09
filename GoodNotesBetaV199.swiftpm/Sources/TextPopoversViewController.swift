@@ -2779,10 +2779,10 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        isTearingDown = true
         if goToPageField.isFirstResponder {
             goToPageField.resignFirstResponder()
         }
+        isTearingDown = true
     }
 
     private var mainContentHeight: CGFloat {
@@ -3483,6 +3483,12 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         return true
     }
 
+    /// V200 (#37 crash): the field can end editing while the popover is already being torn
+    /// down (dismiss -> resign -> didEndEditing -> dismiss ...). Everything is resolved ONCE,
+    /// the dismiss is never re-entered, and the jump is deferred so it can never run in the
+    /// middle of the popover's own teardown or a half-applied page switch.
+    private var hasHandledGoToPage = false
+
     func textFieldDidEndEditing(_ textField: UITextField) {
         let raw = (textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
@@ -3490,9 +3496,18 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
             textField.text = ""
             return
         }
+        guard !hasHandledGoToPage else { return }
+        hasHandledGoToPage = true
+        textField.text = ""
+        let targetIndex = pageNumber - 1
+        let callback = onGoToPage
         if !isTearingDown {
+            isTearingDown = true
             PopoverChrome.dismiss(self)
-            onGoToPage?(pageNumber - 1)
+        }
+        // Next runloop: the bubble teardown owns this frame.
+        DispatchQueue.main.async {
+            callback?(targetIndex)
         }
     }
 
