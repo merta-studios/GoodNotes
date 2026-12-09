@@ -503,6 +503,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var isZoomAreaDrawing = false
     /// V200 (#31): Zoom Box captured when the Draw-&-Hold watchdog was armed.
     private var zoomRectAtHoldStart: CGRect = .null
+    // V205 (#31): Zoom mapping frozen for the WHOLE stroke. A box that settles or
+    // auto-advances mid-stroke re-mapped later samples through a different rect, tore
+    // the stroke apart, and the endpoint then snapped onto a line far away.
+    private var zoomRectAtStrokeStart: CGRect = .null
     /// V153: one-shot retry flag — a stroke-end box-visibility correction that
     /// was briefly blocked by a transient motion state retries once after it
     /// lands instead of being silently skipped.
@@ -26151,6 +26155,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func sample(_ touch: UITouch) -> StrokeSample {
         // V88 (#9): Use sub-pixel preciseLocation for lower jitter and tighter tip tracking.
+        // V205 (#31): snapshot the Zoom box on the first sample of the stroke so every
+        // sample of this stroke maps through the SAME rect.
+        if isZoomViewActive && isZoomAreaDrawing && zoomRectAtStrokeStart.isNull {
+            zoomRectAtStrokeStart = zoomViewState.zoomRectDoc
+        }
         let p = normalized(touch.preciseLocation(in: self))
         let roll: Double
         if #available(iOS 17.5, *) { roll = Double(touch.rollAngle) }
@@ -27839,6 +27848,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 holdTimer?.invalidate()
                 holdTimer = nil
                 zoomRectAtHoldStart = .null
+                // V205 (#31): fresh per-stroke Zoom mapping (see normalizedFromZoomAreaScreenPoint).
+                zoomRectAtStrokeStart = (isZoomViewActive && isZoomAreaDrawing)
+                    ? zoomViewState.zoomRectDoc : .null
                 pendingHistoryBefore = page.strokes
                 liveRawSamples.removeAll(keepingCapacity: true)
                 stabilizedSampleCount = 0
@@ -28523,6 +28535,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if !cancelled { drawPencil(touch, event: event, allowShapeHold: false) }
                 holdTimer?.invalidate()
                 holdTimer = nil
+                zoomRectAtStrokeStart = .null
                 activeRulerGuide = nil
                 let stalePrediction = clearPredictedGhost()
                 invalidateInk(stalePrediction)
@@ -32387,19 +32400,22 @@ extension NotebookView: UITextViewDelegate {
                 resultShape = DynamicCurveGeometry.fitDynamicCurve(
                     samples: freehandSamples,
                     startArrow: prefs.startArrowhead,
-                    endArrow: prefs.endArrowhead)
+                    endArrow: prefs.endArrowhead,
+                    strokeWidthMM: prefs.widthMM)
             case .angularLines:
                 resultShape = DynamicCurveGeometry.fitDynamicElbow(
                     samples: freehandSamples,
                     startArrow: prefs.startArrowhead,
-                    endArrow: prefs.endArrowhead)
+                    endArrow: prefs.endArrowhead,
+                    strokeWidthMM: prefs.widthMM)
             case .mixed:
                 let recognized = DynamicCurveGeometry.classifyMixedFormsStroke(
                     samples: freehandSamples,
                     pageWidth: pageFrame.width,
                     rounding: prefs.effectiveCornerRounding,
                     startArrow: prefs.startArrowhead,
-                    endArrow: prefs.endArrowhead)
+                    endArrow: prefs.endArrowhead,
+                    strokeWidthMM: prefs.widthMM)
                 if let s = recognized,
                    (s.kind == .circle || s.kind == .ellipse || s.kind == .rectangle || s.isClosed) {
                     finalAppearance.fillOpacity = prefs.effectiveFillOpacity
@@ -35874,8 +35890,14 @@ extension NotebookView: UITextViewDelegate {
         let area = zoomViewPanel.zoomArea.bounds
         let fx = localInZoom.x / max(1, area.width)
         let fy = localInZoom.y / max(1, area.height)
-        let docX = zoomViewState.zoomRectDoc.minX + fx * zoomViewState.zoomRectDoc.width
-        let docY = zoomViewState.zoomRectDoc.minY + fy * zoomViewState.zoomRectDoc.height
+        // V205 (#31): use the rect frozen at stroke start while a stroke is being
+        // recorded — the live box may settle/advance mid-stroke and would otherwise
+        // re-map later samples into a different doc position.
+        let docRect = (isZoomAreaDrawing && !zoomRectAtStrokeStart.isNull)
+            ? zoomRectAtStrokeStart
+            : zoomViewState.zoomRectDoc
+        let docX = docRect.minX + fx * docRect.width
+        let docY = docRect.minY + fy * docRect.height
         let pRects = zoomPageDocRects
         let pRect = pRects.indices.contains(activePageIndex)
             ? pRects[activePageIndex]
@@ -35895,6 +35917,8 @@ extension NotebookView: UITextViewDelegate {
         guard isZoomViewActive, !isReadOnlyMode, tool != .drawShape,
               !consumedWindowTouches.contains(touch) else { return }
         prepareZoomAreaForPencil()
+        // V205 (#31): freeze the (just prepared) mapping for this stroke.
+        zoomRectAtStrokeStart = zoomViewState.zoomRectDoc
         dismissAllOpenPopovers(animated: true, restorePreparedTool: false)
         if tool != .eraser {
             previewOverlay.layer.removeAllAnimations()
