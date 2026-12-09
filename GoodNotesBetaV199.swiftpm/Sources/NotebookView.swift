@@ -1624,6 +1624,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lastPinchDistance: CGFloat?
     private var canvasPinch: UIPinchGestureRecognizer?
     private let fingerScrollView = FingerCanvasScrollView()
+    /// V200 (#18): Apple-style, zoom-adaptive, draggable vertical scroll indicator on the right
+    /// edge of the visible paper (the native one never shows because we own the pan gesture).
+    private let pageScrollIndicator = PageScrollIndicatorView()
+    private var pageScrollIndicatorVisibleFraction: CGFloat = 1
+    private var pageScrollIndicatorProgress: CGFloat = 0
     // User-owned finger navigation. UIScrollView remains a clipping/layout
     // host; it is never allowed to drive the user's pan, zoom or rebound.
     private var ownedPan: UIPanGestureRecognizer?
@@ -2779,7 +2784,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.isOpaque = false
         fingerScrollView.contentInsetAdjustmentBehavior = .never
         fingerScrollView.showsHorizontalScrollIndicator = false
-        fingerScrollView.showsVerticalScrollIndicator = true
+        // V200 (#18): replaced by our own always-grabbable Apple scrollbar.
+        fingerScrollView.showsVerticalScrollIndicator = false
         fingerScrollView.delaysContentTouches = false
         fingerScrollView.clipsToBounds = true
         fingerScrollView.bounces = false
@@ -2940,6 +2946,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.panGestureRecognizer.isEnabled = false
         fingerScrollView.pinchGestureRecognizer?.isEnabled = false
         insertSubview(fingerScrollView, at: 0)
+        // V200 (#18): the draggable Apple scrollbar lives directly above the paper.
+        pageScrollIndicator.alpha = 0
+        pageScrollIndicator.onDragBegan = { [weak self] in
+            guard let self else { return }
+            self.cancelActiveScrollAnimationsForDocumentMutation()
+            self.beginOwnedNavigation()
+        }
+        pageScrollIndicator.onDragProgress = { [weak self] p in
+            self?.applyScrollIndicatorProgress(p)
+        }
+        pageScrollIndicator.onDragEnded = { [weak self] in
+            guard let self else { return }
+            self.updatePageScrollIndicator(flash: false)
+        }
+        insertSubview(pageScrollIndicator, aboveSubview: fingerScrollView)
         // V136: invisible animation surface. It never draws or receives
         // touches; it only lets Core Animation interpolate the visible paper
         // rectangle in the same transaction as the native scroll view.
@@ -18008,6 +18029,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !animatingTimerBar {
             layoutTimerBar(animated: false)
         }
+        // V200 (#18): keep the Apple scrollbar glued to the visible paper and zoom-adaptive.
+        updatePageScrollIndicator(flash: false)
         if openPopover != nil { positionPopover(animated: false) }
         if penPanel != nil { layoutPenPanel(animated: false) }
         if arrowheadBarPopover != nil { positionArrowheadBar() }
@@ -20087,6 +20110,59 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return UIEdgeInsets(top: finalTopY, left: leftInset, bottom: botY + activeKeyboardHeight, right: rightInset)
     }
 
+    // MARK: - V200 (#18) Apple-Scrollbar
+
+    /// Recomputes the thumb from the CURRENT live viewport. Called from layout, from every
+    /// scroll/zoom callback and after page mutations, so the bar is always zoom-adaptive.
+    func updatePageScrollIndicator(flash: Bool = true) {
+        guard canvasRect.width > 1, canvasRect.height > 1, pageSize.width > 0 else {
+            pageScrollIndicator.alpha = 0
+            return
+        }
+        pageScrollIndicator.frame = CGRect(x: canvasRect.maxX - 30, y: canvasRect.minY,
+                                           width: 30, height: canvasRect.height)
+        let z = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom * 1.2)
+        let total = max(1, documentLayout.contentSize.height * z)
+        let visible = max(1, canvasRect.height)
+        let fraction = min(1.0, visible / total)
+        let insets = fingerScrollView.contentInset
+        let minY = -insets.top
+        let maxY = max(minY, total + insets.bottom - visible)
+        let span = max(0.0001, maxY - minY)
+        let progress = min(1.0, max(0.0, (fingerScrollView.contentOffset.y - minY) / span))
+        // Only show a rail when the document is actually longer than the viewport.
+        let needed = total > visible + 4
+        pageScrollIndicator.isUserInteractionEnabled = needed
+        pageScrollIndicator.isHidden = !needed
+        guard needed else { return }
+        pageScrollIndicatorVisibleFraction = fraction
+        pageScrollIndicatorProgress = progress
+        pageScrollIndicator.update(visibleFraction: fraction, progress: progress)
+        if flash {
+            pageScrollIndicator.flash(hideAfter: 0.9)
+        } else if pageScrollIndicator.alpha < 0.05 {
+            // Drag ended / programmatic update: keep it visible briefly, then fade.
+            pageScrollIndicator.flash(hideAfter: 0.9)
+        }
+    }
+
+    /// Drag on the rail → move the paper 1:1. Uses the same clamped offset machinery as the
+    /// hand-written pan, so the indicator and the document can never desynchronise.
+    private func applyScrollIndicatorProgress(_ progress: CGFloat) {
+        guard canvasRect.height > 1 else { return }
+        let z = min(max(effectiveMinimumZoom, fingerScrollView.zoomScale), effectiveMaximumZoom * 1.2)
+        let total = max(1, documentLayout.contentSize.height * z)
+        let insets = fingerScrollView.contentInset
+        let minY = -insets.top
+        let maxY = max(minY, total + insets.bottom - canvasRect.height)
+        let targetY = minY + (maxY - minY) * min(1.0, max(0.0, progress))
+        let target = CGPoint(x: fingerScrollView.contentOffset.x, y: targetY)
+        applyOwnedFrame(offset: target, zoom: fingerScrollView.zoomScale)
+        pageScrollIndicatorProgress = progress
+        pageScrollIndicator.update(visibleFraction: pageScrollIndicatorVisibleFraction,
+                                   progress: progress)
+    }
+
     private func clampedFingerOffset(_ offset: CGPoint, for insets: UIEdgeInsets,
                                      zoomScale: CGFloat) -> CGPoint {
         let docSize = documentLayout.contentSize
@@ -21220,11 +21296,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
         updateActivePageFocusDuringScroll()
         if isZoomViewActive { syncZoomOverviewOverlay() }
+        // V200 (#18): every scroll tick keeps the Apple scrollbar in sync and visible.
+        updatePageScrollIndicator(flash: true)
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         guard scrollView === fingerScrollView, !ownedApplyingFrame,
               !syncingFingerScrollView else { return }
+        // V200 (#18): the thumb length is `visible / total`, so it must follow the zoom live.
+        updatePageScrollIndicator(flash: true)
         if ownedNavigationActive || ownedMotionLink != nil || ownedGlideLink != nil { return }
         resumeLiveFingerMotionIfNeeded()
         // V137: UIKit reports the final zoom while Core Animation animates the
@@ -32879,6 +32959,12 @@ extension NotebookView: UITextViewDelegate {
             insertSubview(previewOverlay, aboveSubview: canvasTopAnchor)
         }
         var upperChromeAnchor: UIView = (previewOverlay.superview === self) ? previewOverlay : canvasTopAnchor
+        // V200 (#18): the scrollbar must never be covered by the paper or the Metal layer,
+        // but toolbars/popovers stay above it so it can't overlap their hit areas.
+        if pageScrollIndicator.superview === self {
+            insertSubview(pageScrollIndicator, aboveSubview: upperChromeAnchor)
+            upperChromeAnchor = pageScrollIndicator
+        }
         let chromeViews: [UIView] = [
             floatingBar,
             compactStickyBar3,
