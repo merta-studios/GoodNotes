@@ -166,9 +166,8 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
             boundingBox: CGSize(width: 220, height: 280),
             scale: scale
         )
-        let coverSub = selectedCover.isNoCover
-            ? "Ohne Umschlag"
-            : "\(selectedCover.title) · \(selectedCover.paperSize.title)"
+        // V209 (#27): bottom label shows ONLY what it is (like heroBottomTypeLabel).
+        let coverSub = selectedCover.isNoCover ? "Ohne Umschlag" : selectedCover.title
         coverChoiceCard.update(image: coverImg, subtitle: coverSub)
 
         let paperImg = PageTemplateRenderer.previewImage(
@@ -177,7 +176,7 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
             scale: scale
         )
         let paperName = selectedPaperTemplate.customTitle ?? selectedPaperTemplate.pattern.title
-        let paperSub = "\(paperName) · \(selectedPaperTemplate.paperSize.title)"
+        let paperSub = paperName
         paperChoiceCard.update(image: paperImg, subtitle: paperSub)
     }
 
@@ -459,114 +458,136 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
     }
 }
 
+/// V209 (#27): the two choice cards are redesigned to EXACTLY match the template
+/// window's top-left hero preview — caption ABOVE („Umschlag“/„Papier“), fitted
+/// preview with the identical shadow on the identical gray hero in the middle,
+/// template type BELOW (e.„Leer“) — no chevron, gray hover/press feedback
+/// („Klick/Hover grau“), compact preview capped at 176×204 like the reference.
 private final class NotebookChoiceCard: UIControl {
-    private let bgCard = UIView()
+    private let heroCard = UIView()
     private let previewShadow = UIView()
     private let previewImage = UIImageView()
-    private let titleLabel = UILabel()
-    private let subtitleLabel = UILabel()
-    private let chevronView = UIImageView()
+    private let captionLabel = UILabel()
+    private let typeLabel = UILabel()
+
+    /// Same gray as MoreTemplatesOverlayView.heroGrayColor.
+    private var heroGray: UIColor {
+        UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 0.145, alpha: 1)
+                : UIColor(white: 0.945, alpha: 1)
+        }
+    }
 
     init(title: String) {
         super.init(frame: .zero)
-        bgCard.backgroundColor = AppTheme.modeRest
-        bgCard.layer.cornerRadius = 22
-        bgCard.layer.cornerCurve = .continuous
-        bgCard.layer.borderWidth = 0.8
-        bgCard.layer.borderColor = AppTheme.border.cgColor
-        bgCard.isUserInteractionEnabled = false
-        addSubview(bgCard)
+        heroCard.backgroundColor = heroGray
+        heroCard.layer.cornerRadius = 22
+        heroCard.layer.cornerCurve = .continuous
+        heroCard.isUserInteractionEnabled = false
+        addSubview(heroCard)
 
         previewShadow.isUserInteractionEnabled = false
         previewShadow.layer.shadowColor = UIColor.black.cgColor
-        previewShadow.layer.shadowOpacity = 0.18
-        previewShadow.layer.shadowRadius = 12
-        previewShadow.layer.shadowOffset = CGSize(width: 0, height: 6)
+        previewShadow.layer.shadowOpacity = 0.16
+        previewShadow.layer.shadowRadius = 11
+        previewShadow.layer.shadowOffset = CGSize(width: 0, height: 4)
         addSubview(previewShadow)
 
-        previewImage.contentMode = .scaleToFill
-        previewImage.layer.cornerRadius = 10
-        previewImage.layer.cornerCurve = .continuous
+        previewImage.contentMode = .scaleAspectFit
+        previewImage.layer.cornerRadius = 8
         previewImage.clipsToBounds = true
-        previewImage.layer.borderWidth = 0.6
-        previewImage.layer.borderColor = UIColor.black.withAlphaComponent(0.10).cgColor
         previewShadow.addSubview(previewImage)
 
-        titleLabel.text = title
-        titleLabel.font = AppTheme.futuraDemi(17.5)
-        titleLabel.textColor = AppTheme.ink
-        titleLabel.textAlignment = .center
-        titleLabel.isUserInteractionEnabled = false
-        addSubview(titleLabel)
+        captionLabel.text = title
+        captionLabel.font = AppTheme.futuraMedium(12.5)
+        captionLabel.textColor = AppTheme.muted
+        captionLabel.textAlignment = .center
+        captionLabel.isUserInteractionEnabled = false
+        addSubview(captionLabel)
 
-        subtitleLabel.font = AppTheme.futuraMedium(13)
-        subtitleLabel.textColor = .secondaryLabel
-        subtitleLabel.textAlignment = .center
-        subtitleLabel.lineBreakMode = .byTruncatingTail
-        subtitleLabel.isUserInteractionEnabled = false
-        addSubview(subtitleLabel)
+        typeLabel.font = AppTheme.futuraMedium(12.5)
+        typeLabel.textColor = AppTheme.muted
+        typeLabel.textAlignment = .center
+        typeLabel.lineBreakMode = .byTruncatingTail
+        typeLabel.adjustsFontSizeToFitWidth = true
+        typeLabel.minimumScaleFactor = 0.8
+        typeLabel.isUserInteractionEnabled = false
+        addSubview(typeLabel)
 
-        chevronView.image = UIImage(systemName: "chevron.right.circle.fill",
-                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .medium))
-        chevronView.tintColor = AppTheme.penSelection.withAlphaComponent(0.85)
-        chevronView.contentMode = .scaleAspectFit
-        chevronView.isUserInteractionEnabled = false
-        addSubview(chevronView)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.heroCard.backgroundColor = self.heroGray
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(title:)") }
 
     override var isHighlighted: Bool {
         didSet {
-            UIView.animate(withDuration: 0.18, delay: 0,
-                           usingSpringWithDamping: 0.76, initialSpringVelocity: 0,
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           usingSpringWithDamping: 0.78, initialSpringVelocity: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.96, y: 0.96) : .identity
-                self.bgCard.layer.borderColor = self.isHighlighted
-                    ? AppTheme.penSelection.cgColor
-                    : AppTheme.border.cgColor
+                let dark = self.traitCollection.userInterfaceStyle == .dark
+                if self.isHighlighted {
+                    self.heroCard.backgroundColor = dark
+                        ? UIColor(white: 0.21, alpha: 1)
+                        : UIColor(white: 0.865, alpha: 1)
+                } else {
+                    self.heroCard.backgroundColor = self.heroGray
+                }
+                self.transform = self.isHighlighted
+                    ? CGAffineTransform(scaleX: 0.97, y: 0.97) : .identity
             }
         }
     }
 
     func update(image: UIImage, subtitle: String) {
         previewImage.image = image
-        subtitleLabel.text = subtitle
+        typeLabel.text = subtitle
         setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        bgCard.frame = bounds
+        heroCard.frame = bounds
         let w = bounds.width
         let h = bounds.height
-        let footerH: CGFloat = 68
-        let area = CGRect(x: 24, y: 24, width: max(40, w - 48), height: max(60, h - footerH - 32))
+
+        // Exact reference block: caption 20 + gap 8 + preview + gap 10 + type 18.
+        let capH: CGFloat = 20
+        let typeH: CGFloat = 18
+        let topPad: CGFloat = 24
+        let bottomPad: CGFloat = 22
+        captionLabel.frame = CGRect(x: 12, y: topPad, width: w - 24, height: capH)
+        let typeY = h - bottomPad - typeH
+        typeLabel.frame = CGRect(x: 12, y: typeY, width: w - 24, height: typeH)
+
+        let area = CGRect(x: 16, y: topPad + capH + 8,
+                          width: max(40, w - 32),
+                          height: max(40, typeY - 10 - (topPad + capH + 8)))
+        // Compact fitted preview — capped exactly like the reference (176×204).
+        let maxBoxW = min(176, area.width)
+        let maxBoxH = min(204, area.height)
         if let sz = previewImage.image?.size, sz.width > 0, sz.height > 0 {
             let ratio = sz.width / sz.height
-            var fw = area.width
+            var fw = maxBoxW
             var fh = fw / ratio
-            if fh > area.height {
-                fh = area.height
+            if fh > maxBoxH {
+                fh = maxBoxH
                 fw = fh * ratio
             }
             previewShadow.frame = CGRect(
                 x: round(area.minX + (area.width - fw) * 0.5),
                 y: round(area.minY + (area.height - fh) * 0.5),
-                width: round(fw), height: round(fh)
-            )
+                width: round(fw), height: round(fh))
         } else {
-            previewShadow.frame = area
+            previewShadow.frame = CGRect(
+                x: round(area.midX - maxBoxW * 0.5),
+                y: round(area.midY - maxBoxH * 0.5),
+                width: maxBoxW, height: maxBoxH)
         }
         previewImage.frame = previewShadow.bounds
-        previewShadow.layer.shadowPath = UIBezierPath(roundedRect: previewShadow.bounds, cornerRadius: 10).cgPath
-
-        let ty = h - footerH + 6
-        let fitW = ceil(titleLabel.sizeThatFits(CGSize(width: w - 48, height: 24)).width)
-        let groupW = fitW + 6 + 20
-        let gx = round((w - groupW) * 0.5)
-        titleLabel.frame = CGRect(x: gx, y: ty, width: fitW, height: 24)
-        chevronView.frame = CGRect(x: titleLabel.frame.maxX + 6, y: ty + 2, width: 20, height: 20)
-        subtitleLabel.frame = CGRect(x: 16, y: titleLabel.frame.maxY + 4, width: w - 32, height: 18)
+        previewShadow.layer.shadowPath = UIBezierPath(
+            roundedRect: previewShadow.bounds, cornerRadius: 8).cgPath
     }
 }

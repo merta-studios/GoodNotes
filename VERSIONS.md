@@ -1,4 +1,10 @@
-**Aktuelle Version: 208** (`VERSION` ist maßgeblich). **Export-Fenster-Logos (#25/#24), Home-Kachel Hover/Klick (#12), Notizbuch-Erstellen-Fenster notiert (#27)** — Runde 8 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+**Aktuelle Version: 209** (`VERSION` ist maßgeblich). **Notizbuch-Erstellen-Fenster (#27) exakt nach Vorlagen-Fenster-Design** — Runde 9 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+
+**#27 Notizbuch-Erstellen-Fenster:** Nutzer-Vorgabe: „die beiden müssen wirklich exakt so designt sein wie im Vorlagen-Fenster oben links die Vorschau. Auch mit Papier drüber stehend und darunter, was es ist, also zum Beispiel Leer." **Fix V209:** Die Umschlag-/Papier-Kacheln sind jetzt die Hero-Vorschau des Vorlagen-Fensters: Caption OBEN (`futuraMedium 12.5`, muted), kompakte fitted Vorschau (max 176×204, Schatten 0.16/11/4, radius 8) auf exakt demselben Grau (`white 0.945` hell / `0.145` dunkel), Typ-Name UNTEN (nur der Name wie `heroBottomTypeLabel`, z. B. „Leer"). Chevron raus, Hover/Klick grau (0.865/0.21), Untertitel = reiner Typ-Name.
+
+Kein iPad-Laufzeittest — Gerätebestätigung am Ende (Nutzer-Wunsch).
+
+**Version 208** (`VERSION` ist maßgeblich). **Export-Fenster-Logos (#25/#24), Home-Kachel Hover/Klick (#12), Notizbuch-Erstellen-Fenster notiert (#27)**.
 
 **#25/#24 Export-Fenster-Logos:** Nutzer-Vorgabe: „im Export-Fenster gibt es ja GoodNotes und GoodNotes Advanced. Das normale GoodNotes bekommt das blaue und GoodNotes Advanced bekommt das grüne Logo." **Fix V208:** neues Asset `GoodNotesLogo` (blaues `IMG_9667`, 256/512/768) plus bestehendes `AppLogo` (grün `634FB38A`) werden in den Format-Karten verwendet; nicht gewähltes Icon grau (Saturation-Blend), Icon-Größe 28 pt.
 
