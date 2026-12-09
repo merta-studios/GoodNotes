@@ -54,8 +54,7 @@ enum BlattwerkChevron {
                       lineWidth: CGFloat = 1.7,
                       color: UIColor = .white) -> UIImage {
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
-        return renderer.image { ctx in
-            let c = ctx.cgContext
+        return renderer.image { _ in
             // Chevron occupies the middle ~58% so it optically matches SF Symbol padding.
             let span = size * 0.29
             let centre = CGPoint(x: size * 0.5, y: size * 0.5)

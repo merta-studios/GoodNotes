@@ -12060,8 +12060,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                              menuFor configuration: UIEditMenuConfiguration,
                              suggestedActions: [UIMenuElement]) -> UIMenu? {
         if !selectedIDs.isEmpty { return selectionActionsMenu() }
+        // V197 (#21): NOTE — a bare `canPaste` here resolves to `UIPasteConfigurationSupporting`'s
+        // `canPaste(_:)` method reference, not a Bool! Compute it explicitly.
+        let clipboardHasInk = !clipboard.isEmpty ||
+            SystemClipboard.shared.currentPayload()?.kind == .ink
         let paste = UIAction(title: "Einsetzen", image: UIImage(systemName: "doc.on.clipboard"),
-                             attributes: canPaste ? [] : [.disabled]) { [weak self] _ in
+                             attributes: clipboardHasInk ? [] : [.disabled]) { [weak self] _ in
             guard let self, !self.clipboard.isEmpty else { return }
             self.pasteMenuVisible = false
             self.select(.lasso)
