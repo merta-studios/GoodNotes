@@ -53,3 +53,5 @@ Legende: ✅ im Code umgesetzt und gemergt · 🟡 teilweise · ⬜ offen
 - Pro Runde: implementieren → `check_version.py` + `check_geometry.py` + Klammerbilanz → PR → CI (0 Fehler) → `gh pr merge` → ggf. IPA-Trigger.
 - Version +1 pro Runde, Projektordner `GoodNotesBetaVNNN.swiftpm`.
 - Nichts als „erledigt" melden, ohne den Code gelesen zu haben.
+
+- Runde V199-Nacharbeit (PR #302): #22, #10, #27, #29, #30 erledigt; zusätzlich #29-CI-Fix. CI-Status je Commit grün (außer `probe`).
