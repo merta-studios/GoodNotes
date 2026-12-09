@@ -1701,6 +1701,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let brushHoverForce: CGFloat = 0
     private var previewTargetVisible = false
     private var hoverFadeInInFlight = false
+    /// V200 (#34): „Auftauchen" — pending reveal after the configured hover delay.
+    private var hoverShowWorkItem: DispatchWorkItem?
+    /// V200 (#34): position at which the pending reveal was scheduled (movement cancels it).
+    private var hoverShowPendingPoint: CGPoint = .zero
+    /// V200 (#34): „Erst nach erneutem Hover" — true while the pencil has left hover once.
+    private var hoverLeftSinceLastReveal = false
     private var shadowTargetVisible = false
     private var hoverExpiry: Timer?
     private var shadowContact = false
@@ -28687,6 +28693,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .ended, .cancelled, .failed:
             hoverRevealWorkItem?.cancel()
             hoverRevealWorkItem = nil
+            // V200 (#34): leaving hover arms the „Erst nach erneutem Hover" mode.
+            hoverShowWorkItem?.cancel()
+            hoverShowWorkItem = nil
+            hoverLeftSinceLastReveal = true
             lastAirborneHoverPoint = nil
             lastAirborneHoverTime = 0
             lastAirborneStillTime = 0
@@ -28838,7 +28848,36 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             : .null
         let inZoomArea = isZoomViewActive && !zoomAreaRectInSelf.isNull &&
             zoomAreaRectInSelf.contains(previewPosition) && tool != .drawShape
-        let hoverPreviewEnabled = AppSettingsStore.shared.pencilHoverToolPreviewEnabled
+        let settings = AppSettingsStore.shared
+        let hoverPreviewEnabled = settings.pencilHoverToolPreviewEnabled
+        // V200 (#34): which tool would draw the preview? Needed for the tool filter and for
+        // the visibility (opacity) that only affects the main pen, Draw Shape and the Forms tool.
+        let hoverPreviewToolKind: HoverPreviewTool? = {
+            if formsHoverDot { return .forms }
+            switch preparedTool {
+            case .forms: return .forms
+            case .laser: return .laser
+            case .text, .stickers, .images, .note, .table: return nil
+            case .none: break
+            }
+            switch tool {
+            case .fineliner: return .pen
+            case .highlighter: return .highlighter
+            case .pencil: return .crayon
+            case .tape: return .tape
+            case .drawShape: return .drawShape
+            case .eraser, .lasso: return nil
+            }
+        }()
+        let hoverToolAllowed = settings.hoverPreviewAllowed(for: hoverPreviewToolKind)
+        // Only the main pen, Draw Shape and Forms follow the „Sichtbarkeit" slider.
+        let hoverVisibilityTool: Bool = {
+            switch hoverPreviewToolKind {
+            case .pen, .drawShape, .forms: return true
+            default: return false
+            }
+        }()
+        let hoverVisibility = hoverVisibilityTool ? settings.hoverPreviewVisibility : 1.0
         let allowedPreviewSurface = isZoomViewActive
             ? (inZoomArea && !formsHoverDot)
             : containsPage(previewPosition)
@@ -28867,10 +28906,58 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let effectiveAllowedSurface = isZoomViewActive
             ? (inFocusedZoomPage && !formsHoverDot)
             : allowedPreviewSurface
-        let showPreview = ((preparedTool == nil && tool != .lasso) || formsHoverDot) &&
+        // V200 (#34): „Auftauchen" — an erased DOT never waits, a stroke preview does.
+        let appearance = settings.hoverPreviewAppearance
+        let eraserPreview = (activePencil != nil && tool == .eraser)
+        let rawShowPreview = ((preparedTool == nil && tool != .lasso) || formsHoverDot) &&
             !suppressPreview && effectiveAllowedSurface &&
-            ((activePencil != nil && tool == .eraser) ||
+            (eraserPreview ||
              (hoverPreviewEnabled && hoverActive && !anyCanvasDrawTouch))
+        let gatePassed = rawShowPreview && (eraserPreview || hoverToolAllowed)
+        // Immediate reveal is the default; the delayed variants hold the preview back until the
+        // pencil has hovered still for the configured time at (almost) the same spot.
+        var revealAllowed = true
+        if gatePassed && !eraserPreview {
+            switch appearance {
+            case .immediate:
+                revealAllowed = true
+                hoverShowWorkItem?.cancel()
+                hoverShowWorkItem = nil
+            case .onSecondHover:
+                revealAllowed = hoverLeftSinceLastReveal
+            case .delayed, .slow, .slowest:
+                if previewTargetVisible {
+                    revealAllowed = true
+                    hoverShowWorkItem?.cancel()
+                    hoverShowWorkItem = nil
+                } else {
+                    revealAllowed = false
+                    let stillLongEnough = lastAirborneStillTime > 0 &&
+                        (CACurrentMediaTime() - lastAirborneStillTime) >= appearance.delay
+                    if stillLongEnough {
+                        revealAllowed = true
+                    } else if hoverShowWorkItem == nil {
+                        let target = previewPosition
+                        hoverShowPendingPoint = target
+                        let item = DispatchWorkItem { [weak self] in
+                            guard let self else { return }
+                            self.hoverShowWorkItem = nil
+                            guard self.hoverActive, !self.previewTargetVisible else { return }
+                            guard hypot(self.hoverOverlay.location.x - target.x,
+                                        self.hoverOverlay.location.y - target.y) < 6 else { return }
+                            self.updateHoverCursor(updateLaser: false)
+                        }
+                        hoverShowWorkItem = item
+                        DispatchQueue.main.asyncAfter(deadline: .now() + appearance.delay, execute: item)
+                    }
+                }
+            }
+        }
+        if !gatePassed {
+            hoverShowWorkItem?.cancel()
+            hoverShowWorkItem = nil
+        }
+        let showPreview = gatePassed && revealAllowed
         if showPreview {
             previewOverlay.location = previewPosition
             // V119: the hover ring belongs to the sheet, so it uses the same presentation rect as
@@ -28949,15 +29036,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             hoverFadeInInFlight = false
         } else if showPreview {
             previewTargetVisible = true
-            if previewOverlay.alpha < 0.999 && !hoverFadeInInFlight {
+            // V200 (#34): a real reveal resets „Erst nach erneutem Hover".
+            hoverLeftSinceLastReveal = false
+            // V200 (#34): „Sichtbarkeit" dims the hover dot for pen / Draw Shape / Forms.
+            let targetAlpha: CGFloat = eraserPreview ? 1 : max(0.05, hoverVisibility)
+            if previewOverlay.alpha < targetAlpha - 0.001 && !hoverFadeInInFlight {
                 // V184 (#8): Immediate smooth ease-out opacity fade-in right on stroke lift.
                 hoverFadeInInFlight = true
                 UIView.animate(withDuration: 0.28, delay: 0,
                                options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
-                    self.previewOverlay.alpha = 1
+                    self.previewOverlay.alpha = targetAlpha
                 } completion: { _ in
                     self.hoverFadeInInFlight = false
                 }
+            } else if previewOverlay.alpha > targetAlpha + 0.001 && !hoverFadeInInFlight {
+                previewOverlay.alpha = targetAlpha
             }
         } else if previewTargetVisible || previewOverlay.alpha > 0.001 {
             // V180: Gentle fade-out when the hover simply left the surface.
