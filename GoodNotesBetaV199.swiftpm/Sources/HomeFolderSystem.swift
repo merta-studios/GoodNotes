@@ -2437,6 +2437,8 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
     private var isMetaPressed = false
     private var loadedRevision: UInt64 = 0
     private var loadedHasCover: Bool = false
+    /// V200 (#10): cached "is the cover light?" answer for the favourite star tint.
+    private var starBackdropLightCache: Bool?
 
     init(document: HomeDocumentItem) {
         self.document = document
@@ -2488,6 +2490,9 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         previewClipView.backgroundColor = .white
         previewClipView.layer.cornerRadius = 8.5
         previewClipView.layer.cornerCurve = .continuous
+        // V200 (#10): a notebook is bound on the left — only the two right corners are rounded,
+        // the two left corners stay square (this is also where the page shadow falls).
+        previewClipView.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         previewClipView.clipsToBounds = true
         previewClipView.layer.borderWidth = 0.65
         previewClipView.isUserInteractionEnabled = false
@@ -2581,7 +2586,9 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
             previewImageView.image = cached
             loadedRevision = rev
             loadedHasCover = hasCover
+            starBackdropLightCache = nil
             placeholderSpinner.stopAnimating()
+            refreshFavoriteArtwork()
             return
         }
         if !force && loadedRevision == rev && loadedHasCover == hasCover && previewImageView.image != nil {
@@ -2597,6 +2604,8 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
                 self.previewImageView.image = image
                 self.loadedRevision = rev
                 self.loadedHasCover = hasCover
+                self.starBackdropLightCache = nil
+                self.refreshFavoriteArtwork()
             }
         }
     }
@@ -2625,11 +2634,41 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
                 ?? UIImage(systemName: "star.fill")?.withTintColor(.systemYellow, renderingMode: .alwaysOriginal)
             favoriteIconView.alpha = 1.0
         } else {
-            let name = dark ? "B02FavoriteStarOpenWhite" : "B02FavoriteStarOpenBlack"
+            // V200 (#10): the outline star must stay legible on ANY cover — it picks white or black
+            // from the pixels actually sitting underneath it, not just from the app's colour scheme.
+            let lightBackdrop = starBackdropIsLight() ?? !dark
+            let name = lightBackdrop ? "B02FavoriteStarOpenBlack" : "B02FavoriteStarOpenWhite"
             favoriteIconView.image = BlattwerkArtwork.fixed(name, traits: traitCollection)
-                ?? UIImage(systemName: "star")?.withTintColor(dark ? .white : .black, renderingMode: .alwaysOriginal)
-            favoriteIconView.alpha = 0.56
+                ?? UIImage(systemName: "star")?.withTintColor(lightBackdrop ? .black : .white,
+                                                              renderingMode: .alwaysOriginal)
+            favoriteIconView.alpha = 0.82
         }
+    }
+
+    /// Average luminance of the cover area behind the star (top-right ~30 % × 30 % of the card).
+    /// `nil` while no thumbnail has been decoded yet.
+    private func starBackdropIsLight() -> Bool? {
+        if let cached = starBackdropLightCache { return cached }
+        guard let image = previewImageView.image, let cg = image.cgImage else { return nil }
+        let w = CGFloat(cg.width), h = CGFloat(cg.height)
+        guard w > 2, h > 2 else { return nil }
+        // The preview uses `.scaleAspectFill`, so the visible slice is centred — approximate the
+        // star region by the top-right corner of the whole bitmap (cover art is mostly uniform there).
+        let sampleW = max(1, Int(w * 0.30))
+        let sampleH = max(1, Int(h * 0.30))
+        let rect = CGRect(x: Int(w) - sampleW, y: 0, width: sampleW, height: sampleH)
+        guard let crop = cg.cropping(to: rect) else { return nil }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let space = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8,
+                                  bytesPerRow: 4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let lum = 0.299 * CGFloat(pixel[0]) / 255 + 0.587 * CGFloat(pixel[1]) / 255 + 0.114 * CGFloat(pixel[2]) / 255
+        let isLight = lum > 0.58
+        starBackdropLightCache = isLight
+        return isLight
     }
 
     private func updateSelectionBadge(animated: Bool) {
@@ -2759,10 +2798,9 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         )
         previewShadowHost.bounds = CGRect(x: 0, y: 0, width: cardW, height: cardH)
         previewShadowHost.center = localCenter
-        previewShadowHost.layer.shadowPath = UIBezierPath(
-            roundedRect: CGRect(x: 2, y: 1, width: cardW + 2.5, height: cardH - 1),
-            cornerRadius: 8.5
-        ).cgPath
+        // V200 (#10): shadow silhouette matches the bound-left / rounded-right cover shape.
+        previewShadowHost.layer.shadowPath = Self.boundCoverPath(
+            CGRect(x: 2, y: 1, width: cardW + 2.5, height: cardH - 1), radius: 8.5).cgPath
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         pageEdgeDepthLayer.frame = CGRect(x: cardW - 5, y: 3, width: 7.5, height: max(12, cardH - 6))
@@ -2771,11 +2809,12 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         previewImageView.frame = previewClipView.bounds
         placeholderSpinner.center = CGPoint(x: cardW * 0.5, y: cardH * 0.5)
 
-        // V190 (#9/#13): ~2× larger favorite star shifted further DOWN & LEFT, ZERO animation!
+        // V200 (#10): the star hugs the top-right corner of the cover as tightly as the tap target
+        // allows (never floating around the card), so it reads as part of the notebook.
         let starBtnSide: CGFloat = 38
-        let starIconSide: CGFloat = 31
-        let starX = max(2, min(w - starBtnSide - 2, cardX + cardW - starBtnSide - 4))
-        let starY = max(2, cardY + 10)
+        let starIconSide: CGFloat = 29
+        let starX = max(2, min(w - starBtnSide - 2, cardX + cardW - starBtnSide - 1))
+        let starY = max(2, cardY - 3)
         favoriteButton.frame = CGRect(x: starX, y: starY, width: starBtnSide, height: starBtnSide)
         favoriteIconView.transform = .identity
         favoriteIconView.frame = CGRect(
@@ -2817,6 +2856,22 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
             width: chevronW,
             height: 11
         )
+    }
+
+    /// V200 (#10): rectangle with square LEFT corners and rounded RIGHT corners.
+    static func boundCoverPath(_ rect: CGRect, radius: CGFloat) -> UIBezierPath {
+        let p = UIBezierPath()
+        let r = min(radius, min(rect.width, rect.height) * 0.5)
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY + r),
+                       controlPoint: CGPoint(x: rect.maxX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX - r, y: rect.maxY),
+                       controlPoint: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        p.close()
+        return p
     }
 
     @objc private func previewTouchDown() {
