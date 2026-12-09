@@ -2968,6 +2968,14 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
                 .font: AppTheme.futuraMedium(14.5)
             ]
         )
+        // V200 (#24): the panel moves up so the file-name field is never hidden by the keyboard.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardWillChange(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardWillHide(_:)),
+            name: UIResponder.keyboardWillHideNotification, object: nil)
+
         let kbBar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 42))
         kbBar.items = [
             UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
@@ -4084,6 +4092,9 @@ private final class ExportFormatOptionCard: UIControl {
 
     private let selectedIconImage: UIImage?
     private let unselectedIconImage: UIImage?
+    /// V200 (#24): stroke-drawn icons must be tinted like SF Symbols, otherwise the "unselected
+    /// = gray" rule silently fails for them.
+    private var forceTemplateRendering = false
 
     init(option: ExportFormatOption) {
         self.option = option
@@ -4092,6 +4103,9 @@ private final class ExportFormatOptionCard: UIControl {
             let tpl = Self.makePDFRibbonIcon(size: CGSize(width: 28, height: 28))
             self.selectedIconImage = tpl
             self.unselectedIconImage = tpl
+            // V200 (#24): the ribbon is stroke-only; without an explicit tint it stayed black
+            // instead of neutral gray like every other unselected type.
+            self.forceTemplateRendering = true
         } else if option == .image {
             self.selectedIconImage = Self.makeExportPhotoIcon(size: CGSize(width: 28, height: 28), grayscale: false)
             self.unselectedIconImage = Self.makeExportPhotoIcon(size: CGSize(width: 28, height: 28), grayscale: true)
@@ -4350,8 +4364,11 @@ private final class ExportFormatOptionCard: UIControl {
                 self.layer.borderColor = AppTheme.ink.resolvedColor(with: self.traitCollection)
                     .withAlphaComponent(0.45).cgColor
                 self.titleLabel.textColor = AppTheme.ink
-                // V190 (#7): Unselected export type icons are strictly neutral gray.
-                self.iconView.image = self.unselectedIconImage
+                // V190 (#7) / V200 (#24): unselected export type icons are strictly neutral gray —
+                // stroke-drawn ones are force-templated first so the tint really applies.
+                self.iconView.image = self.forceTemplateRendering
+                    ? self.unselectedIconImage?.withRenderingMode(.alwaysTemplate)
+                    : self.unselectedIconImage
                 self.iconView.tintColor = unselectedGray
             }
         }
@@ -4380,6 +4397,8 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
     var onInteraction: ((UIView, Bool) -> Void)?
 
     private let selectedPageCount: Int
+    /// V200 (#24): fallback name used when the user leaves "Dateiname" empty.
+    private let defaultFileName: String
     private let backdropView = UIView()
     private let panel = UIView()
     private let panelClip = UIView()
@@ -4427,10 +4446,12 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
 
     init(frame: CGRect, selectedPageCount: Int = 1, defaultFileName: String? = nil) {
         self.selectedPageCount = max(1, selectedPageCount)
+        self.defaultFileName = (defaultFileName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
+            $0.isEmpty ? nil : $0
+        } ?? "Dokument"
         super.init(frame: frame)
-        if let defaultFileName, !defaultFileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            fileNameField.text = defaultFileName
-        }
+        // V200 (#24): the "Dateiname" row starts EMPTY with a visible placeholder; the notebook
+        // name is used as the file name when the user confirms without typing anything.
         backgroundColor = .clear
         isMultipleTouchEnabled = true
 
@@ -4540,10 +4561,12 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         fileNameField.borderStyle = .none
         fileNameField.backgroundColor = .clear
         fileNameField.autocorrectionType = .no
+        // V200 (#24): an empty file name shows a readable placeholder (the old tertiaryLabel
+        // was almost invisible on the light panel, so the row looked broken when empty).
         fileNameField.attributedPlaceholder = NSAttributedString(
             string: "Dokument",
             attributes: [
-                .foregroundColor: UIColor.tertiaryLabel,
+                .foregroundColor: AppTheme.unavailableInk,
                 .font: AppTheme.futuraMedium(14.5)
             ]
         )
@@ -4783,6 +4806,31 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         }
     }
 
+    /// V200 (#24): slide the whole window up by exactly the overlap with the keyboard.
+    @objc private func keyboardWillChange(_ note: Notification) {
+        guard let info = note.userInfo,
+              let endRect = (info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+        else { return }
+        let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+        let inSelf = convert(endRect, from: nil)
+        let overlap = max(0, panel.frame.maxY - inSelf.minY + 12)
+        let limit = max(0, panel.frame.minY - (bounds.height - panel.frame.height) * 0.5)
+        let shift = min(overlap, limit)
+        UIView.animate(withDuration: duration, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseOut]) {
+            self.panel.transform = CGAffineTransform(translationX: 0, y: -shift)
+            self.backdropView.alpha = 1
+        }
+    }
+
+    @objc private func keyboardWillHide(_ note: Notification) {
+        let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+        UIView.animate(withDuration: duration, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseOut]) {
+            self.panel.transform = .identity
+        }
+    }
+
     @objc private func fileNameRowTapped() {
         fileNameField.becomeFirstResponder()
     }
@@ -4846,7 +4894,7 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         let rawName = fileNameField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let request = ExportJobRequest(
             format: selectedFormat,
-            fileName: rawName.isEmpty ? "Dokument" : rawName,
+            fileName: rawName.isEmpty ? defaultFileName : rawName,
             keepTemplate: keepTemplateSwitch.isOn,
             asZip: asZipSwitch.isOn,
             pageCount: selectedPageCount)
