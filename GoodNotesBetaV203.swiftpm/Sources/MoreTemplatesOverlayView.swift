@@ -373,6 +373,19 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     /// Called when the user requests importing a custom template from Photos or Files.
     /// Parameters: `(source: AddPageImportSource, categoryID: String)`
     var onRequestImportTemplate: ((AddPageImportSource, String) -> Void)?
+    /// V203 (#29): when opened for "Vorlage wechseln" on a page, the header carries the
+    /// Umschlag/Papier switch — the cover choice lives inside this window instead of a
+    /// mid-screen Apple action sheet.
+    var showsCoverModeSwitch: Bool = false {
+        didSet { setNeedsLayout() }
+    }
+    /// Confirm callback while the Umschlag side is active.
+    var onConfirmCover: ((CoverTemplateDescriptor) -> Void)?
+    private var coverModeSelected = false
+    private var hostCoverChoice: CoverTemplateDescriptor = .noCoverItem
+    private weak var coverOverlay: CoverTemplatesOverlayView?
+    private let modePapierButton = UIButton(type: .system)
+    private let modeCoverButton = UIButton(type: .system)
     /// V159 (P6): Größe / Ausrichtung / Dicke are the EXISTING classic
     /// `TemplateSettingsWindow`s (backdrop + card + liquid-glass close),
     /// presented right inside this overlay — duplicated, not re-hosted.
@@ -762,6 +775,19 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         titleLabel.textColor = AppTheme.ink
         titleLabel.textAlignment = .center
         headerBar.addSubview(titleLabel)
+
+        // V203 (#29): header switch [Papier | Umschlag] — the cover/paper choice sits
+        // inside the window (styled like the app's pill buttons).
+        configureModePill(modePapierButton, title: "Papier")
+        modePapierButton.addTarget(self, action: #selector(modePapierTapped), for: .touchUpInside)
+        headerBar.addSubview(modePapierButton)
+        configureModePill(modeCoverButton, title: "Umschlag")
+        modeCoverButton.addTarget(self, action: #selector(modeCoverTapped), for: .touchUpInside)
+        headerBar.addSubview(modeCoverButton)
+        // Papier is the active side when the window opens.
+        applyModePillStyle(modePapierButton, selected: true)
+        modePapierButton.isHidden = true
+        modeCoverButton.isHidden = true
 
         headerDivider.backgroundColor = AppTheme.border
         panel.addSubview(headerDivider)
@@ -2761,6 +2787,23 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         titleLabel.frame = CGRect(x: 126, y: 0, width: max(120, panelW - 252), height: headerH)
         headerDivider.frame = CGRect(x: 0, y: headerH - 0.6, width: panelW, height: 0.6)
 
+        // V203 (#29): in page mode the title is replaced by the Papier/Umschlag switch.
+        let showModeSwitch = showsCoverModeSwitch && mode == .browse
+        titleLabel.isHidden = showModeSwitch
+        modePapierButton.isHidden = !showModeSwitch
+        modeCoverButton.isHidden = !showModeSwitch
+        if showModeSwitch {
+            let pillH: CGFloat = 32
+            let pillY = (headerH - pillH) * 0.5
+            let papierW: CGFloat = 78
+            let coverW: CGFloat = 96
+            let gap: CGFloat = 8
+            let totalW = papierW + gap + coverW
+            let startX = round((panelW - totalW) * 0.5)
+            modePapierButton.frame = CGRect(x: startX, y: pillY, width: papierW, height: pillH)
+            modeCoverButton.frame = CGRect(x: startX + papierW + gap, y: pillY, width: coverW, height: pillH)
+        }
+
         let contentRect = CGRect(x: 0, y: headerH, width: panelW, height: max(1, panelH - headerH))
         bodyScrollView.frame = contentRect
         importScrollView.frame = contentRect
@@ -3200,6 +3243,90 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
     }
 
+    // MARK: - V203 (#29): Umschlag/Papier switch in the header
+
+    private func configureModePill(_ button: UIButton, title: String) {
+        button.setTitle(title, for: .normal)
+        button.titleLabel?.font = AppTheme.futuraDemi(14)
+        button.layer.cornerRadius = 15
+        button.layer.cornerCurve = .continuous
+        button.accessibilityLabel = title
+        applyModePillStyle(button, selected: false)
+    }
+
+    private func applyModePillStyle(_ button: UIButton, selected: Bool) {
+        button.backgroundColor = selected ? AppTheme.penSelection : AppTheme.modeRest
+        button.setTitleColor(selected ? .white : AppTheme.ink, for: .normal)
+    }
+
+    @objc private func modePapierTapped() {
+        guard coverModeSelected else { return }
+        coverModeSelected = false
+        applyModePillStyle(modePapierButton, selected: true)
+        applyModePillStyle(modeCoverButton, selected: false)
+        popCoverOverlay()
+    }
+
+    @objc private func modeCoverTapped() {
+        guard !coverModeSelected, showsCoverModeSwitch else { return }
+        coverModeSelected = true
+        applyModePillStyle(modePapierButton, selected: false)
+        applyModePillStyle(modeCoverButton, selected: true)
+        pushCoverOverlay()
+    }
+
+    /// Slides the cover catalog in over the content area (below the header switch).
+    private func pushCoverOverlay() {
+        guard coverOverlay == nil else { return }
+        let picker = CoverTemplatesOverlayView(initialCover: hostCoverChoice)
+        picker.hostViewController = hostViewController
+        picker.isEmbeddedInModal = true
+        picker.onEmbeddedBack = { [weak self, weak picker] _ in
+            guard let self else { return }
+            // Back = browse abandoned: remember the selection, return to the paper side.
+            if let picker { self.hostCoverChoice = picker.activeSelectedCover() }
+            self.modePapierTapped()
+        }
+        picker.onEmbeddedClose = { [weak self, weak picker] in
+            guard let self else { return }
+            // The cover catalog's checkmark confirms and applies, like the main one.
+            let chosen = picker?.activeSelectedCover() ?? self.hostCoverChoice
+            self.hostCoverChoice = chosen
+            self.confirmCoverSide(chosen)
+        }
+        coverOverlay = picker
+        let contentRect = CGRect(x: 0,
+                                 y: headerBar.frame.maxY,
+                                 width: panel.bounds.width,
+                                 height: max(1, panel.bounds.height - headerBar.frame.maxY))
+        picker.frame = contentRect.offsetBy(dx: contentRect.width, dy: 0)
+        panel.addSubview(picker)
+        UIView.animate(withDuration: 0.24, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            picker.frame = contentRect
+        }
+    }
+
+    private func popCoverOverlay() {
+        guard let picker = coverOverlay else { return }
+        coverOverlay = nil
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction],
+                       animations: {
+            picker.frame = picker.frame.offsetBy(dx: panel.bounds.width, dy: 0)
+        }) { _ in
+            picker.removeFromSuperview()
+        }
+    }
+
+    private func confirmCoverSide(_ cover: CoverTemplateDescriptor) {
+        dismissSettingsWindow(animated: false)
+        dismissAnimated { [weak self] in
+            self?.onConfirmCover?(cover)
+            self?.onDismiss?()
+        }
+    }
+
     // MARK: - Actions
 
     @objc private func backdropTappedBounce() {
@@ -3219,6 +3346,13 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     @objc private func confirmTapped() {
+        // V203 (#29): with the Umschlag side active, the checkmark confirms the cover choice.
+        if showsCoverModeSwitch, coverModeSelected {
+            let chosen = coverOverlay?.activeSelectedCover() ?? hostCoverChoice
+            hostCoverChoice = chosen
+            confirmCoverSide(chosen)
+            return
+        }
         // V158 (P6): a hosted settings window closes with its classic
         // animation before the overlay confirms and slides away.
         dismissSettingsWindow(animated: false)
