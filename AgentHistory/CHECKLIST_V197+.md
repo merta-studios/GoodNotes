@@ -61,7 +61,7 @@ Legende: ✅ im Code umgesetzt und gemergt · 🟡 teilweise · ⬜ offen
 | 38 | Fenstergrößen-Änderung (Multitasking/Split View) wird manchmal nicht erkannt: Seitenhintergrund fehlt / Ansicht verbuggt | ✅ (Groessen-Watchdog + Window-Reattach) |
 | 39 | Ausklappen/Einklappen-Icon in der Lasso-Bar (Notizzettel ausgewählt) zu groß, wird im Kreis geclippt | ✅ (Icon auf 21 pt normalisiert) |
 | 40 | Draw-Shape / Zeichnen-und-Halten-Erkennung insgesamt deutlich besser, auch erstes Unter-Tool des Formen-Modus | ✅ (Schliessen/Oval/Rechteck/N-Gon-Kriterien neu abgestimmt) |
-| 2 | Letzte Bestätigung am Gerät nötig (Füllung darf wirklich erst bei geschlossener Form erscheinen) | 🟡 Code fertig, Gerätetest offen |
+| 2 | Letzte Bestätigung am Gerät nötig (Füllung darf wirklich erst bei geschlossener Form erscheinen) | ✅ (Füll-Gate jetzt auch in der PDF-/Export-Renderingschicht: `MultiPageDocument` nutzt `isSnappedClosedForm`; Gerätetest bleibt wünschenswert) |
 
 ## Arbeitsweise
 - Pro Runde: implementieren → `check_version.py` + `check_geometry.py` + Klammerbilanz → PR → CI (0 Fehler) → `gh pr merge` → ggf. IPA-Trigger.

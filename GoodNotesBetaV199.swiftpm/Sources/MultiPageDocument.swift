@@ -640,7 +640,7 @@ enum PassivePageRenderer {
                     !stroke.isNote && !stroke.isImage && !stroke.isText && !stroke.isTable &&
                     stroke.noteParent == nil && !stroke.samples.isEmpty &&
                     !(stroke.appearance.hideOutline && stroke.isClosedGeometricShape) &&
-                    !(stroke.appearance.fillOpacity > 0 && (stroke.isClosedFragment || stroke.shape != nil)) &&
+                    !(stroke.appearance.fillOpacity > 0 && (stroke.isClosedFragment || stroke.isSnappedClosedForm)) &&
                     stroke.shape?.hasArrowheads != true
                 if isBatchableCrayon {
                     pendingCrayon.append(stroke)
@@ -672,7 +672,7 @@ enum PassivePageRenderer {
                 !stroke.isNote && !stroke.isImage && !stroke.isText && !stroke.isTable &&
                 stroke.noteParent == nil && !stroke.samples.isEmpty &&
                 !(stroke.appearance.hideOutline && stroke.isClosedGeometricShape) &&
-                !(stroke.appearance.fillOpacity > 0 && (stroke.isClosedFragment || stroke.shape != nil)) &&
+                !(stroke.appearance.fillOpacity > 0 && (stroke.isClosedFragment || stroke.isSnappedClosedForm)) &&
                 stroke.shape?.hasArrowheads != true
             if isBatchableCrayon {
                 pendingCrayon.append(stroke)
@@ -1131,8 +1131,11 @@ enum PassivePageRenderer {
         }
         guard let first = points.first else { return }
 
-        // Optional closed shape fill
-        if let shape = stroke.shape, shape.isClosed, appearance.fillOpacity > 0.001,
+        // Optional closed shape fill.
+        // V200 (#2): same gate as the Metal renderer — a fill may only appear on a genuinely
+        // snapped closed form, never on an open polyline whose ends merely happen to meet.
+        if appearance.fillOpacity > 0.001, stroke.isSnappedClosedForm,
+           let shape = stroke.shape, shape.isClosed,
            let fillPath = shape.fillCGPath(in: frame) {
             ctx.saveGState()
             if stroke.tool == .highlighter {
