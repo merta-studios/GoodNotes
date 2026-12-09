@@ -3075,7 +3075,7 @@ private final class HomeNewItemPopoverOverlay: UIView {
         // this app can insert (a copied notebook card, an image, a PDF or a copied page).
         clipboardHeading.text = "Zwischenablage"
         clipboardHeading.font = AppTheme.futuraMedium(11.5)
-        clipboardHeading.textColor = AppTheme.secondaryInk.resolvedColor(with: traitCollection)
+        clipboardHeading.textColor = AppTheme.muted.resolvedColor(with: traitCollection)
         bubble.contentView.addSubview(clipboardHeading)
 
         clipboardRow.accessibilityLabel = "Zwischenablage"
