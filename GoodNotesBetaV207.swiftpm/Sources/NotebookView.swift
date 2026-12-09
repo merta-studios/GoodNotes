@@ -25840,13 +25840,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 [rawPoints[0], rawPoints[rawPoints.count - 1]] : rawPoints
             let tapeRolls: [CGFloat]
             if appearance.straightTape && tapePoints.count > 1 {
-                // V200 (#35): the straightened tape keeps ONE and the same rotation for the whole
-                // ribbon — the standard upright orientation plus the Pencil roll DELTA since the
-                // stroke started (never a direction fitted to the drawn line).
-                let upright = CGFloat.pi / 2
+                // V200 (#35) forced an upright roll here, which painted every straightened
+                // tape HORIZONTAL — eval „beim Ansetzen wird die Linie jetzt immer gerade
+                // statt gedreht". V207 (#35): ONE fixed rotation = the drawn line's own
+                // angle (cross-section ⊥ tangent) plus the Pencil-roll delta, identical to
+                // the Metal tessellator, so CG preview and GPU render never disagree.
+                let p0 = tapePoints[0]
+                let p1 = tapePoints[tapePoints.count - 1]
+                let lineAngle = atan2(p1.y - p0.y, p1.x - p0.x)
                 let delta = appearance.reactToRotation
                     ? -CGFloat(stroke.samples.last?.roll ?? 0) : 0
-                let fixed = upright + delta
+                let fixed = lineAngle + delta
                 tapeRolls = [fixed, fixed]
             } else { tapeRolls = TapeNib.stabilizedRolls(rolls) }
             let ribbon = TapeNib.sweptPath(points: tapePoints, height: max(8, width), rolls: tapeRolls)
