@@ -717,6 +717,34 @@ struct InkStroke: Codable, Identifiable, Equatable {
         return samplesEqualFast(lhs.samples, rhs.samples)
     }
 
+    /// V197 (#2): TRUE only when this stroke really is a snapped, CLOSED form.
+    ///
+    /// This is the single gate the fill renderer must consult. Previously the fill only asked for
+    /// `shape.kind` and `fillOpacity > 0`, so "Füllung" was already visible on an open polyline or
+    /// an un-snapped scribble whose endpoint merely happened to be near the start. The user's rule
+    /// is explicit: a fill may exist ONLY on a form that actually snapped closed — never on
+    /// something drawn next to it.
+    var isSnappedClosedForm: Bool {
+        guard let shape else { return false }
+        guard !isNote, !isImage, !isText, !isTable else { return false }
+        switch shape.kind {
+        case .circle, .ellipse, .rectangle:
+            // These kinds are only ever produced from a genuinely closed contour.
+            return true
+        case .polyline:
+            // A polyline is only closed when its own first and last vertex coincide tightly.
+            guard shape.vertices.count >= 3,
+                  let first = shape.vertices.first,
+                  let last = shape.vertices.last else { return false }
+            let dx = last.x - first.x
+            let dy = (last.y - first.y) * InkGeometry.pageAspect
+            return hypot(dx, dy) <= 0.012
+        default:
+            // line, curve, dynamicCurve, dynamicElbow: never a fillable closed form.
+            return false
+        }
+    }
+
     mutating func setShape(_ newShape: InkShape) {
         var resolvedShape = newShape
         var template = samples.first ?? StrokeSample(x: 0, y: 0, time: 0, force: 0,

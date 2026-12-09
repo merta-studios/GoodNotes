@@ -383,6 +383,50 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var pendingRemoteSyncPayload: DocumentRemoteSyncPayload?
     private var isApplyingRemoteSync = false
     private var isApplyingTabRestore = false
+    /// V197 (#1): Movement evidence for the capacitive-stylus-vs-finger decision while no Apple
+    /// Pencil is paired. Tracked from the very first touch so a swipe never starts a stroke.
+    private var directTouchStartTime: TimeInterval = 0
+    private var directTouchStartPoint: CGPoint = .zero
+    private var directTouchLastDirection: CGFloat = .nan
+    private var directTouchDirectionChanges = 0
+    private var directTouchNavigationVerdict = false
+
+    /// V197 (#1): Feeds one movement sample and keeps the running "is this a swipe?" verdict.
+    private func trackDirectTouchMovement(_ touch: UITouch, at point: CGPoint) -> AppSettingsStore.MovementIntent {
+        if touch.phase == .began {
+            directTouchStartTime = touch.timestamp
+            directTouchStartPoint = point
+            directTouchLastDirection = .nan
+            directTouchDirectionChanges = 0
+            directTouchNavigationVerdict = false
+            return .undecided
+        }
+        guard directTouchStartTime > 0 else { return .undecided }
+        let dx = point.x - directTouchStartPoint.x
+        let dy = point.y - directTouchStartPoint.y
+        let travel = hypot(dx, dy)
+        if travel > 8 {
+            let direction = atan2(dy, dx)
+            if directTouchLastDirection.isNaN {
+                directTouchLastDirection = direction
+            } else {
+                var delta = direction - directTouchLastDirection
+                while delta > .pi { delta -= 2 * .pi }
+                while delta < -.pi { delta += 2 * .pi }
+                if abs(delta) > 0.9 {
+                    directTouchDirectionChanges += 1
+                    directTouchLastDirection = direction
+                }
+            }
+        }
+        let verdict = AppSettingsStore.MovementIntent.evaluate(
+            travelPt: travel,
+            elapsed: touch.timestamp - directTouchStartTime,
+            directionChanges: directTouchDirectionChanges)
+        if verdict == .navigation { directTouchNavigationVerdict = true }
+        return directTouchNavigationVerdict ? .navigation : .undecided
+    }
+
     /// V196 (#16): True once this window has adopted `open_tabs_v1.json` (or legitimately owns an
     /// empty session because the user closed every tab). Until then it has no authority over the
     /// persisted tab strip and must never write it.
@@ -10141,7 +10185,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V105 (#21): "In Linien umwandeln" is ALWAYS shown with Edit-Points icon, enabled ONLY for Tables!
             let canConvertTableToLines = !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(\.isTable)
             let canRecolorEnabled = hasSelection && canRecolor
-            let canPaste = !clipboard.isEmpty
+            // V197 (#21): paste is offered whenever the SYSTEM clipboard holds ink — including
+            // ink copied before the app was relaunched.
+            let canPaste = !clipboard.isEmpty || SystemClipboard.shared.currentPayload()?.kind == .ink
             // V98 (#13): "Objekt erstellen" is ALWAYS shown in the Lasso `…` menu, enabled only
             // in Normal Lasso or Resize selection mode with at least one compatible element.
             let canCreateObject = hasSelection &&
@@ -10303,10 +10349,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
             clipboard = copied
-            // V191 (#17): Sync copied text box content to system pasteboard if applicable.
+            // V197 (#21): The copied ink now goes to the SYSTEM pasteboard instead of a private
+            // in-app buffer, so it survives switching apps and can be pasted again later. Text
+            // boxes additionally publish their text so other apps can paste it.
             let copiedTexts = copied.compactMap { $0.textData?.text }.filter { !$0.isEmpty }
-            if !copiedTexts.isEmpty {
-                UIPasteboard.general.string = copiedTexts.joined(separator: "\n")
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            if !copied.isEmpty,
+               let inkData = try? encoder.encode(copied) {
+                SystemClipboard.shared.copy(
+                    SystemClipboard.Payload(kind: .ink,
+                                            ids: copied.map(\.id),
+                                            documentID: activeDocumentID,
+                                            strokesData: inkData,
+                                            label: copiedTexts.first ?? "Inhalt",
+                                            createdAt: Date(),
+                                            sourceWidthMM: Double(page.template.physicalSizeMM.width)),
+                    plainText: copiedTexts.isEmpty ? nil : copiedTexts.joined(separator: "\n"))
             }
             // V153 (P4 fix): Remember the source format so paste can preserve
             // physical size on pages with a different width.
@@ -10325,6 +10384,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if action == .duplicate && !selectionBar.allowsDuplicate { return }
             let originals: [InkStroke]
             if action == .paste {
+                // V197 (#21): Fill the local buffer from the system clipboard when it is empty,
+                // so a paste after an app relaunch (or after copying in another window) works.
+                if clipboard.isEmpty, let payload = SystemClipboard.shared.currentPayload(),
+                   payload.kind == .ink, let data = payload.strokesData {
+                    let decoder = JSONDecoder()
+                    decoder.dateDecodingStrategy = .iso8601
+                    if let strokes = try? decoder.decode([InkStroke].self, from: data) {
+                        clipboard = strokes
+                        clipboardSourceWidthMM = max(1, CGFloat(payload.sourceWidthMM ?? 210))
+                        clipboardCenter = SelectionGeometry.bounds(of: strokes).map {
+                            CGPoint(x: $0.midX, y: $0.midY)
+                        } ?? .zero
+                    }
+                }
                 originals = clipboard
             } else {
                 let baseSelected = selectedStrokes
@@ -11972,7 +12045,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let rest = UIMenu(options: .displayInline, children: [
                 item(.copy, "Kopieren", "doc.on.doc"),
                 item(.duplicate, "Duplizieren", "square.on.square"),
-                item(.paste, "Einsetzen", "doc.on.clipboard", disabled: clipboard.isEmpty),
+                item(.paste, "Einsetzen", "doc.on.clipboard", disabled: !canPaste),
                 item(.screenshot, "Bildschirmfoto", "camera.viewfinder"),
                 item(.delete, "Löschen", "trash", destructive: true)])
             var menuChildren: [UIMenuElement] = [convertAction, convertHandwritingAction]
@@ -11985,7 +12058,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                              suggestedActions: [UIMenuElement]) -> UIMenu? {
         if !selectedIDs.isEmpty { return selectionActionsMenu() }
         let paste = UIAction(title: "Einsetzen", image: UIImage(systemName: "doc.on.clipboard"),
-                             attributes: clipboard.isEmpty ? [.disabled] : []) { [weak self] _ in
+                             attributes: canPaste ? [] : [.disabled]) { [weak self] _ in
             guard let self, !self.clipboard.isEmpty else { return }
             self.pasteMenuVisible = false
             self.select(.lasso)
@@ -18097,10 +18170,36 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// V188 (#1): Cancels a nascent single-touch capacitive stylus stroke when a second finger
     /// starts a 2-finger zoom or pan in `.otherStylus` mode.
+    /// V197 (#1): Throws away a capacitive stroke that never became handwriting (it turned out to
+    /// be a swipe). Only used while the stroke is still the brand-new placeholder — a stroke the
+    /// user actually drew is committed, never discarded.
+    private func discardNascentCapacitiveStroke() {
+        guard let cap = activeCapacitiveStylusTouch, activePencil === cap else { return }
+        // Only discard a stroke that has (almost) no real movement yet.
+        if let last = page.strokes.last, last.samples.count > 3 { return }
+        activeCapacitiveStylusTouch = nil
+        finishTouches([cap], event: nil, cancelled: true)
+        // The rollback path in `finishTouches` only touches the eraser, so clear the placeholder
+        // stroke explicitly if it is still empty.
+        if let last = page.strokes.last, last.samples.count <= 1 {
+            page.strokes.removeLast()
+            invalidateInk(bounds)
+        }
+    }
+
     private func cancelActiveCapacitiveStylusForNavigation() {
         guard let cap = activeCapacitiveStylusTouch else { return }
         activeCapacitiveStylusTouch = nil
-        finishTouches([cap], event: nil, cancelled: true)
+        // V197 (#1) DATA-LOSS FIX for "the line sometimes disappears right after lifting".
+        // This runs as soon as a SECOND finger arrives (i.e. the user starts to pinch) while a
+        // capacitive stroke is still in progress. It used to be treated as a hard cancel, which
+        // rolled `page.strokes` back to the snapshot taken before the stroke — the ink the user
+        // had just drawn vanished, and because the rollback also happened on the *next* finger
+        // tap it looked like random strokes were eaten.
+        //
+        // A capacitive stylus cannot hover, so "a second finger appeared" is not an interruption
+        // of the stroke; it is a normal lift. The stroke is therefore COMMITTED, not discarded.
+        finishTouches([cap], event: nil, cancelled: false)
     }
 
     /// V101 (#7): Globally freezes finger pan/zoom/inertia, all toolbar/bar buttons, and ruler
@@ -23250,6 +23349,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ? transformPreviewIDs : []
         for stroke in pencilKitOverlayStrokes() where !stroke.isNote &&
             stroke.appearance.fillOpacity > 0 &&
+            // V197 (#2): fills only on genuinely snapped closed forms
+            (stroke.isClosedFragment || stroke.isSnappedClosedForm) &&
             stroke.id != liveID &&
             !hiddenTransformIDs.contains(stroke.id) &&
             !precisionEraserHiddenIDs.contains(stroke.id) {
@@ -25418,10 +25519,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                             control2: CGPoint(x: c.x - t2x, y: c.y - t2y))
                     }
                 }
-                if let shape = stroke.shape, appearance.fillOpacity > 0,
-                   [.circle, .ellipse, .rectangle, .polyline].contains(shape.kind),
-                   shape.kind != .polyline || hypot(first.x - points.last!.x,
-                                                   first.y - points.last!.y) < 12 {
+                // V197 (#2): Fill ONLY on a genuinely snapped closed form. Nothing else may show
+                // "Füllung" — that was the reported bug where the fill was already available on
+                // scribbles that never snapped into a closed shape.
+                if stroke.isSnappedClosedForm, appearance.fillOpacity > 0 {
                     ctx.saveGState()
                     ctx.closePath()
                     if stroke.tool == .highlighter {
@@ -26891,6 +26992,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     cancelActiveCapacitiveStylusForNavigation()
                 }
             }
+            // V197 (#1): A single finger that turns into a clear swipe while a nascent stroke is
+            // running is navigation, not handwriting. Abort the placeholder stroke (nothing has
+            // been committed yet at that point) and let the pan/pinch take over, so "zooming still
+            // feels hard" no longer applies.
+            if let activeCap = activeCapacitiveStylusTouch,
+               activeCap.majorRadius >= CapacitiveTouchClassifier.fingerDefiniteRadius ||
+               directTouchNavigationVerdict {
+                discardNascentCapacitiveStroke()
+            }
         }
         for touch in touches.sorted(by: { $0.type == .pencil && $1.type != .pencil }) {
             if draggingFloating { continue }
@@ -26901,7 +27011,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     touch,
                     allTouches: event?.allTouches,
                     activeStylusTouch: activeCapacitiveStylusTouch,
-                    isOnPaper: onPaper)
+                    isOnPaper: onPaper,
+                    // V197 (#1): a motion-verified swipe never becomes a stroke
+                    intent: trackDirectTouchMovement(touch, at: loc))
                 : .finger
             if directRole == .palm { continue }
             let isStylusTouch = (touch.type == .pencil) || (otherStylusMode && directRole == .stylus)
@@ -27800,12 +27912,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 lastSnapAnchor = nil
                 lastFeedbackSnapAnchor = nil
                 if tool != .eraser, page.strokes.last?.samples.isEmpty == true { page.strokes.removeLast() }
-                if cancelled, let before = pendingHistoryBefore {
+                if cancelled, let before = pendingHistoryBefore, tool == .eraser {
+                    // V197 (#1): Only the ERASER is rolled back on a system cancel — its preview
+                    // is staged in `eraserWorkingStrokes` and the page is untouched until commit.
                     finishEraserPreview(cancelled: true)
                     page.strokes = before
                     pendingHistoryBefore = nil
-                    // Eraser preview was staged only in eraserWorkingStrokes;
-                    // the retained page backing still matches this snapshot.
                     invalidateInk(bounds)
                     angleSnapDirection = nil
                 } else {
@@ -31091,12 +31203,33 @@ extension NotebookView: UITextViewDelegate {
                 recomputeEditingTextBoxGeometry()
                 layoutActiveTextEditor()
             } else {
-                // Caret only: apply to future typing at cursor (and box base if text is still empty).
+                // V197 (#6): Caret only — NO character selection. The user's rule: a formatting
+                // change made while editing text without a marked range must apply to the WHOLE
+                // text, not to nothing. Previously only the typing attributes were updated, which
+                // silently did nothing to the visible characters and felt like a dead button.
                 switch flag {
                 case .bold:          activeTypingFormatting.isBold = enabled
                 case .italic:        activeTypingFormatting.isItalic = enabled
                 case .underline:     activeTypingFormatting.isUnderline = enabled
                 case .strikethrough: activeTypingFormatting.isStrikethrough = enabled
+                }
+                let wholeLen = (data.text as NSString).length
+                if wholeLen > 0 {
+                    let whole = NSRange(location: 0, length: wholeLen)
+                    switch flag {
+                    case .bold:          data.applyInlineOverride(to: whole, bold: enabled)
+                    case .italic:        data.applyInlineOverride(to: whole, italic: enabled)
+                    case .underline:     data.applyInlineOverride(to: whole, underline: enabled)
+                    case .strikethrough: data.applyInlineOverride(to: whole, strikethrough: enabled)
+                    }
+                    data.formatting.isBold = enabled
+                    data.formatting.isItalic = activeTypingFormatting.isItalic
+                    data.formatting.isUnderline = activeTypingFormatting.isUnderline
+                    data.formatting.isStrikethrough = activeTypingFormatting.isStrikethrough
+                    page.strokes[idx].textData = data
+                    syncLiveTextEditorStyle(from: page.strokes[idx], preserveRange: true)
+                    recomputeEditingTextBoxGeometry()
+                    layoutActiveTextEditor()
                 }
                 if data.text.isEmpty {
                     data.formatting.isBold = activeTypingFormatting.isBold
@@ -31171,6 +31304,17 @@ extension NotebookView: UITextViewDelegate {
                 page.strokes[idx].textData = data
                 syncLiveTextEditorStyle(from: page.strokes[idx], preserveRange: true)
             } else {
+                // V197 (#6): Caret only — no marked range. Apply the colour to the WHOLE text,
+                // exactly like the user expects from a formatting change while editing.
+                let wholeLen = (data.text as NSString).length
+                if wholeLen > 0 {
+                    data.applyInlineOverride(to: NSRange(location: 0, length: wholeLen),
+                                             colorHex: hex)
+                    data.formatting.colorHex = hex
+                    page.strokes[idx].textData = data
+                    page.strokes[idx].appearance.color = hex
+                    syncLiveTextEditorStyle(from: page.strokes[idx], preserveRange: true)
+                }
                 if data.text.isEmpty {
                     data.formatting.colorHex = hex
                     page.strokes[idx].textData = data
@@ -36472,6 +36616,18 @@ extension NotebookView: UITextViewDelegate {
         }
     }
 
+    /// V197 (#7): Closes the inline text editor (and therefore the keyboard) when the app leaves
+    /// the foreground. The typed text is committed first so nothing can be lost.
+    private func endTextEditingForBackgroundIfNeeded() {
+        guard editingTextStrokeID != nil || textEditorView.isFirstResponder else { return }
+        if editingTextStrokeID != nil {
+            // `false` keeps the user on the text tool, `false` enters text-box edit — the same
+            // commit path a tap outside uses, so nothing is lost.
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+        }
+        textEditorView.resignFirstResponder()
+    }
+
     // MARK: - V190 (#13/#14) Auto-Save, Multi-Window Live Sync & Background Viewport Pinning
 
     private func setupLibraryAndLifecycleObservers() {
@@ -36747,6 +36903,8 @@ extension NotebookView: UITextViewDelegate {
     }
 
     @objc private func handleAppWillResignActive() {
+        // V197 (#7): see `handleAppDidEnterBackground`.
+        endTextEditingForBackgroundIfNeeded()
         captureBackgroundViewportSnapshot()
         if !bar1Tabs.isEmpty {
             saveActiveBar1TabState()
@@ -36758,6 +36916,11 @@ extension NotebookView: UITextViewDelegate {
 
     @objc private func handleAppDidEnterBackground() {
         isAppInBackground = true
+        // V197 (#7): The keyboard used to stay on screen when the app went to the background (or
+        // when the user tapped the Home button) while a text box was being edited. Leaving the
+        // editor's first-responder state behind kept the keyboard attached to a window that is no
+        // longer visible and it came back in the wrong place. Commit the text and end editing.
+        endTextEditingForBackgroundIfNeeded()
         captureBackgroundViewportSnapshot()
         if !bar1Tabs.isEmpty {
             saveActiveBar1TabState()
@@ -37410,26 +37573,24 @@ extension NotebookView: UITextViewDelegate {
                 sourceWindowID: self.windowInstanceID
             )
         }
-        panel.onEditDocument = { [weak self] in
-            self?.presentDocumentEditModal()
-        }
         showPenPanel(panel, from: sourceView, forSelection: false, forBar2Anchor: true)
     }
 
-    private func presentDocumentEditModal() {
-        dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
-        hideSqueezeRing()
-        documentEditOverlay?.removeFromSuperview()
-        let overlay = DocumentEditModalOverlayView()
-        overlay.onDismiss = { [weak self] in
-            self?.documentEditOverlay = nil
-        }
-        documentEditOverlay = overlay
-        overlay.presentAnimated(in: self)
-    }
-
+    /// V197 (#5): Dynamic tab width. Minimum = the previous fixed width, maximum = half of the
+    /// bar. Every tab gets the SAME width (a row of equal tabs reads far calmer than ragged
+    /// ones): a single open tab therefore spans half the screen, and each added tab shrinks all
+    /// of them until the whole row fits without scrolling. Only once every tab has reached the
+    /// minimum width does the row start to scroll.
     private func bar1UniformTabWidth(tabHeight: CGFloat) -> CGFloat {
-        return max(round(tabHeight * 6.0), 156)
+        let minW = max(round(tabHeight * 6.0), 156)
+        let available = bar1TabsScrollView.bounds.width
+        guard available > 40 else { return minW }
+        let maxW = available * 0.5
+        let count = max(1, bar1Tabs.count)
+        let gap: CGFloat = -16
+        // Solve n*w + (n-1)*gap == available for w.
+        let fittingW = (available - CGFloat(count - 1) * gap) / CGFloat(count)
+        return max(minW, min(maxW, fittingW))
     }
 
     private func layoutBar1Tabs(tabHeight: CGFloat) {
@@ -37462,9 +37623,15 @@ extension NotebookView: UITextViewDelegate {
         if let activeIdx, bar1DraggingTabIndex == nil, bar1TabViews.indices.contains(activeIdx) {
             bar1TabsScrollView.bringSubviewToFront(bar1TabViews[activeIdx])
         }
-        let totalW = max(x + 14, bar1TabsScrollView.bounds.width + 1)
+        let naturalW = x - gap + 14
+        let fits = naturalW <= bar1TabsScrollView.bounds.width + 1
+        let totalW = max(naturalW, bar1TabsScrollView.bounds.width + 1)
         bar1TabsScrollView.contentSize = CGSize(width: totalW, height: tabHeight)
-        bar1TabsScrollView.isScrollEnabled = true
+        // V197 (#5): No horizontal scrolling while every tab still has room to shrink.
+        bar1TabsScrollView.isScrollEnabled = !fits
+        if fits, bar1TabsScrollView.contentOffset.x != 0 {
+            bar1TabsScrollView.contentOffset.x = 0
+        }
     }
 
     @objc private func handleBar1TabReorder(_ gesture: UILongPressGestureRecognizer) {
@@ -37632,9 +37799,11 @@ private final class Bar1TabControl: UIControl {
         titleLabel.isUserInteractionEnabled = false
         addSubview(titleLabel)
 
-        let downCfg = UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)
-        let downTemplate = UIImage(systemName: "chevron.down", withConfiguration: downCfg)?
-            .withRenderingMode(.alwaysTemplate)
+        // V197 (#23): Bar 1 uses the thin angular Blattwerk chevron instead of SF `chevron.down`
+        // (which has rounded caps and a soft joint that clashed with the icon set). It is rendered
+        // in white because the tab background is always dark green.
+        let downTemplate = BlattwerkChevron.image(direction: .down, size: 14,
+                                                  lineWidth: 1.8, color: .white)
         arrowButton.setImage(downTemplate, for: .normal)
         arrowButton.backgroundColor = .clear
         arrowButton.layer.cornerRadius = 8
@@ -37648,9 +37817,9 @@ private final class Bar1TabControl: UIControl {
         arrowButton.addTarget(self, action: #selector(arrowTapped), for: .touchUpInside)
         addSubview(arrowButton)
 
-        let xImg = UIImage(systemName: "xmark",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold))?
-            .withTintColor(UIColor.white.withAlphaComponent(0.92), renderingMode: .alwaysOriginal)
+        // V197 (#23): matching Blattwerk close cross (same stroke weight as the chevron).
+        let xImg = BlattwerkChevron.closeCross(size: 13, lineWidth: 1.6,
+                                               color: UIColor.white.withAlphaComponent(0.94))
         closeButton.setImage(xImg, for: .normal)
         closeButton.restingColor = .clear
         closeButton.hoverSurfaceColor = UIColor.black.withAlphaComponent(0.14)
