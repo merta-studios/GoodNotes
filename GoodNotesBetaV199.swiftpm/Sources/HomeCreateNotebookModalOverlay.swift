@@ -386,7 +386,7 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
         var coverDesc = selectedCover
         if coverDesc.isNoCover {
             let fallback = CoverTemplateStore.shared.lastUsedCover
-            coverDesc = fallback.isNoCover ? (CoverTemplateStore.shared.defaultCover) : fallback
+            coverDesc = fallback.isNoCover ? (CoverTemplateDescriptor.defaultCover) : fallback
         }
         DocumentLibraryStore.shared.lastUsedNotebookTemplate = tpl
         PageTemplateStore.shared.recordUsed(tpl)

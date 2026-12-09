@@ -992,10 +992,10 @@ extension MoveTreeRowControl: UIDropInteractionDelegate {
         onDropHover?(false)
     }
 
-    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) -> Bool {
-        guard let did = representedDocumentID, isSelectableRow else { return false }
+    // UIKit's `performDrop` returns nothing — `canHandle`/`sessionDidUpdate` already gate the drop.
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+        guard let did = representedDocumentID, isSelectableRow else { return }
         onDropHover?(false)
         onDropDocument?(did)
-        return true
     }
 }
