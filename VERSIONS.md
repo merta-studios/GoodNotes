@@ -1,4 +1,10 @@
-**Aktuelle Version: 214** (`VERSION` ist maßgeblich). **Standard-Umschlag-Vorlagen verifiziert (#30)** — Runde 14 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+**Aktuelle Version: 215** (`VERSION` ist maßgeblich). **Text-Edit-System (#9)** — Runde 15 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+
+**#9 Einheitliches System beim Text schreiben:** Beim Tippen fahren Bar1/2/3 per `setTopBarsHidden(true)` weg — sichtbar bleibt nur die Text-Leiste (floatingBar/textDock) plus der graue V105-Pfeil; einmal wegklicken → `commitActiveTextEditing` → `resignFirstResponder` (Tastatur aus); Bars bleiben laut V105-System versteckt, bis der Pfeil tippt.
+
+Kein iPad-Laufzeittest — Gerätebestätigung am Ende (Nutzer-Wunsch).
+
+**Version 214** (`VERSION` ist maßgeblich). **Standard-Umschlag-Vorlagen verifiziert (#30)**.
 
 **#30 Cover-Vorlagen:** Code-Befund — der Katalog ist nach dem V203-Redesign nicht mehr „destilliert, meist simple Hefter“:3 Kategorien ×4 gestaltete Designs (Botanisch/Bauhaus/Editorial) mit3-Farb-Paletten und eigenen Renderer-Effekten (`drawLeafCluster`, `drawGinkgoFan`, `drawSpineCrease`, `drawCoverFinish`). Status → ✅ Code, Gerätebestätigung.
 
