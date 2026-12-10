@@ -16543,6 +16543,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// imported template bitmap, AND every stroke, shape, image, sticky note, text box, and table).
     private func rotateActivePage(by direction: PageRotationDirection) {
         guard pages.indices.contains(activePageIndex) else { return }
+        // V211 (#10): dim + Apple spinner while the page rebuild runs (spec: „Abdunkeln +
+        // Apple-Spinner bei komplexen Aktionen (Seiten drehen …)“). The heavy work runs one
+        // hop later so the overlay is on screen first; endGlobalLoadingOverlay fires on EVERY
+        // path because the wrapper always returns from performPageRotation.
+        beginGlobalLoadingOverlay()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.performPageRotation(by: direction)
+            self.endGlobalLoadingOverlay()
+        }
+    }
+
+    private func performPageRotation(by direction: PageRotationDirection) {
+        guard pages.indices.contains(activePageIndex) else { return }
         cancelActiveScrollAnimationsForDocumentMutation()
         if editingTextStrokeID != nil {
             commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
