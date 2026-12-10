@@ -1,4 +1,12 @@
-**Aktuelle Version: 215** (`VERSION` ist maßgeblich). **Text-Edit-System (#9)** — Runde 15 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+**Aktuelle Version: 216** (`VERSION` ist maßgeblich). **Eingabe ohne Apple Pencil (#3) + Formen-Erkennung verifiziert (#40)** — Runde 16 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+
+**#3 Ohne Apple Pencil:** `MovementIntent.evaluate` geschärft (V216) — Navigation nur noch bei klaren Wischbewegungen (>1100 pt/s + >40 pt, oder gerader Zug >260 pt bei >450 pt/s); die alte Gerade-110-pt-Falle fraß langsame Linien und die alten900/26-Gates die ersten Samples schneller Handschrift (Linie verschwindet nach dem Loslassen). Zusätzlich V197 (row1): Zwei-Finger immer .finger, Pinch-Interrupt committed statt cancelled.
+
+**#40 Formen:** Beweis-Schluss über den V154-V205-Stack (Dual-Vorschau, Dual-Schwellen,3-pt-Close-Gate, breitenabhängige Fit-Toleranzen, eingefrorenes Zoom-Sample-Mapping, ShapeChains-Verträge).
+
+Kein iPad-Laufzeittest — Gerätebestätigung am Ende (Nutzer-Wunsch).
+
+**Version 215** (`VERSION` ist maßgeblich). **Text-Edit-System (#9)**.
 
 **#9 Einheitliches System beim Text schreiben:** Beim Tippen fahren Bar1/2/3 per `setTopBarsHidden(true)` weg — sichtbar bleibt nur die Text-Leiste (floatingBar/textDock) plus der graue V105-Pfeil; einmal wegklicken → `commitActiveTextEditing` → `resignFirstResponder` (Tastatur aus); Bars bleiben laut V105-System versteckt, bis der Pfeil tippt.
 
