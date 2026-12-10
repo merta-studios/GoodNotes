@@ -1707,23 +1707,29 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     }
 
     /// V191 (#12): Rich springy finger tap/press animation on folder cards.
+    // V198 (#5e/#5f): ONE unified hover box over the whole folder cell; click only darkens
+    // (background strongly, icon graphic too) and NEVER changes size. Drop-target feedback
+    // (drag & drop) is unchanged.
     private func updateIconAppearance(animated: Bool) {
         let dark = traitCollection.userInterfaceStyle == .dark
+        let cellHovered = isIconHovered || isMetaHovered
+        let pressed = isIconPressed || isMetaPressed
         let bgColor: UIColor
-        if isIconPressed {
+        if pressed {
             bgColor = dark
-                ? UIColor.white.withAlphaComponent(0.22)
-                : UIColor.black.withAlphaComponent(0.14)
+                ? UIColor.white.withAlphaComponent(0.26)
+                : UIColor.black.withAlphaComponent(0.20)
         } else if isSelectionMode && isMultiSelected {
             bgColor = AppTheme.penSelection.withAlphaComponent(dark ? 0.24 : 0.14)
-        } else if isIconHovered {
+        } else if cellHovered {
             bgColor = dark
-                ? UIColor.white.withAlphaComponent(0.09)
-                : UIColor.black.withAlphaComponent(0.055)
+                ? UIColor.white.withAlphaComponent(0.10)
+                : UIColor.black.withAlphaComponent(0.06)
         } else {
             bgColor = .clear
         }
-        let scale: CGFloat = isIconPressed ? 0.905 : (isDropTargetActive ? 1.08 : (isIconHovered ? 1.025 : 1.0))
+        // V198 (#5f): no size change on click/hover — only the drop-target highlight scales.
+        let scale: CGFloat = isDropTargetActive ? 1.08 : 1.0
         let targetAlpha: CGFloat = isDropTargetActive ? 0.72 : 1.0
         let apply = {
             self.iconHighlightView.backgroundColor = bgColor
@@ -1745,19 +1751,11 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     }
 
     private func updateMetaAppearance(animated: Bool) {
-        let dark = traitCollection.userInterfaceStyle == .dark
-        let bg: UIColor
-        if isMetaPressed {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.18 : 0.12)
-        } else if isMetaHovered {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.09 : 0.055)
-        } else {
-            bg = .clear
-        }
+        // V198 (#5e): no own meta hover box — the unified cell box covers everything.
         // V190 (#9): Down-chevron MUST NEVER change color on hover or press!
         let chevronTint = AppTheme.muted.resolvedColor(with: traitCollection)
         let apply = {
-            self.metaControl.backgroundColor = bg
+            self.metaControl.backgroundColor = .clear
             self.chevronImageView.tintColor = chevronTint
         }
         if animated {
@@ -1783,8 +1781,8 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         let iconY = padTop + round((iconAreaH - iconH) * 0.5)
 
         iconTapControl.frame = CGRect(x: 4, y: 2, width: w - 8, height: padTop + iconAreaH + 2)
-        iconHighlightView.frame = CGRect(x: max(2, iconX - 10), y: max(2, iconY - 8),
-                                         width: min(w - 4, iconW + 20), height: iconH + 16)
+        // V198 (#5e): unified hover box around the WHOLE folder cell (icon + name + chevron).
+        iconHighlightView.frame = CGRect(x: 2, y: 2, width: w - 4, height: h - 4)
         let localGraphicCenter = CGPoint(
             x: iconX - iconTapControl.frame.minX + iconW * 0.5,
             y: iconY - iconTapControl.frame.minY + iconH * 0.5
@@ -1792,11 +1790,11 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         graphicView.bounds = CGRect(x: 0, y: 0, width: iconW, height: iconH)
         graphicView.center = localGraphicCenter
 
-        // V190 (#9): Favorite star shifted further DOWN & LEFT, ~2× larger, ZERO animation!
-        let starBtnSide: CGFloat = 38
-        let starIconSide: CGFloat = 31
-        let starX = max(2, min(w - starBtnSide - 2, iconX + iconW - starBtnSide - 4))
-        let starY = max(2, iconY + 14)
+        // V198 (#5b): favorite star further UP at the top-right corner, tighter tap target.
+        let starBtnSide: CGFloat = 28
+        let starIconSide: CGFloat = 24
+        let starX = max(2, min(w - starBtnSide - 2, iconX + iconW - starBtnSide + 4))
+        let starY = max(2, iconY - 6)
         favoriteButton.frame = CGRect(x: starX, y: starY, width: starBtnSide, height: starBtnSide)
         favoriteIconView.transform = .identity
         favoriteIconView.frame = CGRect(
@@ -1805,7 +1803,7 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
             width: starIconSide,
             height: starIconSide
         )
-        selectBadgeView.frame = CGRect(x: starX + 4, y: starY + 4, width: 30, height: 30)
+        selectBadgeView.frame = CGRect(x: starX + 2, y: starY + 2, width: 24, height: 24)
 
         // V190 (#9): Entire lower region across the FULL folder width is tappable regardless of
         // name length; text wraps up to 2 lines cleanly with static-color downward chevron.
@@ -1843,24 +1841,30 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
 
     // MARK: - Touch / Hover Actions
 
+    // V198 (#5e): hover/press on ANY part of the cell drives the ONE unified box.
+    private func refreshUnifiedAppearance(animated: Bool) {
+        updateIconAppearance(animated: animated)
+        updateMetaAppearance(animated: animated)
+    }
+
     @objc private func iconTouchDown() {
         isIconPressed = true
-        updateIconAppearance(animated: false) // Instant darken!
+        refreshUnifiedAppearance(animated: false) // Instant darken!
     }
 
     @objc private func iconTouchUp() {
         isIconPressed = false
-        updateIconAppearance(animated: true)
+        refreshUnifiedAppearance(animated: true)
     }
 
     @objc private func handleGraphicPress(_ g: UILongPressGestureRecognizer) {
         switch g.state {
         case .began:
             isIconPressed = true
-            updateIconAppearance(animated: false) // Instant darken!
+            refreshUnifiedAppearance(animated: false) // Instant darken!
         case .ended, .cancelled, .failed:
             isIconPressed = false
-            updateIconAppearance(animated: true)
+            refreshUnifiedAppearance(animated: true)
         default:
             break
         }
@@ -1868,7 +1872,7 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
 
     @objc private func iconTapped() {
         isIconPressed = false
-        updateIconAppearance(animated: true)
+        refreshUnifiedAppearance(animated: true)
         HomePencilHaptics.tap(in: self, strong: !isSelectionMode)
         if isSelectionMode {
             onToggleSelect?(folder)
@@ -1881,22 +1885,22 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         let now = (g.state == .began || g.state == .changed)
         if now && !isIconHovered { HomePencilHaptics.hoverEntered(in: self) }
         isIconHovered = now
-        updateIconAppearance(animated: true)
+        refreshUnifiedAppearance(animated: true)
     }
 
     @objc private func metaTouchDown() {
         isMetaPressed = true
-        updateMetaAppearance(animated: false) // Instant darken!
+        refreshUnifiedAppearance(animated: false) // Instant darken!
     }
 
     @objc private func metaTouchUp() {
         isMetaPressed = false
-        updateMetaAppearance(animated: true)
+        refreshUnifiedAppearance(animated: true)
     }
 
     @objc private func metaTapped() {
         isMetaPressed = false
-        updateMetaAppearance(animated: true)
+        refreshUnifiedAppearance(animated: true)
         HomePencilHaptics.tap(in: metaControl)
         if isSelectionMode {
             onToggleSelect?(folder)
@@ -1911,7 +1915,7 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         let now = (g.state == .began || g.state == .changed)
         if now && !isMetaHovered { HomePencilHaptics.hoverEntered(in: metaControl) }
         isMetaHovered = now
-        updateMetaAppearance(animated: true)
+        refreshUnifiedAppearance(animated: true)
     }
 
     @objc private func favoritePressChanged() {
@@ -2355,6 +2359,8 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
     private let pageEdgeDepthLayer = CALayer()
     private let previewClipView = UIView()
     private let previewImageView = UIImageView()
+    // V198 (#5f): darkens the cover on click (no size change).
+    private let previewDimView = UIView()
     private let placeholderSpinner = UIActivityIndicatorView(style: .medium)
 
     private let favoriteButton = UIButton(type: .custom)
@@ -2422,6 +2428,9 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         previewClipView.backgroundColor = .white
         previewClipView.layer.cornerRadius = 8.5
         previewClipView.layer.cornerCurve = .continuous
+        // V198 (#5a): the notebook preview is rounded ONLY top-right + bottom-right (left
+        // corners square — like a book spine); the right shadow stays rounded (untouched).
+        previewClipView.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         previewClipView.clipsToBounds = true
         previewClipView.layer.borderWidth = 0.65
         previewClipView.isUserInteractionEnabled = false
@@ -2431,6 +2440,12 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         previewImageView.clipsToBounds = true
         previewImageView.isUserInteractionEnabled = false
         previewClipView.addSubview(previewImageView)
+
+        // V198 (#5f): press darkens the cover image itself (no size change anywhere on click).
+        previewDimView.backgroundColor = .black
+        previewDimView.alpha = 0
+        previewDimView.isUserInteractionEnabled = false
+        previewClipView.addSubview(previewDimView)
 
         placeholderSpinner.hidesWhenStopped = true
         placeholderSpinner.isUserInteractionEnabled = false
@@ -2598,31 +2613,31 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
     }
 
     /// V191 (#12): Rich springy finger tap/press animation on notebook cards.
+    // V198 (#5e/#5f): ONE unified hover box around everything that belongs together (cover
+    // preview + name + down chevron) — hover on any part lights the whole cell. Clicking
+    // darkens (background strongly, cover and preview image too) and NEVER changes any size.
     private func updatePreviewAppearance(animated: Bool) {
         let dark = traitCollection.userInterfaceStyle == .dark
+        let cellHovered = isPreviewHovered || isMetaHovered
+        let pressed = isPreviewPressed || isMetaPressed
         let bg: UIColor
-        let scale: CGFloat
-        if isPreviewPressed {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.20 : 0.13)
-            scale = 0.905
+        if pressed {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.26 : 0.20)
         } else if isSelectionMode && isMultiSelected {
             bg = AppTheme.penSelection.withAlphaComponent(dark ? 0.24 : 0.14)
-            scale = 1.0
-        } else if isPreviewHovered {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.08 : 0.045)
-            scale = 1.025
+        } else if cellHovered {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.10 : 0.06)
         } else {
             bg = .clear
-            scale = 1.0
         }
+        let dimAlpha: CGFloat = pressed ? 0.22 : 0
         let apply = {
             self.previewHighlightView.backgroundColor = bg
-            self.previewShadowHost.transform = CGAffineTransform(scaleX: scale, y: scale)
+            self.previewShadowHost.transform = .identity // V198 (#5f): NEVER scale on click/hover!
+            self.previewDimView.alpha = dimAlpha
         }
         if animated {
-            UIView.animate(withDuration: isPreviewPressed ? 0.14 : 0.30, delay: 0,
-                           usingSpringWithDamping: isPreviewPressed ? 0.80 : 0.62,
-                           initialSpringVelocity: isPreviewPressed ? 0.0 : 0.35,
+            UIView.animate(withDuration: 0.16, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction],
                            animations: apply)
         } else {
@@ -2634,19 +2649,11 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
     }
 
     private func updateMetaAppearance(animated: Bool) {
-        let dark = traitCollection.userInterfaceStyle == .dark
-        let bg: UIColor
-        if isMetaPressed {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.18 : 0.12)
-        } else if isMetaHovered {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.09 : 0.055)
-        } else {
-            bg = .clear
-        }
-        // V190 (#9): Chevron MUST NEVER change color on hover/press!
+        // V198 (#5e): the meta row has NO hover/press box of its own — the unified cell box
+        // (`previewHighlightView`) covers everything. V190 (#9): chevron color never changes.
         let chevronTint = AppTheme.muted.resolvedColor(with: traitCollection)
         let apply = {
-            self.metaControl.backgroundColor = bg
+            self.metaControl.backgroundColor = .clear
             self.chevronImageView.tintColor = chevronTint
         }
         if animated {
@@ -2681,12 +2688,9 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         let cardY = padTop + (previewAreaH - cardH) // align bottom edges cleanly with sibling cards!
 
         previewTapControl.frame = CGRect(x: 4, y: 2, width: w - 8, height: padTop + previewAreaH + 2)
-        previewHighlightView.frame = CGRect(
-            x: max(2, cardX - 10),
-            y: max(2, cardY - 6),
-            width: min(w - 4, cardW + 22),
-            height: cardH + 12
-        )
+        // V198 (#5e): the unified hover box surrounds EVERYTHING that belongs together —
+        // cover preview, name and down chevron — one single highlight for the whole cell.
+        previewHighlightView.frame = CGRect(x: 2, y: 2, width: w - 4, height: h - 4)
         let localCenter = CGPoint(
             x: cardX - previewTapControl.frame.minX + cardW * 0.5,
             y: cardY - previewTapControl.frame.minY + cardH * 0.5
@@ -2703,13 +2707,15 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         CATransaction.commit()
         previewClipView.frame = previewShadowHost.bounds
         previewImageView.frame = previewClipView.bounds
+        previewDimView.frame = previewClipView.bounds
         placeholderSpinner.center = CGPoint(x: cardW * 0.5, y: cardH * 0.5)
 
-        // V190 (#9/#13): ~2× larger favorite star shifted further DOWN & LEFT, ZERO animation!
-        let starBtnSide: CGFloat = 38
-        let starIconSide: CGFloat = 31
-        let starX = max(2, min(w - starBtnSide - 2, cardX + cardW - starBtnSide - 4))
-        let starY = max(2, cardY + 10)
+        // V198 (#5b): favorite star further UP at the top-right corner of the preview card,
+        // tighter tap target (28 pt instead of 38) so the click area sits right on the star.
+        let starBtnSide: CGFloat = 28
+        let starIconSide: CGFloat = 24
+        let starX = max(2, min(w - starBtnSide - 2, cardX + cardW - starBtnSide + 4))
+        let starY = max(2, cardY - 6)
         favoriteButton.frame = CGRect(x: starX, y: starY, width: starBtnSide, height: starBtnSide)
         favoriteIconView.transform = .identity
         favoriteIconView.frame = CGRect(
@@ -2718,7 +2724,7 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
             width: starIconSide,
             height: starIconSide
         )
-        selectBadgeView.frame = CGRect(x: starX + 4, y: starY + 4, width: 30, height: 30)
+        selectBadgeView.frame = CGRect(x: starX + 2, y: starY + 2, width: 24, height: 24)
 
         // Full-width lower tap region across the entire card width
         let metaTop = padTop + previewAreaH + 8
@@ -2753,29 +2759,35 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         )
     }
 
+    // V198 (#5e): hover/press on ANY part of the cell drives the ONE unified box — every
+    // handler refreshes both halves of the shared appearance state.
+    private func refreshUnifiedAppearance(animated: Bool) {
+        updatePreviewAppearance(animated: animated)
+        updateMetaAppearance(animated: animated)
+    }
     @objc private func previewTouchDown() {
         isPreviewPressed = true
-        updatePreviewAppearance(animated: false)
+        refreshUnifiedAppearance(animated: false)
     }
     @objc private func previewTouchUp() {
         isPreviewPressed = false
-        updatePreviewAppearance(animated: true)
+        refreshUnifiedAppearance(animated: true)
     }
     @objc private func handlePreviewPress(_ g: UILongPressGestureRecognizer) {
         switch g.state {
         case .began:
             isPreviewPressed = true
-            updatePreviewAppearance(animated: false)
+            refreshUnifiedAppearance(animated: false)
         case .ended, .cancelled, .failed:
             isPreviewPressed = false
-            updatePreviewAppearance(animated: true)
+            refreshUnifiedAppearance(animated: true)
         default:
             break
         }
     }
     @objc private func previewTapped() {
         isPreviewPressed = false
-        updatePreviewAppearance(animated: true)
+        refreshUnifiedAppearance(animated: true)
         HomePencilHaptics.tap(in: previewShadowHost)
         if isSelectionMode {
             onToggleSelect?(document)
@@ -2787,19 +2799,19 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         let now = (g.state == .began || g.state == .changed)
         if now && !isPreviewHovered { HomePencilHaptics.hoverEntered(in: previewShadowHost) }
         isPreviewHovered = now
-        updatePreviewAppearance(animated: true)
+        refreshUnifiedAppearance(animated: true)
     }
     @objc private func metaTouchDown() {
         isMetaPressed = true
-        updateMetaAppearance(animated: false)
+        refreshUnifiedAppearance(animated: false)
     }
     @objc private func metaTouchUp() {
         isMetaPressed = false
-        updateMetaAppearance(animated: true)
+        refreshUnifiedAppearance(animated: true)
     }
     @objc private func metaTapped() {
         isMetaPressed = false
-        updateMetaAppearance(animated: true)
+        refreshUnifiedAppearance(animated: true)
         HomePencilHaptics.tap(in: metaControl)
         if isSelectionMode {
             onToggleSelect?(document)
@@ -2812,7 +2824,7 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         let now = (g.state == .began || g.state == .changed)
         if now && !isMetaHovered { HomePencilHaptics.hoverEntered(in: metaControl) }
         isMetaHovered = now
-        updateMetaAppearance(animated: true)
+        refreshUnifiedAppearance(animated: true)
     }
     @objc private func favoriteTapped() {
         guard !isSelectionMode else { onToggleSelect?(document); return }

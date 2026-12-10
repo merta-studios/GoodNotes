@@ -91,6 +91,33 @@ private final class ConnectedPillStepper: UIView {
     }
 }
 
+// MARK: - V198 (#7): Tick marks under the hover-preview delay slider (7 discrete positions)
+
+private final class HoverDelayTicksView: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 10 else { return }
+        // Track inset matches the UISlider thumb radius (~15.5 pt on both ends).
+        let inset: CGFloat = 15.5
+        let usable = max(1, bounds.width - inset * 2)
+        ctx.setStrokeColor(AppTheme.muted.withAlphaComponent(0.55).cgColor)
+        ctx.setLineWidth(1.4)
+        for i in 0..<7 {
+            let x = inset + usable * CGFloat(i) / 6
+            ctx.move(to: CGPoint(x: x, y: 1))
+            ctx.addLine(to: CGPoint(x: x, y: 8))
+        }
+        ctx.strokePath()
+    }
+}
+
 // MARK: - Shared Horizontal Value Pill + Slider + Connected Stepper (Font Size & Line Spacing)
 
 private final class TextValueSliderRow: UIView, UITextFieldDelegate {
@@ -5625,6 +5652,18 @@ final class SettingsModalOverlayView: UIView {
     private let stylusHoverPreviewCard = UIView()
     private let stylusHoverPreviewLabel = UILabel()
     private let stylusHoverPreviewSwitch = PencilSwitch(frame: .zero)
+    // V198 (#7): "Verzögerung beim Wiedereinblenden" slider + "Stifte halbtransparent" toggle,
+    // living INSIDE the hover-preview card below the original master switch.
+    private let stylusHoverDivider1 = UIView()
+    private let stylusHoverDelayGroup = UIView()
+    private let stylusHoverDelayTitle = UILabel()
+    private let stylusHoverDelaySlider = UISlider()
+    private let stylusHoverDelayTicks = HoverDelayTicksView()
+    private let stylusHoverDelayValueLabel = UILabel()
+    private let stylusHoverDivider2 = UIView()
+    private let stylusHoverTranslucentGroup = UIView()
+    private let stylusHoverTranslucentLabel = UILabel()
+    private let stylusHoverTranslucentSwitch = PencilSwitch(frame: .zero)
 
     // Eingabestift - Apple Pencil 2 & Pro
     private let stylusDoubleTapSectionContainer = UIView()
@@ -6073,6 +6112,55 @@ final class SettingsModalOverlayView: UIView {
         stylusHoverPreviewSwitch.accessibilityLabel = "Strichvorschau beim Hovern"
         stylusHoverPreviewSwitch.addTarget(self, action: #selector(stylusHoverPreviewChanged(_:)), for: .valueChanged)
         stylusHoverPreviewCard.addSubview(stylusHoverPreviewSwitch)
+
+        // V198 (#7): delay slider group + translucent toggle inside the same card.
+        stylusHoverDivider1.backgroundColor = AppTheme.border
+        stylusHoverDivider1.isUserInteractionEnabled = false
+        stylusHoverPreviewCard.addSubview(stylusHoverDivider1)
+
+        stylusHoverDelayGroup.isUserInteractionEnabled = true
+        stylusHoverPreviewCard.addSubview(stylusHoverDelayGroup)
+
+        stylusHoverDelayTitle.text = "Verzögerung beim Wiedereinblenden"
+        stylusHoverDelayTitle.font = AppTheme.futuraDemi(15)
+        stylusHoverDelayTitle.textColor = AppTheme.ink
+        stylusHoverDelayTitle.adjustsFontSizeToFitWidth = true
+        stylusHoverDelayTitle.minimumScaleFactor = 0.8
+        stylusHoverDelayGroup.addSubview(stylusHoverDelayTitle)
+
+        stylusHoverDelaySlider.minimumValue = 0
+        stylusHoverDelaySlider.maximumValue = 6
+        stylusHoverDelaySlider.isContinuous = true
+        stylusHoverDelaySlider.tintColor = AppTheme.selected
+        stylusHoverDelaySlider.accessibilityLabel = "Verzögerung beim Wiedereinblenden"
+        stylusHoverDelaySlider.addTarget(self, action: #selector(stylusHoverDelayChanged(_:)), for: .valueChanged)
+        stylusHoverDelayGroup.addSubview(stylusHoverDelaySlider)
+
+        stylusHoverDelayGroup.addSubview(stylusHoverDelayTicks)
+
+        stylusHoverDelayValueLabel.font = AppTheme.futuraMedium(12.5)
+        stylusHoverDelayValueLabel.textColor = AppTheme.muted
+        stylusHoverDelayValueLabel.textAlignment = .center
+        stylusHoverDelayGroup.addSubview(stylusHoverDelayValueLabel)
+
+        stylusHoverDivider2.backgroundColor = AppTheme.border
+        stylusHoverDivider2.isUserInteractionEnabled = false
+        stylusHoverPreviewCard.addSubview(stylusHoverDivider2)
+
+        stylusHoverTranslucentGroup.isUserInteractionEnabled = true
+        stylusHoverPreviewCard.addSubview(stylusHoverTranslucentGroup)
+
+        stylusHoverTranslucentLabel.text = "Stifte halbtransparent"
+        stylusHoverTranslucentLabel.font = AppTheme.futuraDemi(15)
+        stylusHoverTranslucentLabel.textColor = AppTheme.ink
+        stylusHoverTranslucentLabel.adjustsFontSizeToFitWidth = true
+        stylusHoverTranslucentLabel.minimumScaleFactor = 0.8
+        stylusHoverTranslucentGroup.addSubview(stylusHoverTranslucentLabel)
+
+        stylusHoverTranslucentSwitch.onTintColor = .systemGreen
+        stylusHoverTranslucentSwitch.accessibilityLabel = "Stifte halbtransparent"
+        stylusHoverTranslucentSwitch.addTarget(self, action: #selector(stylusHoverTranslucentChanged(_:)), for: .valueChanged)
+        stylusHoverTranslucentGroup.addSubview(stylusHoverTranslucentSwitch)
 
         // Section: Apple Pencil 2 & Pro (Doppeltippen -> subpage)
         stylusScroll.addSubview(stylusDoubleTapSectionContainer)
@@ -6905,6 +6993,12 @@ final class SettingsModalOverlayView: UIView {
         stylusHoverPreviewSwitch.isEnabled = connected
         stylusHoverSectionContainer.alpha = connected ? 1.0 : 0.42
         stylusHoverSectionContainer.isUserInteractionEnabled = connected
+        // V198 (#7): sync delay slider + translucent toggle; dim when master switch is off.
+        let delayIdx = min(6, max(0, store.pencilHoverRevealDelayIndex))
+        stylusHoverDelaySlider.value = Float(delayIdx)
+        stylusHoverDelayValueLabel.text = Self.hoverDelayCaptions[delayIdx]
+        stylusHoverTranslucentSwitch.isOn = store.pencilHoverPreviewTranslucent
+        updateHoverPreviewCardEnabledState()
 
         stylusDoubleTapButton.setDetailValue(store.pencilDoubleTapAction.shortTitle)
         stylusDoubleTapSectionContainer.alpha = connected ? 1.0 : 0.42
@@ -7127,17 +7221,36 @@ final class SettingsModalOverlayView: UIView {
         stylusSensitivityButton.setRestingFrame(CGRect(x: pad, y: sy, width: listW, height: rowH))
         sy += rowH + 22
 
-        // Section 2: Apple Pencil USB-C, 2 & Pro -> NUR Strichvorschau beim Hovern
+        // Section 2: Apple Pencil USB-C, 2 & Pro -> Strichvorschau beim Hovern (V198 #7: + Delay
+        // slider + „Stifte halbtransparent“ in der selben Karte).
         let hHdrH = headerHeight(stylusHoverSectionLabel)
-        let hSecH = hHdrH + 8 + switchRowH
+        let hoverDelayBlockH: CGFloat = 96
+        let hoverCardH = switchRowH * 2 + hoverDelayBlockH + 14
+        let hSecH = hHdrH + 8 + hoverCardH
         stylusHoverSectionContainer.frame = CGRect(x: pad, y: sy, width: listW, height: hSecH)
         stylusHoverSectionLabel.frame = CGRect(x: 12, y: 0, width: headerMaxW, height: hHdrH)
-        stylusHoverPreviewCard.frame = CGRect(x: 0, y: hHdrH + 8, width: listW, height: switchRowH)
+        stylusHoverPreviewCard.frame = CGRect(x: 0, y: hHdrH + 8, width: listW, height: hoverCardH)
         let hoverTextW = max(80, listW - 17 - switchW - 28)
         stylusHoverPreviewLabel.frame = CGRect(x: 17, y: 0, width: hoverTextW, height: switchRowH)
         stylusHoverPreviewSwitch.frame = CGRect(x: listW - 14 - switchW,
                                                 y: round((switchRowH - switchH) * 0.5),
                                                 width: switchW, height: switchH)
+        var hoverY = switchRowH
+        stylusHoverDivider1.frame = CGRect(x: 17, y: hoverY, width: listW - 34, height: 0.6)
+        hoverY += 8
+        stylusHoverDelayGroup.frame = CGRect(x: 0, y: hoverY, width: listW, height: hoverDelayBlockH)
+        stylusHoverDelayTitle.frame = CGRect(x: 17, y: 0, width: listW - 34, height: 28)
+        stylusHoverDelaySlider.frame = CGRect(x: 17, y: 28, width: listW - 34, height: 32)
+        stylusHoverDelayTicks.frame = CGRect(x: 17, y: 58, width: listW - 34, height: 9)
+        stylusHoverDelayValueLabel.frame = CGRect(x: 17, y: 68, width: listW - 34, height: 26)
+        hoverY += hoverDelayBlockH
+        stylusHoverDivider2.frame = CGRect(x: 17, y: hoverY, width: listW - 34, height: 0.6)
+        hoverY += 6
+        stylusHoverTranslucentGroup.frame = CGRect(x: 0, y: hoverY, width: listW, height: switchRowH)
+        stylusHoverTranslucentLabel.frame = CGRect(x: 17, y: 0, width: hoverTextW, height: switchRowH)
+        stylusHoverTranslucentSwitch.frame = CGRect(x: listW - 14 - switchW,
+                                                    y: round((switchRowH - switchH) * 0.5),
+                                                    width: switchW, height: switchH)
         sy += hSecH + 22
 
         // Section 3: Apple Pencil 2 & Pro -> Doppeltippen
@@ -7530,6 +7643,40 @@ final class SettingsModalOverlayView: UIView {
     @objc private func stylusHoverPreviewChanged(_ sender: PencilSwitch) {
         onInteraction?(sender, sender.wasPressedByPencil)
         AppSettingsStore.shared.pencilHoverToolPreviewEnabled = sender.isOn
+        // V198 (#7): the new sub-settings only apply while the master switch is ON.
+        updateHoverPreviewCardEnabledState()
+    }
+
+    // MARK: - V198 (#7): Hover preview delay + translucent previews
+
+    private static let hoverDelayCaptions = [
+        "Sofort", "0,1 Sekunden", "0,25 Sekunden", "0,5 Sekunden",
+        "0,75 Sekunden", "1 Sekunde", "Erst beim erneuten Hovern",
+    ]
+
+    @objc private func stylusHoverDelayChanged(_ sender: UISlider) {
+        let idx = Int(sender.value.rounded())
+        sender.value = Float(idx)
+        stylusHoverDelayValueLabel.text = Self.hoverDelayCaptions[idx]
+        AppSettingsStore.shared.pencilHoverRevealDelayIndex = idx
+        onInteraction?(sender, false)
+    }
+
+    @objc private func stylusHoverTranslucentChanged(_ sender: PencilSwitch) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AppSettingsStore.shared.pencilHoverPreviewTranslucent = sender.isOn
+    }
+
+    /// V198 (#7): is-AUS = the whole delay/translucent block is dimmed and not changeable.
+    private func updateHoverPreviewCardEnabledState() {
+        let enabled = stylusHoverPreviewSwitch.isOn
+        let alpha: CGFloat = enabled ? 1.0 : 0.38
+        stylusHoverDelayGroup.alpha = alpha
+        stylusHoverDelayGroup.isUserInteractionEnabled = enabled
+        stylusHoverTranslucentGroup.alpha = alpha
+        stylusHoverTranslucentGroup.isUserInteractionEnabled = enabled
+        stylusHoverDivider1.alpha = alpha
+        stylusHoverDivider2.alpha = alpha
     }
 
     @objc private func sensitivityOptionTapped(_ sender: RoundedActionButton) {

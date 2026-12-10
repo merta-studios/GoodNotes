@@ -217,7 +217,8 @@ final class ImageAssetStore: @unchecked Sendable {
         return CGRect(x: x, y: y, width: w, height: h)
     }
 
-    private static func normalizeAndDownsample(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+    // V198 (#1): internal — `PageTemplateImageCache` reuses this for right-sized fallback decodes.
+    static func normalizeAndDownsample(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
         let baseW: CGFloat
         let baseH: CGFloat
         if let cg = image.cgImage {

@@ -372,6 +372,16 @@ final class DocumentLibraryStore: @unchecked Sendable {
         }
         ImageAssetStore.shared.externalDiskLoader = loader
         PageTemplateImageCache.shared.externalDiskLoader = loader
+        // V198 (#1): raw URL resolver so right-sized ImageIO decodes skip the full-res path.
+        let assetsDir = self.assetsDirURL
+        PageTemplateImageCache.shared.externalDiskURLResolver = { id in
+            let fm = FileManager.default
+            let jpg = assetsDir.appendingPathComponent("\(id.uuidString).jpg")
+            if fm.fileExists(atPath: jpg.path) { return jpg }
+            let png = assetsDir.appendingPathComponent("\(id.uuidString).png")
+            if fm.fileExists(atPath: png.path) { return png }
+            return nil
+        }
     }
 
     // MARK: - Last-Used Paper Template (for "Notizbuch erstellen")

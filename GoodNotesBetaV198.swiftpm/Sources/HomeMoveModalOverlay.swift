@@ -1,6 +1,6 @@
 import UIKit
 
-// MARK: - V191 (#14): Square Collapsible Tree "Bewegen" (Move) Modal
+// MARK: - V191 (#14) / V198 (#6): Collapsible Tree "Bewegen" (Move) Modal — full V198 rework
 
 final class HomeMoveModalOverlay: UIView {
     enum Mode {
@@ -9,12 +9,10 @@ final class HomeMoveModalOverlay: UIView {
         case pages(sourceDocumentID: UUID, pageCount: Int, previewImage: UIImage?)
 
         /// Moving 1 or more folders and/or notebooks into a destination folder (or root `nil`).
-        /// Only folders (including root `"Dokumente"`) are selectable; cycles and exact-same-parent
-        /// when ALL selected items are already directly inside that folder are disabled.
         case libraryItems(folderIDs: Set<UUID>, documentIDs: Set<UUID>)
     }
 
-    /// Called when moving library items into a destination folder (`nil` == root `"Dokumente"`).
+    /// Called when moving library items into a destination folder (`nil` == root "Dokumente").
     var onConfirmMoveItems: ((_ targetFolderID: UUID?) -> Void)?
     /// Called when moving pages into a destination notebook ID.
     var onConfirmMovePages: ((_ targetDocumentID: UUID) -> Void)?
@@ -28,7 +26,8 @@ final class HomeMoveModalOverlay: UIView {
     private let closeButton = GlassCloseButton(frame: .zero)
     private let headerDivider = UIView()
 
-    // Top selection summary
+    // Top selection summary — V198 (#6c): only the thing itself (title + preview), NO
+    // description text like "Zielordner auswählen".
     private let summaryBox = UIView()
     private let previewStackWrap = UIView()
     private let stackShadow2 = UIView()
@@ -37,7 +36,6 @@ final class HomeMoveModalOverlay: UIView {
     private let previewImageView = UIImageView()
     private let previewFolderGraphic = HomeFolderGraphicView()
     private let summaryTitleLabel = UILabel()
-    private let summarySubLabel = UILabel()
     private let summaryDivider = UIView()
 
     // Collapsible tree list
@@ -59,19 +57,21 @@ final class HomeMoveModalOverlay: UIView {
         didSet { updateMoveButtonState() }
     }
 
+    private typealias RowKey = HomeMoveModalOverlayRowKeyBox.Key
+
     private struct TreeNode {
         enum Kind {
             case rootDokumente
             case folder(HomeFolderItem)
             case document(HomeDocumentItem)
         }
+        let key: RowKey
         let kind: Kind
         let depth: Int
         let hasChildren: Bool
         let isExpanded: Bool
-        let isSelectable: Bool
-        let isSelected: Bool
-        let disabledReason: String?
+        /// V198 (#6d): "passt rein" → green selectable; otherwise only a gray click effect.
+        let fits: Bool
     }
 
     init(mode: Mode) {
@@ -194,10 +194,6 @@ final class HomeMoveModalOverlay: UIView {
         summaryTitleLabel.textColor = AppTheme.ink
         summaryBox.addSubview(summaryTitleLabel)
 
-        summarySubLabel.font = AppTheme.futuraMedium(12.5)
-        summarySubLabel.textColor = .secondaryLabel
-        summaryBox.addSubview(summarySubLabel)
-
         summaryDivider.backgroundColor = AppTheme.border
         summaryBox.addSubview(summaryDivider)
 
@@ -228,7 +224,6 @@ final class HomeMoveModalOverlay: UIView {
         switch mode {
         case .pages(_, let count, let previewImage):
             summaryTitleLabel.text = count == 1 ? "1 Seite" : "\(count) Seiten"
-            summarySubLabel.text = "Ziel-Notizbuch auswählen (wird am Ende angehängt)"
             previewFolderGraphic.isHidden = true
             previewCard.isHidden = false
             previewImageView.image = previewImage
@@ -246,7 +241,6 @@ final class HomeMoveModalOverlay: UIView {
             } else {
                 summaryTitleLabel.text = "\(total) Elemente"
             }
-            summarySubLabel.text = "Zielordner auswählen"
             stackShadow1.isHidden = total <= 1
             stackShadow2.isHidden = total <= 2
 
@@ -298,50 +292,50 @@ final class HomeMoveModalOverlay: UIView {
         return true
     }
 
-    private func canSelectFolder(_ targetFolderID: UUID?) -> (Bool, String?) {
+    /// V198 (#6d/#6e): "passt rein" — a folder target fits unless it would create a cycle
+    /// (the target IS one of the moving folders or sits inside one) or everything already
+    /// lives directly in it. Subfolders are ALWAYS valid targets otherwise (the old
+    /// `canMoveFolder` same-parent rule disabled whole rows and blocked multi-selections).
+    private func fitsFolderTarget(_ targetFolderID: UUID?) -> Bool {
         switch mode {
         case .pages:
-            return (false, nil)
+            return false
         case .libraryItems(let fIDs, _):
             for fid in fIDs {
-                if !HomeFolderStore.shared.canMoveFolder(id: fid, into: targetFolderID) {
-                    return (false, "Eigener Ordner")
+                if let f = HomeFolderStore.shared.folder(withID: fid) {
+                    if targetFolderID == f.id { return false }
+                    var cursor = targetFolderID
+                    var guardSteps = 256
+                    while let cid = cursor, guardSteps > 0 {
+                        guardSteps -= 1
+                        if cid == f.id { return false }
+                        cursor = HomeFolderStore.shared.folder(withID: cid)?.parentID
+                    }
                 }
             }
-            if allItemsAlreadyDirectlyIn(targetFolderID) {
-                return (false, "Aktueller Ort")
-            }
-            return (true, nil)
+            return !allItemsAlreadyDirectlyIn(targetFolderID)
         }
     }
 
     private func buildFlattenedNodes() -> [TreeNode] {
         var nodes: [TreeNode] = []
         let includeDocs: Bool
-        let rootSelectable: Bool
-        let rootReason: String?
 
         switch mode {
         case .pages:
             includeDocs = true
-            rootSelectable = false
-            rootReason = nil
         case .libraryItems:
             includeDocs = true
-            let check = canSelectFolder(nil)
-            rootSelectable = check.0
-            rootReason = check.1
         }
 
-        // Root `"Dokumente"`: NO icon, ALWAYS expanded!
+        // Root "Dokumente": NO icon, ALWAYS expanded!
         nodes.append(TreeNode(
+            key: .root,
             kind: .rootDokumente,
             depth: 0,
             hasChildren: false,
             isExpanded: true,
-            isSelectable: rootSelectable,
-            isSelected: selection == .rootFolder,
-            disabledReason: rootReason
+            fits: fitsFolderTarget(nil)
         ))
 
         appendChildren(of: nil, depth: 1, includeDocs: includeDocs, into: &nodes)
@@ -360,15 +354,13 @@ final class HomeMoveModalOverlay: UIView {
             let subDocs = includeDocs ? DocumentLibraryStore.shared.activeDocuments(in: folder.id) : []
             let hasKids = !subFolders.isEmpty || !subDocs.isEmpty
             let expanded = hasKids && expandedFolderIDs.contains(folder.id)
-            let check = canSelectFolder(folder.id)
             nodes.append(TreeNode(
+                key: .folder(folder.id),
                 kind: .folder(folder),
                 depth: depth,
                 hasChildren: hasKids,
                 isExpanded: expanded,
-                isSelectable: check.0,
-                isSelected: selection == .folder(folder.id),
-                disabledReason: check.1
+                fits: fitsFolderTarget(folder.id)
             ))
             if expanded {
                 appendChildren(of: folder.id, depth: depth + 1, includeDocs: includeDocs, into: &nodes)
@@ -376,113 +368,145 @@ final class HomeMoveModalOverlay: UIView {
         }
 
         for doc in childDocs {
-            let selectable: Bool
-            let reason: String?
+            let fits: Bool
             switch mode {
             case .pages(let srcID, _, _):
-                if doc.id == srcID {
-                    selectable = false
-                    reason = "Aktuell"
-                } else {
-                    selectable = true
-                    reason = nil
-                }
+                fits = doc.id != srcID
             case .libraryItems:
-                // Only folders can receive folders/notebooks.
-                selectable = false
-                reason = nil
+                fits = false // only folders can receive folders/notebooks
             }
             nodes.append(TreeNode(
+                key: .document(doc.id),
                 kind: .document(doc),
                 depth: depth,
                 hasChildren: false,
                 isExpanded: false,
-                isSelectable: selectable,
-                isSelected: selection == .document(doc.id),
-                disabledReason: reason
+                fits: fits
             ))
         }
     }
 
-    private func rebuildTreeRows(animated: Bool) {
-        for r in rowControls { r.removeFromSuperview() }
-        rowControls.removeAll()
+    // MARK: - Rows (V198 #6f: per-row height animations, nothing else re-flows)
 
-        let nodes = buildFlattenedNodes()
-        for node in nodes {
-            let row = MoveTreeRowControl()
-            switch node.kind {
-            case .rootDokumente:
-                row.configureRoot(
-                    title: "Dokumente",
-                    selectable: node.isSelectable,
-                    selected: node.isSelected,
-                    badgeText: node.disabledReason
-                )
-                row.onTapRow = { [weak self] in
-                    guard let self, node.isSelectable else { return }
-                    self.selection = .rootFolder
-                    self.rebuildTreeRows(animated: false)
-                    UISelectionFeedbackGenerator().selectionChanged()
-                }
-            case .folder(let folder):
-                row.configureFolder(
-                    folder,
-                    depth: node.depth,
-                    hasChildren: node.hasChildren,
-                    expanded: node.isExpanded,
-                    selectable: node.isSelectable,
-                    selected: node.isSelected,
-                    badgeText: node.disabledReason
-                )
-                row.onTapChevron = { [weak self] in
-                    self?.toggleExpand(folder.id)
-                }
-                row.onTapRow = { [weak self] in
-                    guard let self else { return }
-                    if case .pages = self.mode {
-                        // In page-move mode, tapping a folder row toggles expand/collapse directly!
-                        if node.hasChildren {
-                            self.toggleExpand(folder.id)
-                        }
-                    } else if node.isSelectable {
-                        self.selection = .folder(folder.id)
-                        self.rebuildTreeRows(animated: false)
-                        UISelectionFeedbackGenerator().selectionChanged()
-                    } else if node.hasChildren {
-                        self.toggleExpand(folder.id)
-                    }
-                }
-            case .document(let doc):
-                let showDimmed: Bool
-                if case .libraryItems = mode { showDimmed = true } else { showDimmed = !node.isSelectable }
-                row.configureDocument(
-                    doc,
-                    depth: node.depth,
-                    selectable: node.isSelectable,
-                    selected: node.isSelected,
-                    dimmed: showDimmed,
-                    badgeText: node.disabledReason
-                )
-                row.onTapRow = { [weak self] in
-                    guard let self, node.isSelectable else { return }
-                    self.selection = .document(doc.id)
-                    self.rebuildTreeRows(animated: false)
-                    UISelectionFeedbackGenerator().selectionChanged()
-                }
+    private func makeRow(for node: TreeNode) -> MoveTreeRowControl {
+        let row = MoveTreeRowControl()
+        row.onTapRow = { [weak self] in
+            self?.handleRowTap(node)
+        }
+        treeScroll.addSubview(row)
+        return row
+    }
+
+    private func reconfigureRow(_ row: MoveTreeRowControl, for node: TreeNode) {
+        switch node.kind {
+        case .rootDokumente:
+            row.configureRoot(title: "Dokumente", fits: node.fits,
+                              selected: selection == .rootFolder)
+        case .folder(let folder):
+            row.configureFolder(
+                folder,
+                depth: node.depth,
+                hasChildren: node.hasChildren,
+                expanded: node.isExpanded,
+                fits: node.fits,
+                selected: selection == .folder(folder.id)
+            )
+        case .document(let doc):
+            row.configureDocument(
+                doc,
+                depth: node.depth,
+                fits: node.fits,
+                selected: selection == .document(doc.id)
+            )
+        }
+    }
+
+    /// V198 (#6d/#6g): row click — fitting → green selection (+ folders toggle expand/collapse
+    /// SIMULTANEOUSLY); not fitting → gray click effect only (folders still toggle, the arrow
+    /// itself is display-only).
+    private func handleRowTap(_ node: TreeNode) {
+        switch node.kind {
+        case .rootDokumente:
+            if node.fits {
+                selection = .rootFolder
+                rebuildTreeRows(animated: true)
+                UISelectionFeedbackGenerator().selectionChanged()
+            } else {
+                rowControls.first(where: { $0.rowKey == node.key })?.flashNonFitting()
             }
-            treeScroll.addSubview(row)
-            rowControls.append(row)
+        case .folder(let folder):
+            if node.fits {
+                selection = .folder(folder.id)
+            }
+            if node.hasChildren {
+                // Selection is set first — the expand rebuild already carries the green state.
+                toggleExpand(folder.id)
+            } else if node.fits {
+                rebuildTreeRows(animated: true)
+            }
+            if node.fits {
+                UISelectionFeedbackGenerator().selectionChanged()
+            } else {
+                rowControls.first(where: { $0.rowKey == node.key })?.flashNonFitting()
+            }
+        case .document(let doc):
+            if node.fits {
+                selection = .document(doc.id)
+                rebuildTreeRows(animated: true)
+                UISelectionFeedbackGenerator().selectionChanged()
+            } else {
+                rowControls.first(where: { $0.rowKey == node.key })?.flashNonFitting()
+            }
+        }
+    }
+
+    private func rebuildTreeRows(animated: Bool) {
+        let nodes = buildFlattenedNodes()
+        let oldByKey = Dictionary(uniqueKeysWithValues: rowControls.map { ($0.rowKey, $0) })
+        let newKeySet = Set(nodes.map(\.key))
+        let removedRows = rowControls.filter { !newKeySet.contains($0.rowKey) }
+
+        var merged: [MoveTreeRowControl] = []
+        var insertedRows: [MoveTreeRowControl] = []
+        for node in nodes {
+            let row: MoveTreeRowControl
+            if let existing = oldByKey[node.key] {
+                row = existing
+                reconfigureRow(row, for: node)
+            } else {
+                row = makeRow(for: node)
+                row.rowKey = node.key
+                reconfigureRow(row, for: node)
+                insertedRows.append(row)
+            }
+            merged.append(row)
+        }
+        rowControls = merged
+
+        guard animated, !insertedRows.isEmpty || !removedRows.isEmpty else {
+            removedRows.forEach { $0.removeFromSuperview() }
+            layoutTreeRows(collapsed: [])
+            return
         }
 
-        if animated {
-            UIView.animate(withDuration: 0.22, delay: 0,
-                           usingSpringWithDamping: 0.88, initialSpringVelocity: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.layoutTreeRows()
+        for row in insertedRows { row.alpha = 0 }
+        // Start state: inserted rows collapse to zero height at their final slot (rows below
+        // keep their old y — the collapsed rows contribute NO height and NO gap).
+        layoutTreeRows(collapsed: Set(insertedRows.map { ObjectIdentifier($0) }))
+        UIView.animate(withDuration: 0.28, delay: 0,
+                       usingSpringWithDamping: 0.92, initialSpringVelocity: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            for row in insertedRows { row.alpha = 1 }
+            for row in removedRows {
+                row.alpha = 0
+                var f = row.frame
+                f.size.height = 0
+                row.frame = f
             }
-        } else {
-            layoutTreeRows()
+            self.layoutTreeRows(collapsed: [])
+        } completion: { _ in
+            removedRows.forEach { $0.removeFromSuperview() }
+            self.layoutTreeRows(collapsed: [])
         }
     }
 
@@ -505,26 +529,24 @@ final class HomeMoveModalOverlay: UIView {
 
     // MARK: - Animations & Actions
 
+    /// V198 (#6a): plain transparency fade IN — no own scale/spring animation.
     func presentAnimated() {
         layoutIfNeeded()
         backdropView.alpha = 0
         panel.alpha = 0
-        panel.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
-        UIView.animate(withDuration: 0.26, delay: 0,
-                       usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
             self.backdropView.alpha = 1
             self.panel.alpha = 1
-            self.panel.transform = .identity
         }
     }
 
+    /// V198 (#6a): plain transparency fade OUT.
     func dismissAnimated(completion: @escaping () -> Void) {
         UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseIn]) {
             self.backdropView.alpha = 0
             self.panel.alpha = 0
-            self.panel.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
         } completion: { _ in
             self.removeFromSuperview()
             completion()
@@ -552,31 +574,33 @@ final class HomeMoveModalOverlay: UIView {
         }
     }
 
-    // MARK: - Layout (Square Modal!)
+    // MARK: - Layout (V198 #6b: typical window size, not the small square)
 
     override func layoutSubviews() {
         super.layoutSubviews()
         backdropView.frame = bounds
-        let side = min(520, max(300, min(bounds.width - 36, bounds.height - 44)))
+        let panelW = min(bounds.width - 36, 660)
+        let panelH = min(bounds.height - 44, 620)
         panel.frame = CGRect(
-            x: round((bounds.width - side) * 0.5),
-            y: round((bounds.height - side) * 0.5),
-            width: side, height: side
+            x: round((bounds.width - panelW) * 0.5),
+            y: round((bounds.height - panelH) * 0.5),
+            width: panelW, height: panelH
         )
 
         let headerH: CGFloat = 56
-        headerBar.frame = CGRect(x: 0, y: 0, width: side, height: headerH)
+        headerBar.frame = CGRect(x: 0, y: 0, width: panelW, height: headerH)
         let btnSide: CGFloat = 36
-        closeButton.frame = CGRect(x: side - 14 - btnSide, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
-        titleLabel.frame = CGRect(x: 56, y: 0, width: side - 112, height: headerH)
-        headerDivider.frame = CGRect(x: 0, y: headerH - 0.6, width: side, height: 0.6)
+        closeButton.frame = CGRect(x: panelW - 14 - btnSide, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
+        titleLabel.frame = CGRect(x: 56, y: 0, width: panelW - 112, height: headerH)
+        headerDivider.frame = CGRect(x: 0, y: headerH - 0.6, width: panelW, height: 0.6)
 
-        let summaryH: CGFloat = 78
-        summaryBox.frame = CGRect(x: 0, y: headerH, width: side, height: summaryH)
-        summaryDivider.frame = CGRect(x: 0, y: summaryH - 0.6, width: side, height: 0.6)
+        // V198 (#6c): compact summary — just the thing itself (title + preview), no description.
+        let summaryH: CGFloat = 62
+        summaryBox.frame = CGRect(x: 0, y: headerH, width: panelW, height: summaryH)
+        summaryDivider.frame = CGRect(x: 0, y: summaryH - 0.6, width: panelW, height: 0.6)
 
-        let prevW: CGFloat = 46
-        let prevH: CGFloat = 56
+        let prevW: CGFloat = 40
+        let prevH: CGFloat = 48
         previewStackWrap.frame = CGRect(x: 20, y: (summaryH - prevH) * 0.5, width: prevW + 10, height: prevH)
         previewCard.frame = CGRect(x: 0, y: 2, width: prevW - 2, height: prevH - 4)
         previewImageView.frame = previewCard.bounds
@@ -586,33 +610,40 @@ final class HomeMoveModalOverlay: UIView {
         previewFolderGraphic.frame = CGRect(x: -2, y: 6, width: prevW + 8, height: prevH - 12)
 
         let tx = previewStackWrap.frame.maxX + 14
-        summaryTitleLabel.frame = CGRect(x: tx, y: 18, width: side - tx - 18, height: 22)
-        summarySubLabel.frame = CGRect(x: tx, y: 41, width: side - tx - 18, height: 18)
+        summaryTitleLabel.frame = CGRect(x: tx, y: 0, width: panelW - tx - 18, height: summaryH)
 
         let footerH: CGFloat = 76
-        footerDivider.frame = CGRect(x: 0, y: side - footerH, width: side, height: 0.6)
-        moveButton.frame = CGRect(x: 20, y: side - footerH + 14, width: side - 40, height: 48)
+        footerDivider.frame = CGRect(x: 0, y: panelH - footerH, width: panelW, height: 0.6)
+        moveButton.frame = CGRect(x: 20, y: panelH - footerH + 14, width: panelW - 40, height: 48)
 
         let listTop = summaryBox.frame.maxY
-        treeScroll.frame = CGRect(x: 0, y: listTop, width: side, height: max(40, side - footerH - listTop))
-        layoutTreeRows()
+        treeScroll.frame = CGRect(x: 0, y: listTop, width: panelW, height: max(40, panelH - footerH - listTop))
+        layoutTreeRows(collapsed: [])
     }
 
-    private func layoutTreeRows() {
+    private func layoutTreeRows(collapsed: Set<ObjectIdentifier>) {
         let w = treeScroll.bounds.width
         let rowH: CGFloat = 46
         var y: CGFloat = 8
         for row in rowControls {
-            row.frame = CGRect(x: 12, y: y, width: max(80, w - 24), height: rowH)
-            y += rowH + 2
+            if collapsed.contains(ObjectIdentifier(row)) {
+                // Collapsed rows contribute NO height and NO gap — rows below keep their old y.
+                row.frame = CGRect(x: 12, y: y, width: max(80, w - 24), height: 0)
+            } else {
+                row.frame = CGRect(x: 12, y: y, width: max(80, w - 24), height: rowH)
+                y += rowH + 2
+            }
         }
         treeScroll.contentSize = CGSize(width: w, height: y + 8)
     }
 }
 
-private final class MoveTreeRowControl: UIControl {
+// MARK: - Row control (V198: NO badges/labels on the right, chevron = pure indicator)
+
+final class MoveTreeRowControl: UIControl {
     var onTapRow: (() -> Void)?
-    var onTapChevron: (() -> Void)?
+
+    var rowKey: HomeMoveModalOverlayRowKeyBox.Key = .root
 
     private var depth: Int = 0
     private var showsIcon: Bool = true
@@ -624,14 +655,15 @@ private final class MoveTreeRowControl: UIControl {
     private let docThumbWrap = UIView()
     private let docThumbView = UIImageView()
     private let nameLabel = UILabel()
-    private let badgeLabel = UILabel()
-    private let chevronButton = UIButton(type: .system)
+    private let chevronView = UIImageView()
     private let checkView = UIImageView()
+    private let flashView = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         layer.cornerRadius = 13
         layer.cornerCurve = .continuous
+        clipsToBounds = true // V198 (#6f): rows collapse via height animation
         addTarget(self, action: #selector(rowTapped), for: .touchUpInside)
 
         folderIcon.isUserInteractionEnabled = false
@@ -656,11 +688,14 @@ private final class MoveTreeRowControl: UIControl {
         nameLabel.isUserInteractionEnabled = false
         addSubview(nameLabel)
 
-        badgeLabel.font = AppTheme.futuraMedium(11.5)
-        badgeLabel.textColor = .tertiaryLabel
-        badgeLabel.textAlignment = .right
-        badgeLabel.isUserInteractionEnabled = false
-        addSubview(badgeLabel)
+        // V198 (#6g/#6h): the chevron is a PURE open/closed indicator — not tappable, no
+        // badges/labels to its right ("Eigener Ordner" etc. are gone).
+        chevronView.image = UIImage(systemName: "chevron.right",
+                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold))
+        chevronView.tintColor = .secondaryLabel
+        chevronView.contentMode = .scaleAspectFit
+        chevronView.isUserInteractionEnabled = false
+        addSubview(chevronView)
 
         checkView.image = UIImage(systemName: "checkmark.circle.fill",
                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .bold))
@@ -670,33 +705,30 @@ private final class MoveTreeRowControl: UIControl {
         checkView.isHidden = true
         addSubview(checkView)
 
-        chevronButton.setImage(UIImage(systemName: "chevron.right",
-                                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)),
-                               for: .normal)
-        chevronButton.tintColor = .secondaryLabel
-        chevronButton.addTarget(self, action: #selector(chevronTapped), for: .touchUpInside)
-        addSubview(chevronButton)
+        // V198 (#6d): gray click effect for non-fitting targets.
+        flashView.backgroundColor = UIColor.black.withAlphaComponent(0.10)
+        flashView.isUserInteractionEnabled = false
+        flashView.alpha = 0
+        addSubview(flashView)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
-    func configureRoot(title: String, selectable: Bool, selected: Bool, badgeText: String?) {
+    func configureRoot(title: String, fits: Bool, selected: Bool) {
         depth = 0
         showsIcon = false
         hasChevron = false
         folderIcon.isHidden = true
         docThumbWrap.isHidden = true
-        chevronButton.isHidden = true
+        chevronView.isHidden = true
         nameLabel.text = title
         nameLabel.font = AppTheme.futuraDemi(15.5)
-        badgeLabel.text = badgeText
-        badgeLabel.isHidden = badgeText == nil
-        applySelectionStyle(selected: selected, dimmed: !selectable && badgeText != nil)
+        applySelectionStyle(selected: selected)
         setNeedsLayout()
     }
 
     func configureFolder(_ folder: HomeFolderItem, depth: Int, hasChildren: Bool,
-                         expanded: Bool, selectable: Bool, selected: Bool, badgeText: String?) {
+                         expanded: Bool, fits: Bool, selected: Bool) {
         self.depth = depth
         showsIcon = true
         isFolderIcon = true
@@ -707,27 +739,22 @@ private final class MoveTreeRowControl: UIControl {
         docThumbWrap.isHidden = true
         nameLabel.text = folder.name
         nameLabel.font = selected ? AppTheme.futuraDemi(15) : AppTheme.futuraMedium(15)
-        badgeLabel.text = badgeText
-        badgeLabel.isHidden = badgeText == nil
-        chevronButton.isHidden = !hasChildren
-        chevronButton.transform = expanded ? CGAffineTransform(rotationAngle: .pi * 0.5) : .identity
-        applySelectionStyle(selected: selected, dimmed: !selectable && badgeText != nil)
+        chevronView.isHidden = !hasChildren
+        chevronView.transform = expanded ? CGAffineTransform(rotationAngle: .pi * 0.5) : .identity
+        applySelectionStyle(selected: selected)
         setNeedsLayout()
     }
 
-    func configureDocument(_ doc: HomeDocumentItem, depth: Int, selectable: Bool,
-                           selected: Bool, dimmed: Bool, badgeText: String?) {
+    func configureDocument(_ doc: HomeDocumentItem, depth: Int, fits: Bool, selected: Bool) {
         self.depth = depth
         showsIcon = true
         isFolderIcon = false
         hasChevron = false
         folderIcon.isHidden = true
         docThumbWrap.isHidden = false
-        chevronButton.isHidden = true
+        chevronView.isHidden = true
         nameLabel.text = doc.name
         nameLabel.font = selected ? AppTheme.futuraDemi(15) : AppTheme.futuraMedium(15)
-        badgeLabel.text = badgeText
-        badgeLabel.isHidden = badgeText == nil
         if let cached = DocumentLibraryStore.shared.cachedThumbnail(for: doc) {
             docThumbView.image = cached
         } else {
@@ -736,11 +763,13 @@ private final class MoveTreeRowControl: UIControl {
                 self?.docThumbView.image = img
             }
         }
-        applySelectionStyle(selected: selected, dimmed: dimmed)
+        applySelectionStyle(selected: selected)
         setNeedsLayout()
     }
 
-    private func applySelectionStyle(selected: Bool, dimmed: Bool) {
+    /// V198 (#6d): NOTHING is grayed out — every row renders at full strength; selection is
+    /// the green state, non-fitting taps only flash gray.
+    private func applySelectionStyle(selected: Bool) {
         isSelectedRow = selected
         checkView.isHidden = !selected
         if selected {
@@ -754,7 +783,16 @@ private final class MoveTreeRowControl: UIControl {
             layer.borderWidth = 0
             layer.borderColor = nil
             nameLabel.textColor = AppTheme.ink
-            alpha = dimmed ? 0.45 : 1.0
+            alpha = 1.0
+        }
+    }
+
+    /// V198 (#6d): quick gray click flash for targets that don't fit.
+    func flashNonFitting() {
+        flashView.alpha = 1
+        UIView.animate(withDuration: 0.10, delay: 0.10,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.flashView.alpha = 0
         }
     }
 
@@ -766,10 +804,10 @@ private final class MoveTreeRowControl: UIControl {
     }
 
     @objc private func rowTapped() { onTapRow?() }
-    @objc private func chevronTapped() { onTapChevron?() }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        flashView.frame = bounds
         let h = bounds.height
         let indent: CGFloat = 12 + CGFloat(min(6, depth)) * 20
         var x = indent
@@ -784,18 +822,22 @@ private final class MoveTreeRowControl: UIControl {
         }
         var rightX = bounds.width - 8
         if hasChevron {
-            chevronButton.frame = CGRect(x: rightX - 34, y: (h - 34) * 0.5, width: 34, height: 34)
-            rightX = chevronButton.frame.minX - 2
+            chevronView.frame = CGRect(x: rightX - 22, y: (h - 22) * 0.5, width: 22, height: 22)
+            rightX = chevronView.frame.minX - 2
         }
         if isSelectedRow {
             checkView.frame = CGRect(x: rightX - 22, y: (h - 22) * 0.5, width: 22, height: 22)
             rightX = checkView.frame.minX - 6
         }
-        if !badgeLabel.isHidden {
-            let bw = min(92, ceil(badgeLabel.sizeThatFits(CGSize(width: 110, height: h)).width))
-            badgeLabel.frame = CGRect(x: rightX - bw, y: 0, width: bw, height: h)
-            rightX = badgeLabel.frame.minX - 8
-        }
         nameLabel.frame = CGRect(x: x, y: 0, width: max(40, rightX - x), height: h)
+    }
+}
+
+enum HomeMoveModalOverlayRowKeyBox {
+    /// Row identity for the diff-based height animations (V198 #6f).
+    enum Key: Hashable {
+        case root
+        case folder(UUID)
+        case document(UUID)
     }
 }
