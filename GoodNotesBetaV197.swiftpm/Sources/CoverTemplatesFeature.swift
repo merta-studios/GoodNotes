@@ -435,7 +435,8 @@ final class CoverTemplateStore {
         DocumentLibraryStore.shared.persistAssetAsync(image, id: id)
         let jpgURL = assetsDirURL.appendingPathComponent("\(id.uuidString).jpg")
         if !FileManager.default.fileExists(atPath: jpgURL.path),
-           let data = image.jpegData(compressionQuality: 0.90) {
+           let data = image.jpegData(compressionQuality: 1.0) {
+            // V197 (#4): ORIGINAL quality (was 0.90 — soft covers/backgrounds).
             try? data.write(to: jpgURL, options: .atomic)
         }
     }
@@ -2017,7 +2018,8 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
            let doc = PDFDocument(url: url),
            let page = doc.page(at: 0) {
             let bounds = page.bounds(for: .mediaBox)
-            let scale: CGFloat = 1400.0 / max(1, max(bounds.width, bounds.height))
+            // V197 (#4): ORIGINAL quality (was a fixed 1400 px raster — visibly soft).
+            let scale: CGFloat = min(12.0, 6144.0 / max(1, max(bounds.width, bounds.height)))
             let size = CGSize(width: max(60, round(bounds.width * scale)),
                               height: max(60, round(bounds.height * scale)))
             let img = UIGraphicsImageRenderer(size: size).image { r in

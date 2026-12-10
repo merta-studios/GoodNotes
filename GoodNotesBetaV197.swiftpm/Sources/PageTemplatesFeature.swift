@@ -562,11 +562,29 @@ final class PageTemplateImageCache {
 
     func store(_ image: UIImage, for id: UUID, persistToDisk: Bool = false) {
         lock.lock()
+        evictIfNeededLocked()
         images[id] = image
         lock.unlock()
         if persistToDisk, let dir = customDirURL, let data = image.pngData() {
             let url = dir.appendingPathComponent("\(id.uuidString).png")
             try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    /// V197 (#4): byte-budget eviction. Imported backgrounds now keep their ORIGINAL
+    /// resolutions, so a plain entry-count guard could no longer bound RAM. Clearing is safe —
+    /// images reload lazily from disk (`externalDiskLoader`).
+    private func evictIfNeededLocked() {
+        var total = 0
+        for (_, img) in images {
+            if let cg = img.cgImage {
+                total += cg.width * cg.height * 4
+            } else {
+                total += Int(img.size.width * img.scale) * Int(img.size.height * img.scale) * 4
+            }
+        }
+        if total > 384 * 1024 * 1024 {
+            images.removeAll(keepingCapacity: true)
         }
     }
 
@@ -582,7 +600,7 @@ final class PageTemplateImageCache {
             let url = dir.appendingPathComponent("\(id.uuidString).png")
             if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
                 lock.lock()
-                if images.count > 96 { images.removeAll(keepingCapacity: true) }
+                evictIfNeededLocked()
                 images[id] = img
                 lock.unlock()
                 return img
@@ -593,7 +611,7 @@ final class PageTemplateImageCache {
         lock.unlock()
         if let loaded = loader?(id) {
             lock.lock()
-            if images.count > 96 { images.removeAll(keepingCapacity: true) }
+            evictIfNeededLocked()
             images[id] = loaded
             lock.unlock()
             return loaded

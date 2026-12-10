@@ -28,7 +28,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if let v = exportModalOverlay, v.superview != nil { return v }
         if let v = pagesWindowOverlay, v.superview != nil { return v }
         if let v = moreTemplatesOverlay, v.superview != nil { return v }
-        if let v = documentEditOverlay, v.superview != nil { return v }
         if let v = handwritingConvertOverlay, v.superview != nil { return v }
         if let v = createObjectOverlay, v.superview != nil { return v }
         if let v = imageCropOverlay, v.superview != nil { return v }
@@ -76,7 +75,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             exportModalOverlay,
             pagesWindowOverlay,
             moreTemplatesOverlay,
-            documentEditOverlay,
             handwritingConvertOverlay,
             createObjectOverlay,
             imageCropOverlay,
@@ -87,7 +85,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         exportModalOverlay = nil
         pagesWindowOverlay = nil
         moreTemplatesOverlay = nil
-        documentEditOverlay = nil
         handwritingConvertOverlay = nil
         createObjectOverlay = nil
         imageCropOverlay = nil
@@ -340,6 +337,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var pages: [NotebookPage]
         /// False when restored lazily from `open_tabs_v1.json` (or sibling window) — loaded on demand.
         var hasLoadedPages: Bool = true
+        /// V197 (#5): pages still to be filled by lazy loading (skeleton stubs).
+        var unloadedPageIDs: Set<UUID> = []
         /// True once the user has an active open-tab viewport (`pan`/`zoom`) to restore verbatim.
         /// False when opening a previously-closed document (must open fully zoomed out!).
         var hasCustomViewport: Bool = true
@@ -1002,7 +1001,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let activePaperSheet = UIView()
     private var activePaperTemplateView = PageTemplateBackgroundView(frame: .zero)
     private var moreTemplatesOverlay: MoreTemplatesOverlayView?
-    private var documentEditOverlay: DocumentEditModalOverlayView?
     private var pendingPageImport: (source: AddPageImportSource, position: PageInsertPosition)?
     /// V106 (#18): Category ID when importing a custom template from "Mehr Vorlagen".
     private var pendingCustomTemplateImportCategoryID: String?
@@ -1012,6 +1010,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var passivePageSlots: [Int: PassivePageSlotView] = [:]
     private var recycledPassiveSlots: [PassivePageSlotView] = []
     private let pageRenderCache = PageRenderCache(maxEntries: 18)
+    /// V197 (#5): lazy page loading — IDs of pages whose CONTENT (background + strokes) is not
+    /// in memory yet. Their sizes are always known upfront (manifest skeleton), so layout and
+    /// scrollbar are exact while backgrounds/contents fill in "in ihrem eigenen Tempo".
+    private var unloadedPageIDs: Set<UUID> = []
+    private var lazyPageLoadsInFlight: Set<UUID> = []
     private var passiveSlotRequestToken: UInt64 = 0
     private var lastDocumentPageCount: Int = 1
 
@@ -1033,9 +1036,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return CGSize(width: w, height: h)
     }
 
+    /// V197 (#5): Cached page layout — ONLY page heights/sizes live in this cache
+    /// ("im Cache nur Seitenhöhen und Seiten-Größen"). `documentLayout` is read many times per
+    /// scroll frame; rebuilding it there made heavy documents stutter. Invalidated by
+    /// `documentTemplateVersion` (bumped by every structural/template mutation), page count,
+    /// base width and gap.
+    private var cachedDocumentLayout: DocumentPagesLayout?
+    private var cachedDocumentLayoutKey: (version: UInt64, count: Int, baseWidth: CGFloat, gap: CGFloat)?
+
     private var documentLayout: DocumentPagesLayout {
+        let baseW = basePageWidth > 1 ? basePageWidth : max(1, pageSize.width)
+        let key = (documentTemplateVersion, pages.count, baseW, pageGap)
+        if let cached = cachedDocumentLayout, let old = cachedDocumentLayoutKey,
+           old.version == key.0, old.count == key.1,
+           old.baseWidth == key.2, old.gap == key.3 {
+            return cached
+        }
         let sizes = pages.map { displaySize(for: $0.template) }
-        return DocumentPagesLayout(pageSizes: sizes, pageGap: pageGap)
+        let layout = DocumentPagesLayout(pageSizes: sizes, pageGap: pageGap)
+        cachedDocumentLayout = layout
+        cachedDocumentLayoutKey = key
+        return layout
     }
 
     private var page: NotebookPage {
@@ -1623,6 +1644,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         didSet { updateFingerScrollViewTouchPolicy() }
     }
     private var strokeStart: TimeInterval = 0
+    /// V197 (#33): Pencil roll captured at the stroke's first sample. Tools that use Pencil
+    /// rotation but had no (or a disabled) hover preview never learned their orientation, so
+    /// their strokes used to start at an arbitrary roll. Subsequent roll DELTAS are now applied
+    /// relative to this baseline — the standard upright orientation stays the fallback.
+    private var rollBaselineAtStrokeStart: CGFloat? = nil
     private var lastEraserPoint: CGPoint?
     private var eraserDirtyRegion: CGRect = .null
     // inkLayerCount describes the retained pixels before the live erase began.
@@ -5718,7 +5744,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let recognized = ShapeRecognition.recognize(samples, pageWidth: pageFrame.width)
             let rawPolygon = ShapeChains.contour(samples.map(\.point), pageWidth: pageFrame.width)
             // V190 (#4): Only accept a closed contour when the stroke ends directly on the start point.
-            let polygon = (rawStartEndPt <= 5.0) ? rawPolygon : nil
+            // V197 (#1): "verschmolzen zu einem Punkt" — ≤ ~0.5 pt (one point), NOT the old 5 pt
+            // proximity that closed forms which never actually merged ("fast einrasten").
+            let polygon = (rawStartEndPt <= 0.5) ? rawPolygon : nil
             let alignEnabled = penSettings.options(.shape).alignShapes
             let existingAnchors: [CGPoint] = alignEnabled ? page.strokes.dropLast().flatMap { stroke -> [CGPoint] in
                 guard stroke.tool == .drawShape || stroke.tool == .fineliner,
@@ -5736,7 +5764,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                      (last.y - first.y) * pageFrame.height)
                 let reach = max(extent.width * pageFrame.width,
                                 extent.height * pageFrame.height)
-                nearStart = distance < 8.0 && reach > 24
+                // V197 (#1): the endpoints must have merged into ONE point (≤ ~0.5 pt) —
+                // "kein Ende und Anfang der Linien mehr". The old 8 pt tolerance closed
+                // (and later filled) loops that were merely near their start.
+                nearStart = distance <= 0.5 && reach > 24
             } else { nearStart = false }
             if let polygon, recognized == nil || recognized?.kind == .polyline ||
                 recognized?.kind == .line || recognized?.kind == .curve {
@@ -5823,6 +5854,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            let shape = page.strokes[index].shape, shape.kind.mergesIntoPolyline {
             for _ in 0..<min(64, page.strokes.count) {
                 if !joinConnectedLines() { break }
+            }
+        }
+        // V197 (#33): Tape „Gerade Linie zeichnen" — converted ONLY on lift and only when the
+        // drawn line is approximately straight (like the text marker). The straightened ribbon
+        // keeps the geometry of the drawn start/end points; the ONE fixed rotation that makes it
+        // read as a straight strip is applied when rendering (see `straightTape` below).
+        if tool == .tape, penSettings.options(.tape).straightTape,
+           let index = page.strokes.indices.last,
+           page.strokes[index].shape == nil,
+           page.strokes[index].samples.count >= 3,
+           MarkerNib.isRoughlyStraightLine(samples: page.strokes[index].samples,
+                                           pageWidth: pageFrame.width,
+                                           pageHeight: pageFrame.height) {
+            page.strokes[index].appearance.straightTape = true
+            if legacyLiveStroke?.id == page.strokes[index].id {
+                legacyLiveStroke = page.strokes[index]
             }
         }
         // V189 (#3): "Gerade Linie zeichnen" only activates when the stroke is at least
@@ -7815,9 +7862,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             let rolls: [CGFloat]
             if stroke.appearance.straightTape && positions.count > 1 {
-                let a = positions[0], b = positions[1]
-                let angle = atan2(b.y - a.y, b.x - a.x)
-                rolls = [angle, angle]
+                // V197 (#33): one constant rotation for the whole straight tape (hit-testing) —
+                // standard upright orientation plus the roll delta, matching the renderer.
+                let fixed = CGFloat.pi / 2 + (stroke.appearance.reactToRotation
+                    ? -CGFloat(stroke.samples.last?.roll ?? 0) : 0)
+                rolls = [fixed, fixed]
             } else {
                 rolls = TapeNib.stabilizedRolls(indices.map { i in
                     stroke.appearance.reactToRotation ? -CGFloat(stroke.samples[i].roll) : 0
@@ -9009,7 +9058,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let signedBeyond = accumulatedRoll - barrelRotationOriginRoll
                 if abs(signedBeyond) > 0.18 { barrelRotationHasMovedOffStart = true }
                 rotate = true
-                angle = -signedBeyond
+                // V197 (#34): the selection now needs TWICE as much Pencil rotation for the same
+                // turn, so it can be adjusted finely and stops jittering ("Doppelte Rotation
+                // nötig … das Zappeln wenn die Hand ruhig ist nicht mehr funktioniert"). The
+                // 90° snap-in above (arming) is deliberately untouched.
+                angle = -signedBeyond * 0.5
             }
         }
         if transformRotation && !barrelRotationActive {
@@ -9047,9 +9100,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                       (point.y - center.y) * pageFrame.height)
             )
             let arcDistPt = abs(angle - nearest) * handleRadiusPt
-            let maxRotAngle: CGFloat = 0.14
+            // V197 (#34): the barrel angle is halved, so the snap windows are halved as well —
+            // the physical rotation needed to snap (and to leave a snap) stays exactly as before.
+            let snapArcLimitPt: CGFloat = barrelRotationActive ? 6.25 : 12.5
+            let maxRotAngle: CGFloat = barrelRotationActive ? 0.07 : 0.14
             if (!barrelRotationActive || barrelRotationHasMovedOffStart) &&
-               arcDistPt <= 12.5 && abs(angle - nearest) < maxRotAngle {
+               arcDistPt <= snapArcLimitPt && abs(angle - nearest) < maxRotAngle {
                 angle = nearest
                 if lastRotationSnap != sector {
                     lastRotationSnap = sector
@@ -13041,8 +13097,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     box = CGRect(x: 0, y: 0, width: box.height, height: box.width)
                 }
                 guard box.width > 1, box.height > 1 else { return }
-                let maxSide: CGFloat = pageTotal > 40 ? 1600 : 2048
-                let scale = min(2.4, maxSide / max(box.width, box.height))
+                // V197 (#4): ORIGINAL quality — the old 2048/1600 px cap (scale ≤ 2.4) turned
+                // imported pages into visibly pixelated backgrounds ("richtig schlechte
+                // verpixelte Qualität"). Render up to 6144 px long edge (≈ 750 dpi for A4,
+                // covers 600 dpi scans nearly 1:1); 12× caps absurdly small pages.
+                let maxSide: CGFloat = 6144
+                let scale = min(12.0, maxSide / max(box.width, box.height))
                 let pxSize = CGSize(width: max(64, ceil(box.width * scale)),
                                     height: max(64, ceil(box.height * scale)))
                 let format = UIGraphicsImageRendererFormat()
@@ -17016,14 +17076,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.recolorSelection(hex)
                 self.closePenPanel(animated: true)
             }
-            let closed = selectedStrokes.contains { stroke in
-                if stroke.isClosedFragment { return true }
-                guard let shape = stroke.shape else { return false }
-                return [.circle, .ellipse, .rectangle].contains(shape.kind) ||
-                    (shape.kind == .polyline && shape.vertices.count > 2 &&
-                     hypot(shape.vertices[0].x - shape.vertices.last!.x,
-                           shape.vertices[0].y - shape.vertices.last!.y) < 0.02)
-            }
+            // V197 (#1): The fill OPTION exists only for really closed forms (merged endpoints).
+            // The old proximity check (`< 0.02` ≈ 15 pt) offered "Füllung" on open polylines whose
+            // points merely stood close together ("fast einrasten") — never merged.
+            let closed = selectedStrokes.contains { $0.isClosedFragment || $0.isSnappedClosedForm }
             if closed {
                 let allHighlighter = !selectedStrokes.isEmpty &&
                     selectedStrokes.allSatisfy { $0.tool == .highlighter }
@@ -17047,10 +17103,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let before = page.strokes
         for index in page.strokes.indices where selectedIDs.contains(page.strokes[index].id) {
             let stroke = page.strokes[index]
-            if !stroke.isClosedFragment {
-                guard let shape = stroke.shape,
-                      [.circle, .ellipse, .rectangle, .polyline].contains(shape.kind) else { continue }
-            }
+            // V197 (#1): apply "Füllung" ONLY to really closed forms (merged endpoints).
+            // Open polylines with merely near endpoints never receive a fill.
+            if !stroke.isClosedFragment && !stroke.isSnappedClosedForm { continue }
             page.strokes[index].appearance.fillOpacity = Double(step) / 10
             // V99 (#11): If fill transparency is turned off (0%), automatically re-enable the outline.
             if step == 0 && page.strokes[index].appearance.hideOutline {
@@ -20452,6 +20507,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ownedRebasePan()
     }
 
+    /// V197 (#5): The REAL Apple scrollbar on the right (`showsVerticalScrollIndicator`) — not
+    /// self-built ("Mach es nicht selbst gebaut, sondern wirklich im Apple Stil"). The system
+    /// indicator adapts to the whole document AND the zoom by itself, is grabbable/draggable
+    /// exactly like the Apple bar and fades out after the interaction. It only fades in on real
+    /// scroll EVENTS, though — and this editor drives `contentOffset` programmatically (own pan),
+    /// so it is flashed on every offset/zoom change ("kommt nicht zuverlässig" → always on time).
+    private func flashDocumentScrollIndicators() {
+        guard fingerScrollView.showsVerticalScrollIndicator,
+              fingerScrollView.contentSize.height * fingerScrollView.zoomScale >
+                fingerScrollView.bounds.height + 2 else { return }
+        fingerScrollView.flashScrollIndicators()
+    }
+
     private func applyOwnedFrame(offset: CGPoint, zoom scale: CGFloat) {
         guard offset.x.isFinite, offset.y.isFinite, scale.isFinite, scale > 0 else { return }
         ownedApplyingFrame = true
@@ -20475,6 +20543,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             updateActivePageFocusDuringScroll()
         }
         if isZoomViewActive { syncZoomOverviewOverlay() }
+        // V197 (#5): keep the Apple scrollbar in sync + visible during owned navigation.
+        flashDocumentScrollIndicators()
+        // V197 (#5): fill in stub pages that just scrolled into view.
+        ensureVisiblePagesLoaded()
         CATransaction.commit()
     }
 
@@ -21030,11 +21102,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         adoptFingerScrollViewState(scrollView, allowsHighResolutionRefresh: false)
         updateActivePageFocusDuringScroll()
         if isZoomViewActive { syncZoomOverviewOverlay() }
+        // V197 (#5): every scroll tick keeps the real Apple scrollbar visible + in sync.
+        flashDocumentScrollIndicators()
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         guard scrollView === fingerScrollView, !ownedApplyingFrame,
               !syncingFingerScrollView else { return }
+        // V197 (#5): the system thumb length is `visible / total` — flash it on every zoom change.
+        flashDocumentScrollIndicators()
         if ownedNavigationActive || ownedMotionLink != nil || ownedGlideLink != nil { return }
         resumeLiveFingerMotionIfNeeded()
         // V137: UIKit reports the final zoom while Core Animation animates the
@@ -23250,6 +23326,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ? transformPreviewIDs : []
         for stroke in pencilKitOverlayStrokes() where !stroke.isNote &&
             stroke.appearance.fillOpacity > 0 &&
+            // V197 (#1): fills only on genuinely merged closed forms (see `isSnappedClosedForm`).
+            (stroke.isClosedFragment || stroke.isSnappedClosedForm) &&
             stroke.id != liveID &&
             !hiddenTransformIDs.contains(stroke.id) &&
             !precisionEraserHiddenIDs.contains(stroke.id) {
@@ -25184,11 +25262,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 [rawPoints[0], rawPoints[rawPoints.count - 1]] : rawPoints
             let tapeRolls: [CGFloat]
             if appearance.straightTape && tapePoints.count > 1 {
-                // Straight tape always follows the LINE, not Pencil roll,
-                // regardless of the separate rotation preference.
-                let start = tapePoints[0], end = tapePoints[1]
-                let angle = atan2(end.y - start.y, end.x - start.x)
-                tapeRolls = [angle, angle]
+                // V197 (#33): the straightened tape keeps ONE and the same rotation for the whole
+                // ribbon — the standard upright orientation plus the Pencil roll DELTA since the
+                // stroke started (never a direction fitted to the drawn line).
+                let upright = CGFloat.pi / 2
+                let delta = appearance.reactToRotation
+                    ? -CGFloat(stroke.samples.last?.roll ?? 0) : 0
+                let fixed = upright + delta
+                tapeRolls = [fixed, fixed]
             } else { tapeRolls = TapeNib.stabilizedRolls(rolls) }
             let ribbon = TapeNib.sweptPath(points: tapePoints, height: max(8, width), rolls: tapeRolls)
             // V84: Revealed tape drops its shadow and turns semi-transparent.
@@ -25418,10 +25499,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                             control2: CGPoint(x: c.x - t2x, y: c.y - t2y))
                     }
                 }
-                if let shape = stroke.shape, appearance.fillOpacity > 0,
-                   [.circle, .ellipse, .rectangle, .polyline].contains(shape.kind),
-                   shape.kind != .polyline || hypot(first.x - points.last!.x,
-                                                   first.y - points.last!.y) < 12 {
+                // V197 (#1): Fill ONLY on a genuinely snapped closed form (merged endpoints).
+                // The old `hypot(...) < 12` pt gate filled open polylines that never closed —
+                // that was the reported bug ("Füllung ... wird angewendet, obwohl es noch keine
+                // geschlossene Form ist").
+                if stroke.isSnappedClosedForm, appearance.fillOpacity > 0 {
                     ctx.saveGState()
                     ctx.closePath()
                     if stroke.tool == .highlighter {
@@ -25515,11 +25597,36 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         penSettings.options(.main).activeKind == "fountain") ? sqrt(raw) : raw
             return Double(pow(base, sensitivityGamma))
         }()
+        // V197 (#33): rotation deltas relative to the stroke's first roll (see helper below).
+        let adjustedRoll = rotationAdjustedRoll(roll, tool: tool)
         return StrokeSample(x: Double(p.x), y: Double(p.y),
                             time: max(0, touch.timestamp - strokeStart),
                             force: forceValue,
                             altitude: Double(touch.altitudeAngle),
-                            azimuth: Double(touch.azimuthAngle(in: self)), roll: roll)
+                            azimuth: Double(touch.azimuthAngle(in: self)), roll: adjustedRoll)
+    }
+
+    /// V197 (#33): Tools with `reactToRotation` that got NO stroke preview (either because the
+    /// preview is disabled for them or because the pencil started moving before hover could
+    /// appear) must fall back to the standard orientation. Only the roll DELTAS since the stroke
+    /// began are applied, so the first segment is upright instead of arbitrarily rotated.
+    private func rotationAdjustedRoll(_ rawRoll: Double, tool strokeTool: DrawingTool) -> Double {
+        guard let baseline = rollBaselineAtStrokeStart else { return rawRoll }
+        let reacts: Bool = {
+            switch strokeTool {
+            case .tape: return penSettings.options(.tape).reactToRotation
+            case .highlighter: return penSettings.options(.marker).reactToRotation
+            case .fineliner:
+                let opts = penSettings.options(.main)
+                return opts.subtype.fountainRotation
+            case .pencil, .drawShape, .eraser, .lasso: return false
+            }
+        }()
+        guard reacts else { return rawRoll }
+        let delta = rawRoll - Double(baseline)
+        // Wrap into ±180° so a full turn never flips the nib.
+        let wrapped = atan2(sin(delta), cos(delta))
+        return Double(wrapped)
     }
 
     private func trackPencilPose(_ touch: UITouch) {
@@ -25532,6 +25639,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if touch.type == .pencil {
                 currentNibRoll = touch.rollAngle
                 if abs(touch.rollAngle) > 0.001 { observedPencilRoll = true }
+                // V197 (#33): remember the very first roll of this stroke as the baseline.
+                if rollBaselineAtStrokeStart == nil, activePencil != nil {
+                    rollBaselineAtStrokeStart = touch.rollAngle
+                }
             }
         }
     }
@@ -26204,7 +26315,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                              speedEffect: subtype.speedEffect,
                              fountainRotation: subtype.fountainRotation,
                              markerOpacity: tool == .highlighter ? 0.66 : 1,
-                             straightTape: options.straightTape,
+                             // V197 (#33): never straighten the tape WHILE drawing. Like the text
+                             // marker, the straight line is only applied on lift, and then with
+                             // one fixed rotation instead of a rotation fitted to the line.
+                             straightTape: false,
                              straightMarker: options.straightLine,
                              pencilPressure: options.pencilPressure,
                              pencilTilt: options.pencilTilt,
@@ -26696,8 +26810,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }()
             let rawPolygon = ShapeChains.contour(samples.map(\.point),
                                                  pageWidth: activeDrawW)
-            // V191 (#2): Only close a shape when snapped directly onto the starting point (<= 3.0 pt).
-            let polygon = (rawStartEndPt <= 3.0) ? rawPolygon : nil
+            // V191 (#2): Only close a shape when snapped directly onto the starting point.
+            // V197 (#1): "verschmolzen zu einem Punkt" — ≤ ~0.5 pt (one merged point), the old
+            // 3.0 pt tolerance closed forms whose ends were only near each other.
+            let polygon = (rawStartEndPt <= 0.5) ? rawPolygon : nil
             let fitted = ShapeRecognition.recognize(samples, pageWidth: activeDrawW)
             let rawShape: InkShape?
             if let polygon, polygon.vertices.count == 4,
@@ -27161,6 +27277,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 hoverGrainSequence &+= 1
                 updateHistoryButtons()
                 strokeStart = touch.timestamp
+                rollBaselineAtStrokeStart = nil // V197 (#33): fresh baseline per stroke
                 angleSnapDirection = nil
                 lastEraserPoint = nil
                 eraserDirtyRegion = .null
@@ -31519,8 +31636,9 @@ extension NotebookView: UITextViewDelegate {
                     rounding: prefs.effectiveCornerRounding,
                     startArrow: prefs.startArrowhead,
                     endArrow: prefs.endArrowhead)
+                // V197 (#1): fill only for really closed forms — merged endpoints, not proximity.
                 if let s = recognized,
-                   (s.kind == .circle || s.kind == .ellipse || s.kind == .rectangle || s.isClosed) {
+                   (s.kind == .circle || s.kind == .ellipse || s.kind == .rectangle || s.hasMergedEndpoints) {
                     finalAppearance.fillOpacity = prefs.effectiveFillOpacity
                 }
                 resultShape = recognized
@@ -36218,7 +36336,8 @@ extension NotebookView: UITextViewDelegate {
         let targetID = bar1Tabs[idx].id
         let docID = bar1Tabs[idx].documentID
         beginGlobalLoadingOverlay()
-        DocumentLibraryStore.shared.loadDocumentPages(for: docID) { [weak self] loaded in
+        // V197 (#5): lazy — sizes first, contents on demand.
+        loadDocumentPagesLazy(for: docID, initialPageIndex: bar1Tabs[idx].activePageIndex) { [weak self] loaded in
             guard let self else { return }
             if let curIdx = self.bar1Tabs.firstIndex(where: { $0.id == targetID }) {
                 let docRev = DocumentLibraryStore.shared.document(withID: docID)?.contentRevision ?? 1
@@ -36246,6 +36365,93 @@ extension NotebookView: UITextViewDelegate {
                 self.endGlobalLoadingOverlay()
                 completion?()
             }
+        }
+    }
+
+    // MARK: - V197 (#5) Lazy page content (sizes upfront, backgrounds/contents on demand)
+
+    /// V197 (#5): Lazy document loading. Page SIZES come instantly from the manifest skeleton
+    /// ("im Cache nur Seitenhöhen und Seiten-Größen vorladen"); backgrounds and strokes of
+    /// off-screen pages load on demand in their own tempo via `ensureVisiblePagesLoaded`.
+    /// `unloadedPageIDs` travels with the tab and is handed to every save so a stub can never
+    /// overwrite a real page file (the store skips those writes).
+    private func loadDocumentPagesLazy(for docID: UUID,
+                                       initialPageIndex: Int = 0,
+                                       completion: @escaping ([NotebookPage]) -> Void) {
+        DocumentLibraryStore.shared.loadDocumentPageSkeletons(
+            for: docID, initialPageIndex: initialPageIndex, radius: 3) { [weak self] result in
+                if let self {
+                    if let ci = self.bar1Tabs.firstIndex(where: { $0.documentID == docID }) {
+                        self.bar1Tabs[ci].unloadedPageIDs = result.unloadedPageIDs
+                    }
+                    if self.activeDocumentID == docID {
+                        self.unloadedPageIDs = result.unloadedPageIDs
+                    }
+                }
+                completion(result.pages)
+            }
+    }
+
+    /// V197 (#5): fills in the content of visible stub pages ("Hintergründe und Inhalte dann in
+    /// ihrem eigenen Tempo lazy Laden") — one async disk read per page, in-flight deduplicated.
+    private func ensureVisiblePagesLoaded() {
+        guard !unloadedPageIDs.isEmpty, let docID = activeDocumentID else { return }
+        let lo = max(0, activePageIndex - 2)
+        let hi = min(pages.count - 1, activePageIndex + 2)
+        guard lo <= hi else { return }
+        for idx in lo...hi {
+            let pid = pages[idx].id
+            guard unloadedPageIDs.contains(pid),
+                  !lazyPageLoadsInFlight.contains(pid) else { continue }
+            lazyPageLoadsInFlight.insert(pid)
+            DocumentLibraryStore.shared.loadSinglePage(documentID: docID, pageID: pid) { [weak self] loaded in
+                guard let self else { return }
+                self.lazyPageLoadsInFlight.remove(pid)
+                guard let loaded else { return }
+                self.adoptLazilyLoadedPage(loaded)
+            }
+        }
+    }
+
+    /// V197 (#5): swaps a freshly loaded page's content in. Ink the user drew on the stub before
+    /// it arrived stays ON TOP of the loaded content, and such merges are re-marked dirty so the
+    /// combined page is persisted.
+    private func adoptLazilyLoadedPage(_ loaded: NotebookPage) {
+        guard let index = pages.firstIndex(where: { $0.id == loaded.id }),
+              unloadedPageIDs.contains(loaded.id) else { return }
+        var merged = loaded
+        let local = pages[index].strokes
+        if !local.isEmpty {
+            merged.strokes = loaded.strokes + local
+        }
+        pages[index] = merged
+        unloadedPageIDs.remove(loaded.id)
+        if let ti = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }) {
+            bar1Tabs[ti].pages = pages
+            bar1Tabs[ti].unloadedPageIDs = unloadedPageIDs
+        }
+        pageRevisions[index] &+= 1
+        if index == activePageIndex {
+            rebuildStrokeIndex()
+            invalidateInkLayers()
+            inkLayerCount = page.strokes.count
+            pencilKitModelRevision &+= 1
+            pencilKitProjection.setCommitted(displayedPencilKitStrokes(),
+                                             revision: pencilKitModelRevision,
+                                             force: true,
+                                             allowsHighResolutionRefresh: true)
+            pencilKitProjectionRevision = pencilKitModelRevision
+            if isMetalEngineActive {
+                metalPageScene.setCommittedStrokes(page.strokes, aspect: page.template.aspectRatio)
+                renderMetalCanvases(syncWithTransaction: true)
+            }
+            invalidateInk(bounds)
+        } else {
+            pageRenderCache.invalidate(pageIndex: index)
+            updateVisiblePassivePages(forceRefresh: true)
+        }
+        if !local.isEmpty {
+            scheduleAutoSave(dirtyPageIDs: [loaded.id], structural: false)
         }
     }
 
@@ -36325,7 +36531,9 @@ extension NotebookView: UITextViewDelegate {
                 let cached = bar1Tabs[existingIdx].pages
                 DispatchQueue.main.async { finishActivate(cached) }
             } else {
-                DocumentLibraryStore.shared.loadDocumentPages(for: targetDocID) { loaded in
+                // V197 (#5): lazy — sizes first, contents on demand.
+                loadDocumentPagesLazy(for: targetDocID,
+                                      initialPageIndex: bar1Tabs[existingIdx].activePageIndex) { loaded in
                     finishActivate(loaded)
                 }
             }
@@ -36412,7 +36620,8 @@ extension NotebookView: UITextViewDelegate {
         if let preloadedPages, !preloadedPages.isEmpty {
             DispatchQueue.main.async { presentLoaded(preloadedPages) }
         } else {
-            DocumentLibraryStore.shared.loadDocumentPages(for: documentID) { loaded in
+            // V197 (#5): lazy — sizes first, contents on demand.
+            loadDocumentPagesLazy(for: documentID, initialPageIndex: startPage) { loaded in
                 presentLoaded(loaded)
             }
         }
@@ -36550,6 +36759,8 @@ extension NotebookView: UITextViewDelegate {
             documentID: docID,
             pages: pages,
             dirtyPageIDs: dirty,
+            // V197 (#5): never overwrite a not-yet-loaded lazy stub over a real page file.
+            unloadedPageIDs: unloadedPageIDs,
             refreshPage0Thumbnail: refreshThumb,
             sourceWindowID: windowInstanceID
         )
@@ -36839,6 +37050,7 @@ extension NotebookView: UITextViewDelegate {
         }
         bar1Tabs[idx].pages = pages
         bar1Tabs[idx].hasLoadedPages = !pages.isEmpty
+        bar1Tabs[idx].unloadedPageIDs = unloadedPageIDs // V197 (#5): lazy-load bookkeeping
         bar1Tabs[idx].activePageIndex = activePageIndex
         bar1Tabs[idx].undoStack = undoStack
         bar1Tabs[idx].redoStack = redoStack
@@ -36990,6 +37202,13 @@ extension NotebookView: UITextViewDelegate {
     }
 
     private func applyBar1TabState(_ item: Bar1TabItem) {
+        // V197 (#3): Every document switch re-scopes the passive page render cache. Renders of
+        // the previous document are purged and can never be shown on this document's pages —
+        // that was the fast-tab-switch bug ("nicht-fokussierte Seiten zeigen das alte Dokument").
+        pageRenderCache.ownerDocumentID = item.documentID
+        invalidateInkLayers() // V197 (#3): drop the old document's ink tiles as well
+        // V197 (#5): restore this document's lazy-load bookkeeping.
+        unloadedPageIDs = item.unloadedPageIDs
         if editingTextStrokeID != nil {
             commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
         }
@@ -37055,6 +37274,10 @@ extension NotebookView: UITextViewDelegate {
         updateHistoryButtons()
         updateHoverCursor()
         refreshPagesSidebar(scrollToActive: true)
+        // V197 (#5): show the Apple scrollbar right after a document/tab switch too.
+        flashDocumentScrollIndicators()
+        // V197 (#5): start filling in visible stub pages ("in ihrem eigenen Tempo").
+        ensureVisiblePagesLoaded()
     }
 
     /// V185 (#10): Instant, ZERO-animation tab switching:
@@ -37155,7 +37378,9 @@ extension NotebookView: UITextViewDelegate {
         if alreadyLoaded {
             DispatchQueue.main.async { applyLoaded(cachedPages) }
         } else {
-            DocumentLibraryStore.shared.loadDocumentPages(for: targetDocID) { loaded in
+            // V197 (#5): lazy — sizes first, contents on demand.
+            loadDocumentPagesLazy(for: targetDocID,
+                                  initialPageIndex: bar1Tabs[targetIndex].activePageIndex) { loaded in
                 applyLoaded(loaded)
             }
         }
@@ -37251,7 +37476,11 @@ extension NotebookView: UITextViewDelegate {
             }
             if let tID = lazyTargetID, let dID = lazyTargetDocID {
                 self.beginGlobalLoadingOverlay()
-                DocumentLibraryStore.shared.loadDocumentPages(for: dID) { [weak self] loaded in
+                // V197 (#5): lazy — sizes first, contents on demand.
+                self.loadDocumentPagesLazy(
+                    for: dID,
+                    initialPageIndex: self.bar1Tabs.first(where: { $0.id == tID })?.activePageIndex ?? 0
+                ) { [weak self] loaded in
                     guard let self else { return }
                     if let ci = self.bar1Tabs.firstIndex(where: { $0.id == tID }) {
                         self.bar1Tabs[ci].pages = loaded
@@ -37410,26 +37639,26 @@ extension NotebookView: UITextViewDelegate {
                 sourceWindowID: self.windowInstanceID
             )
         }
-        panel.onEditDocument = { [weak self] in
-            self?.presentDocumentEditModal()
-        }
+        // V197 (#6): "Dokument bearbeiten" was removed from the Bar-1 tab menu — the title is
+        // edited directly in the menu's text field ("Mach es wie bei Ordnern"), so the empty
+        // extra window was redundant.
         showPenPanel(panel, from: sourceView, forSelection: false, forBar2Anchor: true)
     }
 
-    private func presentDocumentEditModal() {
-        dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
-        hideSqueezeRing()
-        documentEditOverlay?.removeFromSuperview()
-        let overlay = DocumentEditModalOverlayView()
-        overlay.onDismiss = { [weak self] in
-            self?.documentEditOverlay = nil
-        }
-        documentEditOverlay = overlay
-        overlay.presentAnimated(in: self)
-    }
-
+    /// V197 (#2): Dynamic tab width. Minimum = the previous fixed width, maximum = half of the
+    /// bar (= half the screen). Every tab gets the SAME width: a single open tab therefore spans
+    /// half the screen, and each added tab shrinks all of them until the whole row fits without
+    /// scrolling. Only once every tab has reached the minimum width does the row start to scroll.
     private func bar1UniformTabWidth(tabHeight: CGFloat) -> CGFloat {
-        return max(round(tabHeight * 6.0), 156)
+        let minW = max(round(tabHeight * 6.0), 156)
+        let available = bar1TabsScrollView.bounds.width
+        guard available > 40 else { return minW }
+        let maxW = available * 0.5
+        let count = max(1, bar1Tabs.count)
+        let gap: CGFloat = -16
+        // Solve n*w + (n-1)*gap == available for w.
+        let fittingW = (available - CGFloat(count - 1) * gap) / CGFloat(count)
+        return max(minW, min(maxW, fittingW))
     }
 
     private func layoutBar1Tabs(tabHeight: CGFloat) {
@@ -37462,9 +37691,16 @@ extension NotebookView: UITextViewDelegate {
         if let activeIdx, bar1DraggingTabIndex == nil, bar1TabViews.indices.contains(activeIdx) {
             bar1TabsScrollView.bringSubviewToFront(bar1TabViews[activeIdx])
         }
-        let totalW = max(x + 14, bar1TabsScrollView.bounds.width + 1)
+        let naturalW = x - gap + 14
+        let fits = naturalW <= bar1TabsScrollView.bounds.width + 1
+        let totalW = max(naturalW, bar1TabsScrollView.bounds.width + 1)
         bar1TabsScrollView.contentSize = CGSize(width: totalW, height: tabHeight)
-        bar1TabsScrollView.isScrollEnabled = true
+        // V197 (#2): No horizontal scrolling while every tab still has room to shrink —
+        // the row divides the available space until all tabs reach minimum width.
+        bar1TabsScrollView.isScrollEnabled = !fits
+        if fits, bar1TabsScrollView.contentOffset.x != 0 {
+            bar1TabsScrollView.contentOffset.x = 0
+        }
     }
 
     @objc private func handleBar1TabReorder(_ gesture: UILongPressGestureRecognizer) {
@@ -37592,6 +37828,9 @@ private final class Bar1TabControl: UIControl {
     var isActive: Bool {
         didSet {
             guard isActive != oldValue else { return }
+            // V197 (#2): ONLY the selected tab shows the downward arrow ("nur der ausgewählte
+            // Tab einen Pfeil nach unten"). Toggle visibility immediately — not only on layout.
+            arrowButton.isHidden = !isActive
             updateAppearance()
             setNeedsLayout()
         }
@@ -37646,6 +37885,7 @@ private final class Bar1TabControl: UIControl {
         arrowButton.addTarget(self, action: #selector(arrowTouchDown(_:forEvent:)), for: .touchDown)
         arrowButton.addTarget(self, action: #selector(arrowTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
         arrowButton.addTarget(self, action: #selector(arrowTapped), for: .touchUpInside)
+        arrowButton.isHidden = !isActive // V197 (#2): arrow only on the selected tab
         addSubview(arrowButton)
 
         let xImg = UIImage(systemName: "xmark",
@@ -37799,409 +38039,5 @@ private final class Bar1TabControl: UIControl {
 
     @objc private func closeTapped() {
         onTapClose?(self, closeButton, closeButton.wasPressedByPencil)
-    }
-}
-
-/// V173 / V190 (#13): Empty modal window shared by "Dokument bearbeiten" (Bar 1 tab menu)
-/// and "Dokument anpassen" (Home screen notebook menu).
-final class DocumentEditModalOverlayView: UIView {
-    var onDismiss: (() -> Void)?
-
-    private let backdropView = UIView()
-    private let panel = UIView()
-    private let headerBar = UIView()
-    private let closeButton = GlassCloseButton(frame: .zero)
-    private let titleLabel = UILabel()
-    private let headerDivider = UIView()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-
-        backdropView.backgroundColor = UIColor.black.withAlphaComponent(0.42)
-        backdropView.isUserInteractionEnabled = true
-        addSubview(backdropView)
-
-        panel.backgroundColor = AppTheme.surface
-        panel.layer.cornerRadius = 26
-        panel.layer.borderWidth = 0.8
-        panel.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
-        panel.layer.shadowColor = UIColor.black.cgColor
-        panel.layer.shadowOpacity = 0.28
-        panel.layer.shadowRadius = 30
-        panel.layer.shadowOffset = CGSize(width: 0, height: 14)
-        panel.clipsToBounds = true
-        addSubview(panel)
-
-        headerBar.backgroundColor = AppTheme.surface
-        panel.addSubview(headerBar)
-
-        closeButton.setSymbol(name: "xmark", pointSize: 13.5, weight: .semibold)
-        closeButton.accessibilityLabel = "Schließen"
-        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
-        headerBar.addSubview(closeButton)
-
-        titleLabel.text = "Dokument bearbeiten"
-        titleLabel.font = AppTheme.futuraDemi(17)
-        titleLabel.textColor = AppTheme.ink
-        titleLabel.textAlignment = .center
-        headerBar.addSubview(titleLabel)
-
-        headerDivider.backgroundColor = AppTheme.border
-        headerBar.addSubview(headerDivider)
-    }
-
-    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        backdropView.frame = bounds
-        let panelW = min(bounds.width - 36, 760)
-        let panelH = min(bounds.height - 40, 740)
-        panel.frame = CGRect(
-            x: round((bounds.width - panelW) * 0.5),
-            y: round((bounds.height - panelH) * 0.5),
-            width: panelW, height: panelH)
-
-        let headerH: CGFloat = 58
-        headerBar.frame = CGRect(x: 0, y: 0, width: panelW, height: headerH)
-        let btnSide: CGFloat = 38
-        closeButton.frame = CGRect(x: 14, y: (headerH - btnSide) * 0.5, width: btnSide, height: btnSide)
-        titleLabel.frame = CGRect(x: 64, y: 0, width: max(120, panelW - 128), height: headerH)
-        headerDivider.frame = CGRect(x: 0, y: headerH - 0.6, width: panelW, height: 0.6)
-    }
-
-    func presentAnimated(in host: UIView) {
-        frame = host.bounds
-        autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        host.addSubview(self)
-        layoutIfNeeded()
-        backdropView.alpha = 0
-        panel.alpha = 0
-        panel.transform = .identity
-        UIView.animate(withDuration: 0.24, delay: 0,
-                       options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
-            self.backdropView.alpha = 1
-            self.panel.alpha = 1
-        }
-    }
-
-    @objc private func closeTapped() {
-        UIView.animate(withDuration: 0.18, delay: 0,
-                       options: [.curveEaseIn, .beginFromCurrentState, .allowUserInteraction]) {
-            self.backdropView.alpha = 0
-            self.panel.alpha = 0
-        } completion: { [weak self] _ in
-            guard let self else { return }
-            self.removeFromSuperview()
-            self.onDismiss?()
-        }
-    }
-}
-
-private final class NotebookTextView: UITextView {
-    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        false
-    }
-
-    override func buildMenu(with builder: any UIMenuBuilder) {
-        super.buildMenu(with: builder)
-        builder.remove(menu: .standardEdit)
-        builder.remove(menu: .lookup)
-        builder.remove(menu: .share)
-        builder.remove(menu: .replace)
-        builder.remove(menu: .format)
-        builder.remove(menu: .textStyle)
-        builder.remove(menu: .spelling)
-        builder.remove(menu: .substitutions)
-        builder.remove(menu: .transformations)
-        builder.remove(menu: .speech)
-    }
-}
-
-private final class TextEditorHostView: UIView {
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(dx: -8, dy: -8).contains(point)
-    }
-}
-
-#if canImport(ImagePlayground)
-@MainActor
-@available(iOS 18.2, *)
-private final class ImagePlaygroundBridge: NSObject, ImagePlaygroundViewController.Delegate {
-    private let onCreate: (URL) -> Void
-    private let onCancel: () -> Void
-
-    init(onCreate: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
-        self.onCreate = onCreate
-        self.onCancel = onCancel
-    }
-
-    func imagePlaygroundViewController(_ imagePlaygroundViewController: ImagePlaygroundViewController,
-                                       didCreateImageAt imageURL: URL) {
-        imagePlaygroundViewController.dismiss(animated: true) { [onCreate] in
-            onCreate(imageURL)
-        }
-    }
-
-    func imagePlaygroundViewControllerDidCancel(_ imagePlaygroundViewController: ImagePlaygroundViewController) {
-        imagePlaygroundViewController.dismiss(animated: true) { [onCancel] in
-            onCancel()
-        }
-    }
-}
-#endif
-
-/// Screen-space live ink rendered by NotebookView's original Core Graphics
-/// renderer. It is never converted to PencilKit until Pencil lift.
-
-
-/// V182 (#11) / V184 (#12): „Ziehen, um Seite hinzuzufügen“ — Pfeil nach oben über dem Kreis,
-/// V185 (#6): Subtler Pull-to-Add-Page indicator with:
-/// - A taller, sharp, unrounded upward block arrow constructed strictly from 3 rectangles
-///   (vertical shaft + two 45° angled rectangular wing bars).
-/// - A softer circle with Bar 2's Add-Page artwork (`B01AddPageBlack`) and a green border that
-///   fills proportionally like a bottle from top to bottom as the user overscrolls.
-/// - Plain unboxed description text („Ziehen, um Seite hinzuzufügen“) with NO background pill.
-private final class PullToAddPageCircleView: UIView {
-    private let ringTrack = CAShapeLayer()
-    private let ringProgress = CAShapeLayer()
-    private let ringFillMask = CALayer()
-    private let arrowContainer = UIView()
-    private let arrowPolygonLayer = CAShapeLayer()
-    private let addPageIconView = UIImageView()
-    private let hintLabel = UILabel()
-    private let fillView = UIView()
-    private let circleDiameter: CGFloat = 68
-    private let ringLineWidth: CGFloat = 3.5
-    private var ringTopY: CGFloat = 38
-    private(set) var progress: CGFloat = 0
-    private var hasBouncedForFull = false
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        accessibilityLabel = "Ziehen, um Seite hinzuzufügen"
-
-        fillView.layer.cornerCurve = .continuous
-        addSubview(fillView)
-
-        for layer in [ringTrack, ringProgress] {
-            layer.fillColor = UIColor.clear.cgColor
-            layer.lineCap = .butt
-            layer.lineWidth = ringLineWidth
-            self.layer.addSublayer(layer)
-        }
-        ringProgress.strokeEnd = 1.0
-        ringFillMask.backgroundColor = UIColor.white.cgColor
-        ringProgress.mask = ringFillMask
-
-        // V187 (#2): Single closed mitered polygon arrow — mathematical 90° apex, zero internal
-        // seams, zero overlapping alpha spots, razor-sharp crisp edges at every display scale.
-        arrowContainer.isUserInteractionEnabled = false
-        arrowContainer.backgroundColor = .clear
-        arrowPolygonLayer.fillRule = .nonZero
-        arrowPolygonLayer.lineWidth = 0
-        arrowPolygonLayer.allowsEdgeAntialiasing = true
-        arrowContainer.layer.addSublayer(arrowPolygonLayer)
-        addSubview(arrowContainer)
-
-        // Same icon artwork as Bar 2's Add Page button (`B01AddPageBlack`), tinted subtly.
-        let bar2Icon = UIImage(named: "B01AddPageBlack", in: .module, compatibleWith: nil)?
-            .withRenderingMode(.alwaysTemplate)
-        addPageIconView.image = bar2Icon
-        addPageIconView.contentMode = .scaleAspectFit
-        addPageIconView.isUserInteractionEnabled = false
-        addSubview(addPageIconView)
-
-        // Plain description text — NO background pill.
-        hintLabel.text = "Ziehen, um Seite hinzuzufügen"
-        hintLabel.font = AppTheme.futuraMedium(12.0)
-        hintLabel.backgroundColor = .clear
-        hintLabel.textAlignment = .center
-        hintLabel.numberOfLines = 1
-        hintLabel.adjustsFontSizeToFitWidth = true
-        hintLabel.minimumScaleFactor = 0.85
-        hintLabel.isUserInteractionEnabled = false
-        addSubview(hintLabel)
-
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
-            self.applyVisualColors()
-        }
-
-        setProgress(0)
-    }
-
-    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let cx = bounds.midX
-
-        // V187 (#2): Single closed upward block arrow polygon centered above the circle.
-        let arrowW: CGFloat = 26
-        let arrowH: CGFloat = 28
-        arrowContainer.frame = CGRect(x: round(cx - arrowW * 0.5), y: 2, width: arrowW, height: arrowH)
-
-        let t: CGFloat = 3.5       // uniform stroke thickness for shaft & both 45° wings
-        let halfT = t * 0.5
-        let wingReach: CGFloat = 9.2
-        let acx = arrowW * 0.5
-        let tipY: CGFloat = 1.5
-        let botY: CGFloat = 26.5
-        let diagOffset = t * 1.41421356 // vertical thickness of a 45° wing (`t * sqrt(2)`)
-        let innerDropY = tipY + diagOffset + halfT
-        let outerWingY = tipY + wingReach
-        let wingCut = t * 0.70710678
-        let arrowPath = UIBezierPath()
-        // Clockwise starting at exact 90° top apex
-        arrowPath.move(to: CGPoint(x: acx, y: tipY))
-        arrowPath.addLine(to: CGPoint(x: acx + wingReach, y: outerWingY))
-        arrowPath.addLine(to: CGPoint(x: acx + wingReach - wingCut, y: outerWingY + wingCut))
-        arrowPath.addLine(to: CGPoint(x: acx + halfT, y: innerDropY))
-        arrowPath.addLine(to: CGPoint(x: acx + halfT, y: botY))
-        arrowPath.addLine(to: CGPoint(x: acx - halfT, y: botY))
-        arrowPath.addLine(to: CGPoint(x: acx - halfT, y: innerDropY))
-        arrowPath.addLine(to: CGPoint(x: acx - wingReach + wingCut, y: outerWingY + wingCut))
-        arrowPath.addLine(to: CGPoint(x: acx - wingReach, y: outerWingY))
-        arrowPath.close()
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        arrowPolygonLayer.frame = arrowContainer.bounds
-        arrowPolygonLayer.path = arrowPath.cgPath
-        CATransaction.commit()
-
-        let circleY: CGFloat = 38
-        let ringCenter = CGPoint(x: cx, y: circleY + circleDiameter * 0.5)
-        fillView.bounds = CGRect(x: 0, y: 0, width: circleDiameter, height: circleDiameter)
-        fillView.center = ringCenter
-        fillView.layer.cornerRadius = circleDiameter * 0.5
-        let radius = circleDiameter * 0.5
-        let path = UIBezierPath(arcCenter: ringCenter, radius: radius,
-                                startAngle: -.pi / 2, endAngle: 3 * .pi / 2, clockwise: true)
-        ringTrack.frame = bounds
-        ringProgress.frame = bounds
-        ringTrack.path = path.cgPath
-        ringProgress.path = path.cgPath
-        ringTopY = circleY - ringLineWidth * 0.5
-
-        let iconSide: CGFloat = 28
-        addPageIconView.bounds = CGRect(x: 0, y: 0, width: iconSide, height: iconSide)
-        addPageIconView.center = ringCenter
-
-        hintLabel.frame = CGRect(x: 8, y: circleY + circleDiameter + 10,
-                                 width: max(40, bounds.width - 16), height: 20)
-
-        updateRingMask()
-    }
-
-    private func updateRingMask() {
-        let totalH = circleDiameter + ringLineWidth
-        let filledH = totalH * progress
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        // Bottle-style top-to-bottom fill on the green circular border proportional to overscroll.
-        ringFillMask.frame = CGRect(x: 0, y: ringTopY, width: max(bounds.width, circleDiameter + 20), height: filledH)
-        CATransaction.commit()
-    }
-
-    private var lastArrowReadyState: Bool?
-
-    private func applyVisualColors() {
-        let dark = traitCollection.userInterfaceStyle == .dark
-        let ready = progress >= 1
-        // V188 (#8) / V189 (#7): At 100% (`ready`), fill the circle solid green, turn the icon
-        // crisp white, and smoothly fade out the pull arrow (no abrupt jump).
-        let solidArrowColor: UIColor = dark ? UIColor.white : UIColor(white: 0.22, alpha: 1.0)
-        let arrowAlpha: CGFloat = ready ? 0.0 : (dark ? 0.64 : 0.62)
-        let baseTone: UIColor = dark
-            ? UIColor.white.withAlphaComponent(0.64)
-            : UIColor(white: 0.22, alpha: 0.62)
-        let readyGreen = UIColor.systemGreen
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        arrowPolygonLayer.fillColor = solidArrowColor.cgColor
-        ringTrack.strokeColor = (ready
-            ? UIColor.clear
-            : (dark
-                ? UIColor.white.withAlphaComponent(0.18)
-                : UIColor.black.withAlphaComponent(0.14))).cgColor
-        ringProgress.strokeColor = ready
-            ? readyGreen.cgColor
-            : UIColor.systemGreen.withAlphaComponent(0.76).cgColor
-        CATransaction.commit()
-
-        arrowContainer.isHidden = false
-        if lastArrowReadyState != ready {
-            let shouldAnimate = (lastArrowReadyState != nil && window != nil)
-            lastArrowReadyState = ready
-            if shouldAnimate {
-                UIView.animate(withDuration: ready ? 0.14 : 0.16, delay: 0,
-                               options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
-                    self.arrowContainer.alpha = arrowAlpha
-                    self.fillView.backgroundColor = ready
-                        ? readyGreen
-                        : (dark ? UIColor.white.withAlphaComponent(0.08) : UIColor.black.withAlphaComponent(0.06))
-                }
-            } else {
-                arrowContainer.alpha = arrowAlpha
-                fillView.backgroundColor = ready
-                    ? readyGreen
-                    : (dark ? UIColor.white.withAlphaComponent(0.08) : UIColor.black.withAlphaComponent(0.06))
-            }
-        } else {
-            fillView.backgroundColor = ready
-                ? readyGreen
-                : (dark ? UIColor.white.withAlphaComponent(0.08) : UIColor.black.withAlphaComponent(0.06))
-        }
-
-        addPageIconView.tintColor = ready ? UIColor.white : baseTone
-        hintLabel.textColor = ready
-            ? readyGreen.withAlphaComponent(0.92)
-            : (dark ? UIColor.white.withAlphaComponent(0.58) : UIColor(white: 0.24, alpha: 0.60))
-    }
-
-    func setProgress(_ value: CGFloat) {
-        let clamped = min(1, max(0, value))
-        progress = clamped
-        updateRingMask()
-        applyVisualColors()
-        if clamped >= 1 {
-            if !hasBouncedForFull {
-                hasBouncedForFull = true
-                playReadyIconBounce()
-            }
-        } else if clamped < 0.94 {
-            hasBouncedForFull = false
-        }
-    }
-
-    /// V189 (#7): Crisp centered squash-and-pop elastic spring animation right inside the
-    /// middle of the filled circle (zero upward drift), paired with a subtle circle pulse.
-    private func playReadyIconBounce() {
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        addPageIconView.layer.removeAllAnimations()
-        fillView.layer.removeAllAnimations()
-        UIView.animate(withDuration: 0.065, delay: 0,
-                       options: [.beginFromCurrentState, .curveEaseIn]) {
-            self.addPageIconView.transform = CGAffineTransform(scaleX: 0.80, y: 0.80)
-            self.fillView.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
-        } completion: { _ in
-            UIView.animate(withDuration: 0.13, delay: 0,
-                           options: [.beginFromCurrentState, .curveEaseOut]) {
-                self.addPageIconView.transform = CGAffineTransform(rotationAngle: -0.10)
-                    .scaledBy(x: 1.36, y: 1.36)
-                self.fillView.transform = CGAffineTransform(scaleX: 1.07, y: 1.07)
-            } completion: { _ in
-                UIView.animate(withDuration: 0.36, delay: 0,
-                               usingSpringWithDamping: 0.44, initialSpringVelocity: 0.85,
-                               options: [.beginFromCurrentState, .allowUserInteraction]) {
-                    self.addPageIconView.transform = .identity
-                    self.fillView.transform = .identity
-                }
-            }
-        }
     }
 }

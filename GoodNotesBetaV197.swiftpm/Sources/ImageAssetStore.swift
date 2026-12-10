@@ -3,13 +3,14 @@ import Foundation
 import UIKit
 
 /// Shared high-performance image store for V85 inserted canvas photos.
-/// Downsamples oversized camera/ProRAW photos on import to <= 2048 px on the
-/// longest edge, normalizes EXIF orientation once, and caches cropped renders
-/// keyed by (assetID, quantized cropRect) so panning, zooming, and live Lasso
-/// transforms stay silky at 120 Hz without repeated decoding or cropping.
+/// V197 (#4): imports keep the ORIGINAL pixel size of the file ("alles soll die Original-
+/// Qualität der Datei / der Sache haben, nicht runter schlechte Qualität machen"). The long
+/// edge is only guarded against pathological inputs (>= 8192 px covers 48 MP photos 1:1).
+/// EXIF orientation is normalized once, and cropped renders are cached keyed by
+/// (assetID, quantized cropRect) so panning, zooming, and live Lasso transforms stay silky.
 final class ImageAssetStore: @unchecked Sendable {
     static let shared = ImageAssetStore()
-    private static let maxImportDimension: CGFloat = 2048
+    private static let maxImportDimension: CGFloat = 8192
 
     private struct CropKey: Hashable {
         let id: UUID
@@ -43,6 +44,7 @@ final class ImageAssetStore: @unchecked Sendable {
         let normalized = Self.normalizeAndDownsample(image, maxDimension: Self.maxImportDimension)
         let id = UUID()
         lock.lock()
+        evictCachesIfNeededLocked()
         originals[id] = normalized
         lock.unlock()
         let pixelSize: CGSize
@@ -64,8 +66,30 @@ final class ImageAssetStore: @unchecked Sendable {
         if exists { return }
         let normalized = Self.normalizeAndDownsample(image, maxDimension: Self.maxImportDimension)
         lock.lock()
-        if originals[id] == nil { originals[id] = normalized }
+        if originals[id] == nil {
+            evictCachesIfNeededLocked()
+            originals[id] = normalized
+        }
         lock.unlock()
+    }
+
+    /// V197 (#4): byte-budget eviction. Imports now keep their ORIGINAL resolutions, so the old
+    /// entry-count guard could no longer bound RAM. Clearing every cache is safe — entries
+    /// reload lazily from disk via `externalDiskLoader`.
+    private func evictCachesIfNeededLocked() {
+        var total = 0
+        for (_, img) in originals {
+            if let cg = img.cgImage {
+                total += cg.width * cg.height * 4
+            } else {
+                total += Int(img.size.width * img.scale) * Int(img.size.height * img.scale) * 4
+            }
+        }
+        if total > 512 * 1024 * 1024 {
+            originals.removeAll(keepingCapacity: true)
+            croppedCache.removeAll(keepingCapacity: true)
+            scaledCache.removeAll(keepingCapacity: true)
+        }
     }
 
     func fullImage(for id: UUID) -> UIImage? {
@@ -75,16 +99,12 @@ final class ImageAssetStore: @unchecked Sendable {
         lock.unlock()
         if let cached { return cached }
         if let loaded = loader?(id) {
-            lock.lock()
-            if originals[id] == nil {
-                // Keep memory bounded when browsing many heavy multi-page documents.
-                if originals.count > 160 {
-                    originals.removeAll(keepingCapacity: true)
-                    croppedCache.removeAll(keepingCapacity: true)
-                    scaledCache.removeAll(keepingCapacity: true)
-                }
-                originals[id] = loaded
-            }
+        lock.lock()
+        if originals[id] == nil {
+            // Keep memory bounded when browsing many heavy multi-page documents.
+            evictCachesIfNeededLocked()
+            originals[id] = loaded
+        }
             let result = originals[id] ?? loaded
             lock.unlock()
             return result

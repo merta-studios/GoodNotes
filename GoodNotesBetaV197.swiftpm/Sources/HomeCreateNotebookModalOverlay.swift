@@ -312,7 +312,8 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
            let doc = PDFDocument(url: url),
            let page = doc.page(at: 0) {
             let box = page.bounds(for: .mediaBox)
-            let scale: CGFloat = 1800.0 / max(1, max(box.width, box.height))
+            // V197 (#4): ORIGINAL quality (was a fixed 1800 px raster — visibly soft).
+            let scale: CGFloat = min(12.0, 6144.0 / max(1, max(box.width, box.height)))
             let size = CGSize(width: max(80, round(box.width * scale)),
                               height: max(80, round(box.height * scale)))
             let img = UIGraphicsImageRenderer(size: size).image { r in

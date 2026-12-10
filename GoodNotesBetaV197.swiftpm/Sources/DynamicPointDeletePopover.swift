@@ -518,22 +518,21 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
     var onBubbleSizeChange: (() -> Void)?
     var onFeedback: ((UIView, Bool) -> Void)?
     var onLiveTitleChange: ((String) -> Void)?
-    var onEditDocument: (() -> Void)?
     var onCloseOthers: (() -> Void)?
 
     private let initialTitle: String
     private let closeOthersEnabled: Bool
     private let titleField = UITextField()
     private let newWindowButton = RoundedActionButton(frame: .zero)
-    private let editDocDivider = UIView()
-    private let editDocButton = RoundedActionButton(frame: .zero)
     private let closeOthersButton = RoundedActionButton(frame: .zero)
 
     init(tabTitle: String, closeOthersEnabled: Bool = true) {
         self.initialTitle = tabTitle
         self.closeOthersEnabled = closeOthersEnabled
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 274, height: 222)
+        // V197 (#6): one row shorter (the title is edited inline in the text field above —
+        // "Dokument bearbeiten" was removed from the tab menu).
+        preferredContentSize = CGSize(width: 274, height: 178)
     }
     required init?(coder: NSCoder) { fatalError("Use init(tabTitle:)") }
 
@@ -564,25 +563,15 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
             "B01OpenInNewWindowGreen", fallbackSymbol: "macwindow.badge.plus", color: AppTheme.penSelection))
         newWindowButton.usesFullPillCorners = false
         newWindowButton.customCornerRadius = 20
-        newWindowButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        newWindowButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                               .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         newWindowButton.showsArrow = false
         newWindowButton.addTarget(self, action: #selector(tappedNewWindow), for: .touchUpInside)
         view.addSubview(newWindowButton)
 
-        editDocButton.setLabel("Dokument bearbeiten")
-        editDocButton.setLeadingIcon(scaledBlattwerkIcon(
-            "G15SettingsGreen", fallbackSymbol: "slider.horizontal.3", color: AppTheme.penSelection))
-        editDocButton.usesFullPillCorners = false
-        editDocButton.customCornerRadius = 20
-        editDocButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-        editDocButton.showsArrow = false
-        editDocButton.addTarget(self, action: #selector(tappedEditDocument), for: .touchUpInside)
-        view.addSubview(editDocButton)
-
-        // V182 (#10): Trennlinie zwischen „In neuem Fenster öffnen“ und „Dokument bearbeiten“.
-        editDocDivider.backgroundColor = AppTheme.border
-        editDocDivider.isUserInteractionEnabled = false
-        view.addSubview(editDocDivider)
+        // V197 (#6): "Dokument bearbeiten" was removed from the tab menu — the document title is
+        // now edited directly in the text field above ("Mach es wie bei Ordnern"), so the extra
+        // empty window ("Dokument anpassen") was redundant.
 
         closeOthersButton.setLabel("Andere Tabs schließen", destructive: true)
         closeOthersButton.setLeadingIcon(scaledBlattwerkIcon(
@@ -622,10 +611,7 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
         titleField.frame = CGRect(x: pad, y: 12, width: listW, height: 38)
         let g1Y: CGFloat = 60
         newWindowButton.setRestingFrame(CGRect(x: pad, y: g1Y, width: listW, height: rowH))
-        editDocButton.setRestingFrame(CGRect(x: pad, y: g1Y + rowH, width: listW, height: rowH))
-        // V191 (#11): Divider spans edge-to-edge across the actual option row.
-        editDocDivider.frame = CGRect(x: pad, y: g1Y + rowH - 0.35, width: listW, height: 0.7)
-        closeOthersButton.setRestingFrame(CGRect(x: pad, y: g1Y + rowH * 2 + 10, width: listW, height: rowH))
+        closeOthersButton.setRestingFrame(CGRect(x: pad, y: g1Y + rowH + 10, width: listW, height: rowH))
     }
 
     @objc private func titleEditingChanged() {
@@ -644,14 +630,6 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
         titleField.resignFirstResponder()
         onFeedback?(newWindowButton, newWindowButton.wasPressedByPencil)
         onBubbleDismiss?()
-    }
-
-    @objc private func tappedEditDocument() {
-        titleField.resignFirstResponder()
-        onFeedback?(editDocButton, editDocButton.wasPressedByPencil)
-        let editCallback = onEditDocument
-        onBubbleDismiss?()
-        editCallback?()
     }
 
     @objc private func tappedCloseOthers() {
