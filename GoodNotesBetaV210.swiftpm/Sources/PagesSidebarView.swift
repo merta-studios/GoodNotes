@@ -675,6 +675,13 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             btn.isEnabled = enabled
             btn.alpha = enabled ? 1.0 : 0.36
         }
+        // V210 (#11): rebuild the „Mehr“ menu with the CURRENT selection and attach it as the
+        // native UIButton menu so a plain tap opens it (Drehen + Papierkorb).
+        if multiSelectActionButtons.count > 3 {
+            let moreBtn = multiSelectActionButtons[3] as? MultiSelectPlaceholderActionButton
+            let sorted = selectedPageIndices.filter { pageSummaries.indices.contains($0) }.sorted()
+            moreBtn?.contextMenu = hasSelection ? makeMoreActionsMenu(pageIndices: sorted) : nil
+        }
     }
 
     // MARK: - Cards Management & Async Live Thumbnails
@@ -1205,14 +1212,18 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         case 2:
             onExportSelectedPages?(sorted, sender)
         case 3:
-            presentMoreActions(from: sender, pageIndices: sorted)
+            // V210 (#11): consumed by the native UIButton menu (showsMenuAsPrimaryAction);
+            // the menu itself is attached in updateMultiSelectActionButtonsState.
+            break
         default:
             break
         }
     }
 
-    /// V197 (#9): Apple-style menu behind the "Mehr" button: Drehen and Papierkorb.
-    private func presentMoreActions(from source: UIView, pageIndices: [Int]) {
+    /// V197 (#9) / V210 (#11): Apple-style menu behind the "Mehr" button: Drehen and
+    /// Papierkorb. V210 RETURNS it so updateMultiSelectActionButtonsState can attach it as
+    /// the native UIButton menu (tap opens it; the old path only handled long-press).
+    private func makeMoreActionsMenu(pageIndices: [Int]) -> UIMenu {
         let canTrash = pageSummaries.count - pageIndices.count >= 1
         let rotate = UIAction(title: "Drehen",
                               image: UIImage(named: "G13RotatePageGreen", in: .module,
@@ -1228,11 +1239,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             guard let self, self.pageSummaries.count - pageIndices.count >= 1 else { return }
             self.onDeleteSelectedPages?(pageIndices, source)
         }
-        let menu = UIMenu(title: "", options: [.displayInline], children: [rotate, trash])
-        // Long-press keeps the normal tap action working, so the menu cannot swallow the
-        // "Mehr" button's own press animation.
-        (source as? MultiSelectPlaceholderActionButton)?.contextMenu = menu
-        UISelectionFeedbackGenerator().selectionChanged()
+        return UIMenu(title: "", options: [.displayInline], children: [rotate, trash])
     }
 
     // MARK: - Long-Press Drag-and-Drop Reordering (PenPaletteViewController-style Live Empty Gap)
@@ -1867,20 +1874,15 @@ private final class GlassSelectAllPillButton: UIButton {
 
 // MARK: - Multi-Select Placeholder Action Button (Icon + Label + Hover/Press Animations)
 
-private final class MultiSelectPlaceholderActionButton: UIControl {
+private final class MultiSelectPlaceholderActionButton: UIButton {
     var wasPressedByPencil = false
-    /// V197 (#9): "Mehr" opens an Apple menu on tap.
-    /// `UIControl` already conforms to `UIContextMenuInteractionDelegate` (re-declaring it was a
-    /// redundant-conformance error), so the delegate method is an `override` and the interaction is
-    /// added by hand — `menu`/`showsMenuAsPrimaryAction` are `UIButton`-only, not `UIControl`.
-    private var actionMenu: UIMenu?
-    private var hasMenuInteraction = false
+    /// V210 (#11): real `UIButton` menu — a plain TAP opens the Apple menu natively
+    /// (`showsMenuAsPrimaryAction`). The old `UIContextMenuInteraction` only reacted to
+    /// long-press, so tapping „Mehr“ showed nothing (eval „Mehr zeigt keine Auswahl an“).
     var contextMenu: UIMenu? {
         didSet {
-            actionMenu = contextMenu
-            guard contextMenu != nil, !hasMenuInteraction else { return }
-            hasMenuInteraction = true
-            addInteraction(UIContextMenuInteraction(delegate: self))
+            menu = contextMenu
+            showsMenuAsPrimaryAction = (contextMenu != nil)
         }
     }
     private var isPencilHovered = false
@@ -1919,13 +1921,6 @@ private final class MultiSelectPlaceholderActionButton: UIControl {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(assetName:fallbackSymbol:title:isDestructive:)") }
-
-    override func contextMenuInteraction(
-        _ interaction: UIContextMenuInteraction,
-        configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        guard let actionMenu else { return nil }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in actionMenu }
-    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         wasPressedByPencil = touches.contains { $0.type == .pencil }
