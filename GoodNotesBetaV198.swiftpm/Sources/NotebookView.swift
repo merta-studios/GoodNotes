@@ -28659,7 +28659,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // tool show their hover stroke preview at half opacity; all other tools unchanged.
         let previewAlphaMax: CGFloat =
             (AppSettingsStore.shared.pencilHoverPreviewTranslucent &&
-             (tool == .fineliner || tool == .drawShape || tool == .forms)) ? 0.5 : 1.0
+             (tool == .fineliner || tool == .drawShape || preparedTool == .forms)) ? 0.5 : 1.0
         // V198 (#7): reveal gating — after lifting a stroke the preview stays hidden for the
         // configured delay (or until a fresh hover in mode 6).
         let hoverRevealBlocked = CACurrentMediaTime() < hoverRevealBlockedUntil || hoverNeedsFreshHover
