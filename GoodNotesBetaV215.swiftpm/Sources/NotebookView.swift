@@ -36523,6 +36523,12 @@ extension NotebookView: UITextViewDelegate {
         activeTypingFormatting = data.formatting
         // V186 (#5): Opening an existing text box must NOT overwrite Text Tool defaults.
 
+        // V215 (#9): Einheitliches System beim Text schreiben — beim Tippen sind KEINE
+        // Buttons außer der Text-Leiste (floatingBar/textDock) sichtbar: Bar 1/2/3 fahren
+        // per setTopBarsHidden weg (V105-Logik: bleibt versteckt, bis der graue Pfeil
+        // tippt). Tastatur-Aus beim Wegklicken liefert der Commit-Pfad (resignFirstResponder).
+        setTopBarsHidden(true, animated: true)
+
         // Enter Mode 1 ("Text bearbeiten"): solid frame + Selection Bar, no handles/rotation.
         selectedIDs = [id]
         selectionDirectShape = nil
