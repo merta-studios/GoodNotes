@@ -302,9 +302,14 @@ enum MovementIntent {
                          directionChanges: Int) -> MovementIntent {
         guard elapsed > 0.02 else { return .undecided }
         let speed = travelPt / CGFloat(max(0.02, elapsed))
-        // A deliberate swipe: clearly fast, or already far away while staying straight.
-        if directionChanges <= 1, speed > 900, travelPt > 26 { return .navigation }
-        if directionChanges == 0, travelPt > 110 { return .navigation }
+        // V216 (#3): Writing wins ties — without Apple Pencil the first samples of a FAST
+        // handwritten stroke used to trip the old gates (speed > 900 / travel > 26, or ANY
+        // straight travel > 110) and the nascent stroke was thrown away: nach dem Loslassen
+        // verschwindet die Linie, schreiben schlechter. Navigation now needs clearly
+        // pan-like motion: a very fast flick (fast handwriting rarely sustains >1100 pt/s
+        // straight), or a long, sustained, perfectly straight drag well beyond a stroke.
+        if directionChanges <= 1, speed > 1100, travelPt > 40 { return .navigation }
+        if directionChanges == 0, speed > 450, travelPt > 260 { return .navigation }
         return .undecided
     }
 }
