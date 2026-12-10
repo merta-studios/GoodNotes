@@ -1,4 +1,10 @@
-**Aktuelle Version: 213** (`VERSION` ist maßgeblich). **Zeitmesser-Fenster (#19) komplett** — Runde 13 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+**Aktuelle Version: 214** (`VERSION` ist maßgeblich). **Standard-Umschlag-Vorlagen verifiziert (#30)** — Runde 14 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+
+**#30 Cover-Vorlagen:** Code-Befund — der Katalog ist nach dem V203-Redesign nicht mehr „destilliert, meist simple Hefter“:3 Kategorien ×4 gestaltete Designs (Botanisch/Bauhaus/Editorial) mit3-Farb-Paletten und eigenen Renderer-Effekten (`drawLeafCluster`, `drawGinkgoFan`, `drawSpineCrease`, `drawCoverFinish`). Status → ✅ Code, Gerätebestätigung.
+
+Kein iPad-Laufzeittest — Gerätebestätigung am Ende (Nutzer-Wunsch).
+
+**Version 213** (`VERSION` ist maßgeblich). **Zeitmesser-Fenster (#19) komplett**.
 
 **#19 Zeitmesser-Fenster:** V200 lieferte Modi („Zeit ab jetzt“/„Bis zu einer Uhrzeit“), Wanduhr-Umwandlung, min. 5 Min. und Nicht-Persistenz; **V213** ergänzt: genau **zwei Räder** in beiden Modi (Std.+Min., Sekunden-Rad komplett raus — `numberOfComponents` =2, Layout zweispaltig, Haptik-Monitor/Sync/Save angepasst) und **„während Lauf nur die zwei Schalter bedienbar, Rest transparent“** (`applyRunningPopoverDim()`: Modus-Karten, Intervall-Segment und Räder auf Alpha0,3 + gesperrt bei `state == .running`; die beiden PencilSwitch-Schalter und ✕ bleiben aktiv).
 
