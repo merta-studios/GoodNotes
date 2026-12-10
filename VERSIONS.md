@@ -1,4 +1,10 @@
-**Aktuelle Version: 216** (`VERSION` ist maßgeblich). **Eingabe ohne Apple Pencil (#3) + Formen-Erkennung verifiziert (#40)** — Runde 16 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+**Aktuelle Version: 217** (`VERSION` ist maßgeblich). **Home-Feinschliff (#12 Teil)** — Runde 17 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+
+**#12 Home (Teil):** „Alle auswählen/abwählen ohne Icon“ (Text-Pille ohne checkmark-Symbol, Layout/Breite icon-bewusst, keine leere Kreis-Pille im Schmalmodus); „überall „Keine Inhalte.““ (alle5 Home-Leer-Texte einheitlich wie im Papierkorb); „Auswahl-Kreis wie Vorlagen-Verwaltung“ (22 pt semibold, weiß — beide Badge-Stellen); „Pfad nur überblenden“ (Breadcrumb-Crossfade0,18 s). Offen: linke Ecken/Trennlinie rechts (Ziel-UI ohne Gerät), Ordner-Gleit-Animation langsamer.
+
+Kein iPad-Laufzeittest — Gerätebestätigung am Ende (Nutzer-Wunsch).
+
+**Version 216** (`VERSION` ist maßgeblich). **Eingabe ohne Apple Pencil (#3) + Formen-Erkennung verifiziert (#40)**.
 
 **#3 Ohne Apple Pencil:** `MovementIntent.evaluate` geschärft (V216) — Navigation nur noch bei klaren Wischbewegungen (>1100 pt/s + >40 pt, oder gerader Zug >260 pt bei >450 pt/s); die alte Gerade-110-pt-Falle fraß langsame Linien und die alten900/26-Gates die ersten Samples schneller Handschrift (Linie verschwindet nach dem Loslassen). Zusätzlich V197 (row1): Zwei-Finger immer .finger, Pinch-Interrupt committed statt cancelled.
 

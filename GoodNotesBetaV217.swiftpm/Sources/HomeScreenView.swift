@@ -116,8 +116,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
     private let selectionToolbarHost = UIView()
     private let selectAllPillContainer = UIView()
     private var selectAllGlassView: UIVisualEffectView?
-    private let selectAllButton = HomeLabeledIconButton(assetName: "", title: "Alle auswählen",
-                                                        systemSymbol: "checkmark.circle")
+    // V217 (#12): „Alle auswählen/abwählen ohne Icon“ — reine Text-Pille.
+    private let selectAllButton = HomeLabeledIconButton(assetName: "", title: "Alle auswählen")
     private let selectionCountLabel = UILabel()
     private let selectionActionsScroll = UIScrollView()
     private let selCopyPillContainer = UIView()
@@ -647,16 +647,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
     }
 
     private func emptyMessageForCurrentState() -> String {
-        switch selectedFilter {
-        case .favorites:
-            return "Keine Favoriten vorhanden"
-        case .documents:
-            return "Keine Dokumente vorhanden"
-        case .folders:
-            return currentFolderID == nil ? "Noch keine Ordner" : "Keine Unterordner"
-        case .all:
-            return currentFolderID == nil ? "Noch keine Elemente" : "Dieser Ordner ist leer"
-        }
+        // V217 (#12): überall einheitlich „Keine Inhalte.“ (exakt wie im Papierkorb).
+        "Keine Inhalte."
     }
 
     // MARK: - Folder Grid Management & Calm Navigation (V189 #18)
@@ -954,6 +946,12 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
 
     private func rebuildBreadcrumbs() {
         clearBreadcrumbs()
+        // V217 (#12): „Pfad nur überblenden“ — der Ordnerpfad blendet weich ein statt zu springen.
+        breadcrumbScrollView.layer.removeAllAnimations()
+        breadcrumbScrollView.alpha = 0
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.breadcrumbScrollView.alpha = 1
+        }
         guard let cid = currentFolderID else { return }
         let chain = HomeFolderStore.shared.breadcrumbPath(for: cid)
         guard !chain.isEmpty else { return }
@@ -1600,7 +1598,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         // V200 (#10): keep the full „Alle auswählen" wording on iPad widths — only very narrow
         // windows collapse it to the icon.
         selectAllButton.isIconOnly = w < 380
-        let allW: CGFloat = selectAllButton.isIconOnly ? pillH : selectAllButton.fullPreferredWidth
+        let allW: CGFloat = (selectAllButton.isIconOnly && selectAllButton.iconVisible) ? pillH : selectAllButton.fullPreferredWidth
         selectAllPillContainer.frame = CGRect(x: sidePad, y: 0, width: allW, height: pillH)
         selectAllGlassView?.frame = selectAllPillContainer.bounds
         selectAllButton.frame = selectAllPillContainer.bounds
@@ -1836,7 +1834,6 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
 
         // V200 (#10): the pill spells out what it does instead of a bare „Alle"/„Keine".
         selectAllButton.setTitle(allSelected ? "Alle abwählen" : "Alle auswählen")
-        selectAllButton.setSystemSymbol(allSelected ? "checkmark.circle.fill" : "checkmark.circle")
         selectAllButton.isEnabled = totalVisible > 0
         selectAllPillContainer.alpha = totalVisible > 0 ? 1.0 : 0.42
 
@@ -2576,9 +2573,13 @@ private final class HomeLabeledIconButton: UIControl {
         }
     }
 
+    /// V217 (#12): true when an icon is actually rendered (text-only pills reserve no icon gap).
+    var iconVisible: Bool { iconView.image != nil }
+
     var fullPreferredWidth: CGFloat {
         let txtW = ceil(titleLabel.sizeThatFits(CGSize(width: 180, height: 24)).width)
-        return max(74, 14 + 19 + 7 + txtW + 15)
+        let iconSpace = iconVisible ? (19 + 7) : 0
+        return max(74, 14 + iconSpace + txtW + 15)
     }
 
     var preferredWidth: CGFloat {
@@ -2689,12 +2690,16 @@ private final class HomeLabeledIconButton: UIControl {
         highlightLayer.frame = bounds
         let iconSide: CGFloat = 19
         iconView.bounds = CGRect(x: 0, y: 0, width: iconSide, height: iconSide)
-        if isIconOnly {
+        // V217 (#12): text-only pills (no icon) never collapse to an empty icon button —
+        // they keep their label, and no icon gap is reserved.
+        if isIconOnly && iconVisible {
             iconView.center = CGPoint(x: bounds.midX, y: bounds.midY)
             titleLabel.frame = .zero
         } else {
-            iconView.center = CGPoint(x: 14 + iconSide * 0.5, y: bounds.midY)
-            let textX = 14 + iconSide + 7
+            let hasIcon = iconVisible
+            iconView.center = CGPoint(x: 14 + (hasIcon ? iconSide * 0.5 : 0), y: bounds.midY)
+            if !hasIcon { iconView.isHidden = true }
+            let textX = hasIcon ? (14 + iconSide + 7) : 14
             titleLabel.frame = CGRect(x: textX, y: 0, width: max(10, bounds.width - textX - 12), height: bounds.height)
         }
     }
