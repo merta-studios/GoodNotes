@@ -1601,6 +1601,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // right edge strip — a dedicated recognizer lives alongside the owned pan.
     private var indicatorPan: UIPanGestureRecognizer?
     private var indicatorDragBaseOffsetY: CGFloat = 0
+    // V199 (#2): grabbable overlay on the native Apple scrollbar.
+    private let scrollbarGrabStrip = ScrollbarGrabStripView()
+    private var scrollbarDragBaseOffsetY: CGFloat = 0
     private var ownedMotionLink: CADisplayLink?
     private var ownedMotionLastTime: CFTimeInterval = 0
     private var ownedNavigationActive = false
@@ -1656,6 +1659,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // V198 (#3): Was the hover stroke preview visible at the moment the Pencil touched down?
     // The V197 (#33) baseline fallback may ONLY apply when it was NOT (see rotationAdjustedRoll).
     private var strokeHadHoverPreview = false
+    // V199 (#3): timestamp when the hover preview was LAST shown. After each lift the
+    // hover stream pauses ~0.25 s (hoverExpiry) and the preview fades out; capturing only
+    // the instantaneous flags then reported "no preview" and rolled rotation tools back to
+    // their standard rotation on EVERY stroke after the first ("immer wieder").
+    private var lastHoverPreviewShownTime: CFTimeInterval = 0
     private var lastEraserPoint: CGPoint?
     private var eraserDirtyRegion: CGRect = .null
     // inkLayerCount describes the retained pixels before the live erase began.
@@ -2792,14 +2800,46 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ownPinch.delegate = self
         fingerScrollView.addGestureRecognizer(ownPinch)
         ownedPinch = ownPinch
-        // V198 (#2): Grabbable Apple scrollbar thumb — one-finger pan on the right edge strip.
-        // Touch types are filtered in `gestureRecognizer(_:shouldReceive:)` (direct + pencil).
+        // V198 (#2): legacy recognizer kept for API stability; V199 (#2) replaced the drag with
+        // the transparent grab strip BELOW the native indicator (see `scrollbarGrabStrip`).
         let indicatorDrag = UIPanGestureRecognizer(target: self, action: #selector(handleIndicatorPan(_:)))
         indicatorDrag.maximumNumberOfTouches = 1
         indicatorDrag.cancelsTouchesInView = false
         indicatorDrag.delegate = self
         fingerScrollView.addGestureRecognizer(indicatorDrag)
         indicatorPan = indicatorDrag
+        // V199 (#2): transparent grab strip over the native Apple scrollbar. Responder-based
+        // touch handling (no recognizers) so the native indicator keeps its exact look while
+        // being draggable with finger AND Apple Pencil.
+        scrollbarGrabStrip.backgroundColor = .clear
+        scrollbarGrabStrip.isOpaque = false
+        scrollbarGrabStrip.onDragStart = { [weak self] in
+            guard let self else { return }
+            self.scrollbarDragBaseOffsetY = self.fingerScrollView.contentOffset.y
+            self.flashDocumentScrollIndicators()
+        }
+        scrollbarGrabStrip.onDragDelta = { [weak self] dy in
+            guard let self else { return }
+            let z = self.fingerScrollView.zoomScale
+            let scaledH = self.documentLayout.contentSize.height * z
+            let boundsH = self.fingerScrollView.bounds.height
+            guard scaledH > boundsH + 2, boundsH > 1 else { return }
+            // Direct manipulation: the native thumb follows the finger 1:1, so the content
+            // travels scaledH/boundsH screen points per point of thumb travel.
+            self.scrollbarDragBaseOffsetY += dy * scaledH / boundsH
+            let minOffsetY = -self.fingerScrollView.adjustedContentInset.top
+            let maxOffsetY = max(minOffsetY,
+                scaledH - self.fingerScrollView.bounds.height + self.fingerScrollView.adjustedContentInset.bottom)
+            let clampedY = max(minOffsetY, min(maxOffsetY, self.scrollbarDragBaseOffsetY))
+            self.scrollbarDragBaseOffsetY = clampedY
+            self.fingerScrollView.contentOffset = CGPoint(
+                x: self.fingerScrollView.contentOffset.x, y: clampedY)
+            self.flashDocumentScrollIndicators()
+        }
+        scrollbarGrabStrip.onDragEnd = { [weak self] in
+            self?.flashDocumentScrollIndicators()
+        }
+        insertSubview(scrollbarGrabStrip, aboveSubview: fingerScrollView)
         fingerScrollView.panGestureRecognizer.allowedTouchTypes =
             [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         fingerScrollView.panGestureRecognizer.cancelsTouchesInView = false
@@ -5881,7 +5921,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
         }
-        if tool == .fineliner && penSettings.options(.main).alignShapes,
+        // V198 (#4b) / V199 (#4b): Draw & Hold lines are FINAL at lift — `scheduleShapeHold`
+        // already snapped them completely (endpoint snap + angle preseed). The old UNCONDITIONAL
+        // fineliner chain-join here re-snapped them at touch lift ("rastet beim Loslassen
+        // nochmal ein"), especially in the Zoom view where the anchor basis differs. The
+        // suppression flag therefore now also gates the fineliner tail — it landed on the
+        // `.drawShape` block before, but Draw & Hold runs on `.fineliner`/`.highlighter`.
+        if tool == .fineliner && penSettings.options(.main).alignShapes && !suppressFinalLineResnap,
            let index = page.strokes.indices.last,
            let shape = page.strokes[index].shape, shape.kind.mergesIntoPolyline {
             for _ in 0..<min(64, page.strokes.count) {
@@ -13172,6 +13218,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func toggleSidebar() {
+        // V199 (#1): opening the sidebar warms ALL imported template thumbs (640 class) so
+        // the page list renders instantly instead of decoding thumbnail-by-thumbnail.
+        warmTemplateImageVariants()
         if !isSidebarOpen {
             dismissAllOpenPopovers(animated: true, restorePreparedTool: false)
         }
@@ -17198,6 +17247,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 return false
             }
         }
+        // V199 (#2): the right-edge scrollbar grab strip owns its touches completely —
+        // no canvas recognizer (pan/pinch/tap/drag) may ever eat a scrollbar drag.
+        if gestureRecognizer !== indicatorPan {
+            let stripPt = touch.location(in: self)
+            if stripPt.x >= bounds.maxX - 24 && canvasRect.contains(stripPt) {
+                return gestureRecognizer.view === scrollbarGrabStrip
+            }
+        }
         if gestureRecognizer === fingerTapRecognizer {
             let p = touch.location(in: self)
             guard touch.type == .direct || (touch.type == .pencil && (isReadOnlyMode || isZoomViewActive)),
@@ -17477,7 +17534,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     override func layoutSubviews() {
         super.layoutSubviews()
         canvasGeometryLayoutDepth += 1
-        defer { canvasGeometryLayoutDepth -= 1 }
+        defer {
+            canvasGeometryLayoutDepth -= 1
+            updateScrollbarGrabStripFrame()
+        }
         paperMotion.setHostFrame(bounds)
         // V105 (#8): Expanding the window from compact -> regular while ANY bottom sheet is open
         // cleanly dismisses both the bottom sheet AND the dimmed backdrop!
@@ -20561,6 +20621,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// exactly like the Apple bar and fades out after the interaction. It only fades in on real
     /// scroll EVENTS, though — and this editor drives `contentOffset` programmatically (own pan),
     /// so it is flashed on every offset/zoom change ("kommt nicht zuverlässig" → always on time).
+    /// V199 (#2): keep the transparent scrollbar grab strip aligned to the right edge of the
+    /// canvas and only interactive while the document actually overflows vertically.
+    private func updateScrollbarGrabStripFrame() {
+        let stripW: CGFloat = 24
+        scrollbarGrabStrip.frame = CGRect(
+            x: canvasRect.maxX - stripW, y: canvasRect.minY,
+            width: stripW, height: max(0, canvasRect.height))
+        let z = fingerScrollView.zoomScale
+        let scaledH = documentLayout.contentSize.height * z
+        scrollbarGrabStrip.isUserInteractionEnabled = scaledH > fingerScrollView.bounds.height + 2
+    }
+
     private func flashDocumentScrollIndicators() {
         guard fingerScrollView.showsVerticalScrollIndicator,
               fingerScrollView.contentSize.height * fingerScrollView.zoomScale >
@@ -27353,8 +27425,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 activePencil = touch
                 updateGlobalPencilLock()
-                // V198 (#3): Capture hover-preview presence BEFORE wiping it below.
-                strokeHadHoverPreview = previewTargetVisible || previewOverlay.alpha > 0.001
+                // V198 (#3) / V199 (#3): Capture hover-preview presence BEFORE wiping it below.
+                // A 0.45 s window covers the hover pause + fade-out after the previous lift,
+                // so a preview the user SAW just before contact always counts as "da".
+                strokeHadHoverPreview = previewTargetVisible || previewOverlay.alpha > 0.001 ||
+                    (CACurrentMediaTime() - lastHoverPreviewShownTime) < 0.45
                 if tool != .eraser {
                     previewOverlay.layer.removeAllAnimations()
                     previewOverlay.alpha = 0
@@ -28043,61 +28118,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     previewTargetVisible = false
                     hoverFadeInInFlight = false
                 }
-                // V184 (#8) / V198 (#7): When the hover stroke preview reappears after lifting a
-                // stroke is user-configurable ("Verzögerung beim Wiedereinblenden"): 0 = Sofort
-                // (exact V184 behavior — prime `hoverActive` at the lift point so the fade-in
-                // starts on the very first frame), 1–5 = delayed prime (0,1 / 0,25 / 0,5 / 0,75
-                // / 1 s), 6 = „Erst beim erneuten Hovern“ — the Pencil must leave tracking range
-                // completely and start a FRESH hover before the preview shows again.
-                if hasSeenPencilHover && !suppressHoverUntilLift {
-                    hoverOverlay.location = touch.location(in: self)
-                    hoverExpiry?.invalidate()
-                    hoverRevealDelayTimer?.invalidate()
-                    hoverRevealDelayTimer = nil
-                    let delayIndex = min(6, max(0, AppSettingsStore.shared.pencilHoverRevealDelayIndex))
-                    switch delayIndex {
-                    case 6:
-                        hoverNeedsFreshHover = true
-                        hoverSeenGoneSinceLift = false
-                        hoverActive = true
-                        hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.24, repeats: false) { [weak self] _ in
-                            self?.hoverActive = false
-                            self?.updateHoverCursor()
-                        }
-                    case 1...5:
-                        let delays: [Double] = [0, 0.1, 0.25, 0.5, 0.75, 1.0]
-                        hoverRevealBlockedUntil = CACurrentMediaTime() + delays[delayIndex]
-                        hoverActive = true
-                        hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.24, repeats: false) { [weak self] _ in
-                            self?.hoverActive = false
-                            self?.updateHoverCursor()
-                        }
-                        // Kick the fade-in once the delay elapses — only when the Pencil is
-                        // still hovering (a recent airborne hover event was seen), so no ghost
-                        // preview flashes when it left during the delay.
-                        hoverRevealDelayTimer = Timer.scheduledTimer(
-                            withTimeInterval: delays[delayIndex] + 0.02, repeats: false) { [weak self] _ in
-                            guard let self else { return }
-                            self.hoverRevealDelayTimer = nil
-                            guard CACurrentMediaTime() - self.lastAirborneHoverTime < 0.45 else { return }
-                            self.hoverActive = true
-                            self.hoverExpiry?.invalidate()
-                            self.hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.24, repeats: false) { [weak self] _ in
-                                self?.hoverActive = false
-                                self?.updateHoverCursor()
-                            }
-                            self.updateHoverCursor()
-                        }
-                    default:
-                        hoverRevealBlockedUntil = 0
-                        hoverNeedsFreshHover = false
-                        hoverActive = true
-                        hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.24, repeats: false) { [weak self] _ in
-                            self?.hoverActive = false
-                            self?.updateHoverCursor()
-                        }
-                    }
-                }
+                // V184 (#8) / V198 (#7) / V199 (#7b): shared hover-reveal priming (see
+                // `primeHoverRevealAfterLift`).
+                primeHoverRevealAfterLift(at: touch.location(in: self))
                 updateHoverCursor() // Keep shadow between touch and hover; gate hides the preview.
                 if let queued = queuedTool {
                     queuedTool = nil
@@ -28655,14 +28678,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let inZoomArea = isZoomViewActive && !zoomAreaRectInSelf.isNull &&
             zoomAreaRectInSelf.contains(previewPosition) && tool != .drawShape
         let hoverPreviewEnabled = AppSettingsStore.shared.pencilHoverToolPreviewEnabled
-        // V198 (#7): "Stifte halbtransparent" — main pen (Fineliner), DrawShape and the forms
-        // tool show their hover stroke preview at half opacity; all other tools unchanged.
+        // V199 (#7e): "Transparent" — main pen (Fineliner), DrawShape and the forms tool show
+        // their hover stroke preview at ~75% opacity (slightly more visible than the old 50%).
         let previewAlphaMax: CGFloat =
             (AppSettingsStore.shared.pencilHoverPreviewTranslucent &&
-             (tool == .fineliner || tool == .drawShape || preparedTool == .forms)) ? 0.5 : 1.0
-        // V198 (#7): reveal gating — after lifting a stroke the preview stays hidden for the
-        // configured delay (or until a fresh hover in mode 6).
-        let hoverRevealBlocked = CACurrentMediaTime() < hoverRevealBlockedUntil || hoverNeedsFreshHover
+             (tool == .fineliner || tool == .drawShape || preparedTool == .forms)) ? 0.75 : 1.0
+        // V198 (#7) / V199 (#7a): reveal gating — after lifting a stroke the preview stays
+        // hidden for the configured delay (or until a fresh hover in mode 6). The delay NEVER
+        // applies to the eraser or the laser pointer — their previews must appear instantly.
+        let hoverRevealBlocked = (tool != .eraser && preparedTool != .laser) &&
+            (CACurrentMediaTime() < hoverRevealBlockedUntil || hoverNeedsFreshHover)
         let allowedPreviewSurface = isZoomViewActive
             ? (inZoomArea && !formsHoverDot)
             : containsPage(previewPosition)
@@ -28773,6 +28798,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             hoverFadeInInFlight = false
         } else if showPreview {
             previewTargetVisible = true
+                lastHoverPreviewShownTime = CACurrentMediaTime()
             if abs(previewOverlay.alpha - previewAlphaMax) > 0.002 && !hoverFadeInInFlight {
                 // V184 (#8): Immediate smooth ease-out opacity fade-in right on stroke lift.
                 // V198 (#7): target is `previewAlphaMax` (1.0, or 0.5 with "Stifte halbtransparent").
@@ -29987,6 +30013,40 @@ private final class Bar2OverflowChevronButton: UIButton {
 
 /// Finger pan/pinch is handled entirely by UIKit's UIScrollView. Pencil and
 /// explicit modal interactions pass straight through to NotebookView.
+/// V199 (#2): Transparent grab strip over the NATIVE Apple scrollbar (right edge). The system
+/// indicator cannot be dragged by API, so this invisible strip impersonates its drag: the native
+/// indicator keeps its EXACT look („exakt so wie sie ist“), and dragging the strip moves the
+/// content so the native thumb tracks the finger 1:1. Touch handling is responder-based (no
+/// gesture recognizers) — zero conflicts with canvas pans; canvas recognizers are excluded via
+/// `gestureRecognizer(_:shouldReceive:)`.
+private final class ScrollbarGrabStripView: UIView {
+    var onDragStart: (() -> Void)?
+    var onDragDelta: ((CGFloat) -> Void)?
+    var onDragEnd: (() -> Void)?
+    private var lastY: CGFloat = 0
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first else { return }
+        lastY = touch.location(in: self).y
+        onDragStart?()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first else { return }
+        let y = touch.location(in: self).y
+        onDragDelta?(y - lastY)
+        lastY = y
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        onDragEnd?()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        onDragEnd?()
+    }
+}
+
 private final class FingerCanvasScrollView: UIScrollView {
     var shouldPassThroughAllTouches = false
     var shouldBlockFingerNavigation = false
@@ -30977,16 +31037,27 @@ extension NotebookView: UITextViewDelegate {
         return textEditorContainer.bounds.insetBy(dx: -8, dy: -8).contains(local)
     }
 
+    /// V199 (#4a): display-only formatting for the text dock/selection bar — selection
+    /// contexts display the selection's values WITHOUT touching the Text Tool's state.
+    private var displayTextFormatting: TextFormatting {
+        if editingTextStrokeID != nil { return activeTextFormatting }
+        if !selectedIDs.isEmpty, let fmt = selectedStrokes.first(where: \.isText)?.textData?.formatting {
+            return fmt
+        }
+        return activeTextFormatting
+    }
+
     private func refreshTextDock(vertical: Bool? = nil) {
         let isVert = vertical ?? (floatingDock == .left || floatingDock == .right)
-        textDock.update(formatting: activeTextFormatting,
+        let displayFmt = displayTextFormatting
+        textDock.update(formatting: displayFmt,
                         isPinned: isTextToolPinned,
                         activeControl: activeTextPopoverControl,
                         vertical: isVert)
-        if editingTextStrokeID != nil {
-            selectionBar.updateTextActionVisuals(formatting: activeTextFormatting,
+        if editingTextStrokeID != nil || !selectedIDs.isEmpty {
+            selectionBar.updateTextActionVisuals(formatting: displayFmt,
                                                  activeAction: activeSelectionTextAction)
-            selectionBar.setColors([activeTextFormatting.colorHex])
+            selectionBar.setColors([displayFmt.colorHex])
         }
     }
 
@@ -31074,9 +31145,9 @@ extension NotebookView: UITextViewDelegate {
             }
         }
         if let firstFmt = selectedStrokes.first?.textData?.formatting {
-            // V186 (#5): Keep `activeTextFormatting` synced to the selected box for UI display,
-            // without overwriting `TextToolPreferences.shared.formatting` (the Text Tool's defaults).
-            activeTextFormatting = firstFmt
+            // V186 (#5) / V199 (#4a): display-only sync. Overwriting `activeTextFormatting`
+            // leaked the selection's properties into the Text Tool (every new text box
+            // inherited them) — the dock now displays via `displayTextFormatting`.
             selectionBar.updateTextActionVisuals(formatting: firstFmt,
                                                  activeAction: activeSelectionTextAction)
             refreshTextDock()
@@ -31297,12 +31368,15 @@ extension NotebookView: UITextViewDelegate {
         // those. (The old `!isTargetingExistingBox` guard leaked tool defaults on mixed
         // selections and mutated the typing state on pure selections.)
         let hasSelectionContext = !selectedIDs.isEmpty
-        if editingTextStrokeID != nil || !hasSelectionContext {
+        // V199 (#4a): a selection context NEVER touches the Text Tool's property state —
+        // not even with a live editor open (the old `editingTextStrokeID != nil ||` clause
+        // leaked selection edits into the typing state and thus into every new text box).
+        if !hasSelectionContext {
             mutate(&activeTextFormatting)
             mutate(&activeTypingFormatting)
-        }
-        if !hasSelectionContext && editingTextStrokeID == nil {
-            TextToolPreferences.shared.formatting = activeTextFormatting
+            if editingTextStrokeID == nil {
+                TextToolPreferences.shared.formatting = activeTextFormatting
+            }
         }
         if let editID = editingTextStrokeID, let idx = indexOfStroke(withID: editID),
            page.strokes[idx].isText, var data = page.strokes[idx].textData {
@@ -31368,11 +31442,14 @@ extension NotebookView: UITextViewDelegate {
                 layoutActiveTextEditor()
             } else {
                 // Caret only: apply to future typing at cursor (and box base if text is still empty).
-                switch flag {
-                case .bold:          activeTypingFormatting.isBold = enabled
-                case .italic:        activeTypingFormatting.isItalic = enabled
-                case .underline:     activeTypingFormatting.isUnderline = enabled
-                case .strikethrough: activeTypingFormatting.isStrikethrough = enabled
+                // V199 (#4a): never touch typing/tool state while a selection context is active.
+                if selectedIDs.isEmpty {
+                    switch flag {
+                    case .bold:          activeTypingFormatting.isBold = enabled
+                    case .italic:        activeTypingFormatting.isItalic = enabled
+                    case .underline:     activeTypingFormatting.isUnderline = enabled
+                    case .strikethrough: activeTypingFormatting.isStrikethrough = enabled
+                    }
                 }
                 if data.text.isEmpty {
                     data.formatting.isBold = activeTypingFormatting.isBold
@@ -31397,10 +31474,12 @@ extension NotebookView: UITextViewDelegate {
                     for: activeTypingFormatting, scale: scale, applyLineSpacing: multi)
                 textEditorView.contentOffset = .zero
             }
-            activeTextFormatting.isBold = activeTypingFormatting.isBold
-            activeTextFormatting.isItalic = activeTypingFormatting.isItalic
-            activeTextFormatting.isUnderline = activeTypingFormatting.isUnderline
-            activeTextFormatting.isStrikethrough = activeTypingFormatting.isStrikethrough
+            if selectedIDs.isEmpty {
+                activeTextFormatting.isBold = activeTypingFormatting.isBold
+                activeTextFormatting.isItalic = activeTypingFormatting.isItalic
+                activeTextFormatting.isUnderline = activeTypingFormatting.isUnderline
+                activeTextFormatting.isStrikethrough = activeTypingFormatting.isStrikethrough
+            }
             // V186 (#5): Do not mutate Text Tool defaults while editing an existing text box.
             refreshTextDock()
             return
@@ -31432,15 +31511,16 @@ extension NotebookView: UITextViewDelegate {
     /// - Caret only -> sets typing color for newly typed characters!
     /// - No active editor -> updates default color + selected text boxes!
     private func applyTextColorChange(_ hex: String) {
-        // V198 (#4a): Same anti-leak gate as `applyBoxWideTextFormattingChange` — selection
-        // recolors must never write the tool palette's defaults or the new-text typing state.
+        // V198 (#4a) / V199 (#4a): Same anti-leak gate as `applyBoxWideTextFormattingChange` —
+        // selection recolors must never write the tool palette's defaults or the new-text
+        // typing state (also not with a live editor open).
         let hasSelectionContext = !selectedIDs.isEmpty
-        if editingTextStrokeID != nil || !hasSelectionContext {
+        if !hasSelectionContext {
             activeTextFormatting.colorHex = hex
             activeTypingFormatting.colorHex = hex
-        }
-        if !hasSelectionContext && editingTextStrokeID == nil {
-            TextToolPreferences.shared.formatting = activeTextFormatting
+            if editingTextStrokeID == nil {
+                TextToolPreferences.shared.formatting = activeTextFormatting
+            }
         }
         if let editID = editingTextStrokeID, let idx = indexOfStroke(withID: editID),
            page.strokes[idx].isText, var data = page.strokes[idx].textData {
@@ -31752,6 +31832,64 @@ extension NotebookView: UITextViewDelegate {
         if pencilKitProjection.superview == nil { setNeedsDisplay() }
     }
 
+    /// V184 (#8) / V198 (#7) / V199 (#7b): When the hover stroke preview reappears after lifting
+    /// a stroke is user-configurable ("Verzögerung beim Wiedereinblenden"): 0 = Sofort
+    /// (exact V184 behavior — prime `hoverActive` at the lift point so the fade-in starts on the
+    /// very first frame), 1–5 = delayed prime (0,1 / 0,25 / 0,5 / 0,75 / 1 s), 6 = „Erst beim
+    /// erneuten Hovern“ — the Pencil must leave tracking range completely and start a FRESH
+    /// hover before the preview shows again. Shared by the Apple Pencil lift path AND the
+    /// forms-tool lift so the delay works for the shapes tool too (V199 #7b).
+    private func primeHoverRevealAfterLift(at location: CGPoint) {
+        guard hasSeenPencilHover && !suppressHoverUntilLift else { return }
+        hoverOverlay.location = location
+        hoverExpiry?.invalidate()
+        hoverRevealDelayTimer?.invalidate()
+        hoverRevealDelayTimer = nil
+        let delayIndex = min(6, max(0, AppSettingsStore.shared.pencilHoverRevealDelayIndex))
+        switch delayIndex {
+        case 6:
+            hoverNeedsFreshHover = true
+            hoverSeenGoneSinceLift = false
+            hoverActive = true
+            hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.24, repeats: false) { [weak self] _ in
+                self?.hoverActive = false
+                self?.updateHoverCursor()
+            }
+        case 1...5:
+            let delays: [Double] = [0, 0.1, 0.25, 0.5, 0.75, 1.0]
+            hoverRevealBlockedUntil = CACurrentMediaTime() + delays[delayIndex]
+            hoverActive = true
+            hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.24, repeats: false) { [weak self] _ in
+                self?.hoverActive = false
+                self?.updateHoverCursor()
+            }
+            // Kick the fade-in once the delay elapses — only when the Pencil is
+            // still hovering (a recent airborne hover event was seen), so no ghost
+            // preview flashes when it left during the delay.
+            hoverRevealDelayTimer = Timer.scheduledTimer(
+                withTimeInterval: delays[delayIndex] + 0.02, repeats: false) { [weak self] _ in
+                guard let self else { return }
+                self.hoverRevealDelayTimer = nil
+                guard CACurrentMediaTime() - self.lastAirborneHoverTime < 0.45 else { return }
+                self.hoverActive = true
+                self.hoverExpiry?.invalidate()
+                self.hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.24, repeats: false) { [weak self] _ in
+                    self?.hoverActive = false
+                    self?.updateHoverCursor()
+                }
+                self.updateHoverCursor()
+            }
+        default:
+            hoverRevealBlockedUntil = 0
+            hoverNeedsFreshHover = false
+            hoverActive = true
+            hoverExpiry = Timer.scheduledTimer(withTimeInterval: 0.24, repeats: false) { [weak self] _ in
+                self?.hoverActive = false
+                self?.updateHoverCursor()
+            }
+        }
+    }
+
     private func endFormsShapeTouch(_ touch: UITouch, cancelled: Bool) {
         guard touch === activeFormsTouch else { return }
         let endPt = touch.location(in: self)
@@ -31768,6 +31906,10 @@ extension NotebookView: UITextViewDelegate {
         syncActiveLiveOverlayLayers()
         pencilKitProjection.invalidateLiveInk()
         if pencilKitProjection.superview == nil { setNeedsDisplay() }
+        // V199 (#7b): the shapes tool respects the hover-preview reveal delay like every
+        // other stroke tool (it never ran the priming before — "Verzögerung funktioniert
+        // beim Formen-Tool nicht").
+        primeHoverRevealAfterLift(at: endPt)
         guard !cancelled else { return }
         let subTool = FormsToolPreferences.shared.selectedSubTool
         if !subTool.isShapeTool {
@@ -36557,6 +36699,7 @@ extension NotebookView: UITextViewDelegate {
     /// V197 (#5): fills in the content of visible stub pages ("Hintergründe und Inhalte dann in
     /// ihrem eigenen Tempo lazy Laden") — one async disk read per page, in-flight deduplicated.
     private func ensureVisiblePagesLoaded() {
+        warmTemplateImageVariants()
         guard !unloadedPageIDs.isEmpty, let docID = activeDocumentID else { return }
         let lo = max(0, activePageIndex - 2)
         let hi = min(pages.count - 1, activePageIndex + 2)
@@ -36571,6 +36714,30 @@ extension NotebookView: UITextViewDelegate {
                 self.lazyPageLoadsInFlight.remove(pid)
                 guard let loaded else { return }
                 self.adoptLazilyLoadedPage(loaded)
+            }
+        }
+    }
+
+    /// V199 (#1): keep imported template bitmaps hot exactly like live stroke layer caches —
+    /// sidebar thumbs (640 px class) and neighbor-page screen variants (2048 px class) are
+    /// decoded ONCE, single-flight, and stay resident. Wiping/rotation-safe: cached variants
+    /// survive; misses simply re-decode asynchronously.
+    private func warmTemplateImageVariants() {
+        guard !pages.isEmpty else { return }
+        let cache = PageTemplateImageCache.shared
+        cache.pinActive(pages.indices.contains(activePageIndex)
+            ? pages[activePageIndex].template.importedImageID : nil)
+        let lo = max(0, activePageIndex - 2)
+        let hi = min(pages.count - 1, activePageIndex + 2)
+        guard lo <= hi else { return }
+        for idx in lo...hi {
+            guard let assetID = pages[idx].template.importedImageID else { continue }
+            cache.warmUp(id: assetID, maxPixel: 2048) // .screen class
+        }
+        if isSidebarOpen {
+            for idx in 0..<pages.count {
+                guard let assetID = pages[idx].template.importedImageID else { continue }
+                cache.warmUp(id: assetID, maxPixel: 640) // .thumb class
             }
         }
     }

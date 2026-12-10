@@ -493,12 +493,12 @@ final class HomeMoveModalOverlay: UIView {
         // Start state: inserted rows collapse to zero height at their final slot (rows below
         // keep their old y — the collapsed rows contribute NO height and NO gap).
         layoutTreeRows(collapsed: Set(insertedRows.map { ObjectIdentifier($0) }))
-        UIView.animate(withDuration: 0.28, delay: 0,
-                       usingSpringWithDamping: 0.92, initialSpringVelocity: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+        // V199 (#6a): rows GLIDE smaller (height collapse carries the animation, rows below
+        // slide up in the same motion) — the old version faded alpha to 0 ("einfach ausgeblendet").
+        UIView.animate(withDuration: 0.32, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
             for row in insertedRows { row.alpha = 1 }
             for row in removedRows {
-                row.alpha = 0
                 var f = row.frame
                 f.size.height = 0
                 row.frame = f
@@ -740,7 +740,13 @@ final class MoveTreeRowControl: UIControl {
         nameLabel.text = folder.name
         nameLabel.font = selected ? AppTheme.futuraDemi(15) : AppTheme.futuraMedium(15)
         chevronView.isHidden = !hasChildren
-        chevronView.transform = expanded ? CGAffineTransform(rotationAngle: .pi * 0.5) : .identity
+        // V199 (#6b): the arrow ROTATES (→ ⟳ 90°) instead of jumping between symbols.
+        let targetTransform = expanded ? CGAffineTransform(rotationAngle: .pi * 0.5) : .identity
+        if chevronView.transform != targetTransform {
+            UIView.animate(withDuration: 0.22, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut],
+                           animations: { self.chevronView.transform = targetTransform })
+        }
         applySelectionStyle(selected: selected)
         setNeedsLayout()
     }
@@ -771,7 +777,8 @@ final class MoveTreeRowControl: UIControl {
     /// the green state, non-fitting taps only flash gray.
     private func applySelectionStyle(selected: Bool) {
         isSelectedRow = selected
-        checkView.isHidden = !selected
+        // V199 (#6c): NO checkmark in the move window — the green highlight IS the marker.
+        checkView.isHidden = true
         if selected {
             backgroundColor = AppTheme.penSelection.withAlphaComponent(0.16)
             layer.borderWidth = 1.4
@@ -798,8 +805,9 @@ final class MoveTreeRowControl: UIControl {
 
     override var isHighlighted: Bool {
         didSet {
+            // V199 (#6d): instant grey press on EVERY row — visible even during quick taps.
             guard !isSelectedRow else { return }
-            backgroundColor = isHighlighted ? AppTheme.ink.withAlphaComponent(0.06) : .clear
+            backgroundColor = isHighlighted ? AppTheme.ink.withAlphaComponent(0.11) : .clear
         }
     }
 
