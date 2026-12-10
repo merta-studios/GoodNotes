@@ -38041,3 +38041,310 @@ private final class Bar1TabControl: UIControl {
         onTapClose?(self, closeButton, closeButton.wasPressedByPencil)
     }
 }
+
+private final class NotebookTextView: UITextView {
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        false
+    }
+
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        builder.remove(menu: .standardEdit)
+        builder.remove(menu: .lookup)
+        builder.remove(menu: .share)
+        builder.remove(menu: .replace)
+        builder.remove(menu: .format)
+        builder.remove(menu: .textStyle)
+        builder.remove(menu: .spelling)
+        builder.remove(menu: .substitutions)
+        builder.remove(menu: .transformations)
+        builder.remove(menu: .speech)
+    }
+}
+
+private final class TextEditorHostView: UIView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -8, dy: -8).contains(point)
+    }
+}
+
+#if canImport(ImagePlayground)
+@MainActor
+@available(iOS 18.2, *)
+private final class ImagePlaygroundBridge: NSObject, ImagePlaygroundViewController.Delegate {
+    private let onCreate: (URL) -> Void
+    private let onCancel: () -> Void
+
+    init(onCreate: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+        self.onCreate = onCreate
+        self.onCancel = onCancel
+    }
+
+    func imagePlaygroundViewController(_ imagePlaygroundViewController: ImagePlaygroundViewController,
+                                       didCreateImageAt imageURL: URL) {
+        imagePlaygroundViewController.dismiss(animated: true) { [onCreate] in
+            onCreate(imageURL)
+        }
+    }
+
+    func imagePlaygroundViewControllerDidCancel(_ imagePlaygroundViewController: ImagePlaygroundViewController) {
+        imagePlaygroundViewController.dismiss(animated: true) { [onCancel] in
+            onCancel()
+        }
+    }
+}
+#endif
+
+/// Screen-space live ink rendered by NotebookView's original Core Graphics
+/// renderer. It is never converted to PencilKit until Pencil lift.
+
+
+/// V182 (#11) / V184 (#12): „Ziehen, um Seite hinzuzufügen“ — Pfeil nach oben über dem Kreis,
+/// V185 (#6): Subtler Pull-to-Add-Page indicator with:
+/// - A taller, sharp, unrounded upward block arrow constructed strictly from 3 rectangles
+///   (vertical shaft + two 45° angled rectangular wing bars).
+/// - A softer circle with Bar 2's Add-Page artwork (`B01AddPageBlack`) and a green border that
+///   fills proportionally like a bottle from top to bottom as the user overscrolls.
+/// - Plain unboxed description text („Ziehen, um Seite hinzuzufügen“) with NO background pill.
+private final class PullToAddPageCircleView: UIView {
+    private let ringTrack = CAShapeLayer()
+    private let ringProgress = CAShapeLayer()
+    private let ringFillMask = CALayer()
+    private let arrowContainer = UIView()
+    private let arrowPolygonLayer = CAShapeLayer()
+    private let addPageIconView = UIImageView()
+    private let hintLabel = UILabel()
+    private let fillView = UIView()
+    private let circleDiameter: CGFloat = 68
+    private let ringLineWidth: CGFloat = 3.5
+    private var ringTopY: CGFloat = 38
+    private(set) var progress: CGFloat = 0
+    private var hasBouncedForFull = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        accessibilityLabel = "Ziehen, um Seite hinzuzufügen"
+
+        fillView.layer.cornerCurve = .continuous
+        addSubview(fillView)
+
+        for layer in [ringTrack, ringProgress] {
+            layer.fillColor = UIColor.clear.cgColor
+            layer.lineCap = .butt
+            layer.lineWidth = ringLineWidth
+            self.layer.addSublayer(layer)
+        }
+        ringProgress.strokeEnd = 1.0
+        ringFillMask.backgroundColor = UIColor.white.cgColor
+        ringProgress.mask = ringFillMask
+
+        // V187 (#2): Single closed mitered polygon arrow — mathematical 90° apex, zero internal
+        // seams, zero overlapping alpha spots, razor-sharp crisp edges at every display scale.
+        arrowContainer.isUserInteractionEnabled = false
+        arrowContainer.backgroundColor = .clear
+        arrowPolygonLayer.fillRule = .nonZero
+        arrowPolygonLayer.lineWidth = 0
+        arrowPolygonLayer.allowsEdgeAntialiasing = true
+        arrowContainer.layer.addSublayer(arrowPolygonLayer)
+        addSubview(arrowContainer)
+
+        // Same icon artwork as Bar 2's Add Page button (`B01AddPageBlack`), tinted subtly.
+        let bar2Icon = UIImage(named: "B01AddPageBlack", in: .module, compatibleWith: nil)?
+            .withRenderingMode(.alwaysTemplate)
+        addPageIconView.image = bar2Icon
+        addPageIconView.contentMode = .scaleAspectFit
+        addPageIconView.isUserInteractionEnabled = false
+        addSubview(addPageIconView)
+
+        // Plain description text — NO background pill.
+        hintLabel.text = "Ziehen, um Seite hinzuzufügen"
+        hintLabel.font = AppTheme.futuraMedium(12.0)
+        hintLabel.backgroundColor = .clear
+        hintLabel.textAlignment = .center
+        hintLabel.numberOfLines = 1
+        hintLabel.adjustsFontSizeToFitWidth = true
+        hintLabel.minimumScaleFactor = 0.85
+        hintLabel.isUserInteractionEnabled = false
+        addSubview(hintLabel)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.applyVisualColors()
+        }
+
+        setProgress(0)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let cx = bounds.midX
+
+        // V187 (#2): Single closed upward block arrow polygon centered above the circle.
+        let arrowW: CGFloat = 26
+        let arrowH: CGFloat = 28
+        arrowContainer.frame = CGRect(x: round(cx - arrowW * 0.5), y: 2, width: arrowW, height: arrowH)
+
+        let t: CGFloat = 3.5       // uniform stroke thickness for shaft & both 45° wings
+        let halfT = t * 0.5
+        let wingReach: CGFloat = 9.2
+        let acx = arrowW * 0.5
+        let tipY: CGFloat = 1.5
+        let botY: CGFloat = 26.5
+        let diagOffset = t * 1.41421356 // vertical thickness of a 45° wing (`t * sqrt(2)`)
+        let innerDropY = tipY + diagOffset + halfT
+        let outerWingY = tipY + wingReach
+        let wingCut = t * 0.70710678
+        let arrowPath = UIBezierPath()
+        // Clockwise starting at exact 90° top apex
+        arrowPath.move(to: CGPoint(x: acx, y: tipY))
+        arrowPath.addLine(to: CGPoint(x: acx + wingReach, y: outerWingY))
+        arrowPath.addLine(to: CGPoint(x: acx + wingReach - wingCut, y: outerWingY + wingCut))
+        arrowPath.addLine(to: CGPoint(x: acx + halfT, y: innerDropY))
+        arrowPath.addLine(to: CGPoint(x: acx + halfT, y: botY))
+        arrowPath.addLine(to: CGPoint(x: acx - halfT, y: botY))
+        arrowPath.addLine(to: CGPoint(x: acx - halfT, y: innerDropY))
+        arrowPath.addLine(to: CGPoint(x: acx - wingReach + wingCut, y: outerWingY + wingCut))
+        arrowPath.addLine(to: CGPoint(x: acx - wingReach, y: outerWingY))
+        arrowPath.close()
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        arrowPolygonLayer.frame = arrowContainer.bounds
+        arrowPolygonLayer.path = arrowPath.cgPath
+        CATransaction.commit()
+
+        let circleY: CGFloat = 38
+        let ringCenter = CGPoint(x: cx, y: circleY + circleDiameter * 0.5)
+        fillView.bounds = CGRect(x: 0, y: 0, width: circleDiameter, height: circleDiameter)
+        fillView.center = ringCenter
+        fillView.layer.cornerRadius = circleDiameter * 0.5
+        let radius = circleDiameter * 0.5
+        let path = UIBezierPath(arcCenter: ringCenter, radius: radius,
+                                startAngle: -.pi / 2, endAngle: 3 * .pi / 2, clockwise: true)
+        ringTrack.frame = bounds
+        ringProgress.frame = bounds
+        ringTrack.path = path.cgPath
+        ringProgress.path = path.cgPath
+        ringTopY = circleY - ringLineWidth * 0.5
+
+        let iconSide: CGFloat = 28
+        addPageIconView.bounds = CGRect(x: 0, y: 0, width: iconSide, height: iconSide)
+        addPageIconView.center = ringCenter
+
+        hintLabel.frame = CGRect(x: 8, y: circleY + circleDiameter + 10,
+                                 width: max(40, bounds.width - 16), height: 20)
+
+        updateRingMask()
+    }
+
+    private func updateRingMask() {
+        let totalH = circleDiameter + ringLineWidth
+        let filledH = totalH * progress
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // Bottle-style top-to-bottom fill on the green circular border proportional to overscroll.
+        ringFillMask.frame = CGRect(x: 0, y: ringTopY, width: max(bounds.width, circleDiameter + 20), height: filledH)
+        CATransaction.commit()
+    }
+
+    private var lastArrowReadyState: Bool?
+
+    private func applyVisualColors() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let ready = progress >= 1
+        // V188 (#8) / V189 (#7): At 100% (`ready`), fill the circle solid green, turn the icon
+        // crisp white, and smoothly fade out the pull arrow (no abrupt jump).
+        let solidArrowColor: UIColor = dark ? UIColor.white : UIColor(white: 0.22, alpha: 1.0)
+        let arrowAlpha: CGFloat = ready ? 0.0 : (dark ? 0.64 : 0.62)
+        let baseTone: UIColor = dark
+            ? UIColor.white.withAlphaComponent(0.64)
+            : UIColor(white: 0.22, alpha: 0.62)
+        let readyGreen = UIColor.systemGreen
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        arrowPolygonLayer.fillColor = solidArrowColor.cgColor
+        ringTrack.strokeColor = (ready
+            ? UIColor.clear
+            : (dark
+                ? UIColor.white.withAlphaComponent(0.18)
+                : UIColor.black.withAlphaComponent(0.14))).cgColor
+        ringProgress.strokeColor = ready
+            ? readyGreen.cgColor
+            : UIColor.systemGreen.withAlphaComponent(0.76).cgColor
+        CATransaction.commit()
+
+        arrowContainer.isHidden = false
+        if lastArrowReadyState != ready {
+            let shouldAnimate = (lastArrowReadyState != nil && window != nil)
+            lastArrowReadyState = ready
+            if shouldAnimate {
+                UIView.animate(withDuration: ready ? 0.14 : 0.16, delay: 0,
+                               options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+                    self.arrowContainer.alpha = arrowAlpha
+                    self.fillView.backgroundColor = ready
+                        ? readyGreen
+                        : (dark ? UIColor.white.withAlphaComponent(0.08) : UIColor.black.withAlphaComponent(0.06))
+                }
+            } else {
+                arrowContainer.alpha = arrowAlpha
+                fillView.backgroundColor = ready
+                    ? readyGreen
+                    : (dark ? UIColor.white.withAlphaComponent(0.08) : UIColor.black.withAlphaComponent(0.06))
+            }
+        } else {
+            fillView.backgroundColor = ready
+                ? readyGreen
+                : (dark ? UIColor.white.withAlphaComponent(0.08) : UIColor.black.withAlphaComponent(0.06))
+        }
+
+        addPageIconView.tintColor = ready ? UIColor.white : baseTone
+        hintLabel.textColor = ready
+            ? readyGreen.withAlphaComponent(0.92)
+            : (dark ? UIColor.white.withAlphaComponent(0.58) : UIColor(white: 0.24, alpha: 0.60))
+    }
+
+    func setProgress(_ value: CGFloat) {
+        let clamped = min(1, max(0, value))
+        progress = clamped
+        updateRingMask()
+        applyVisualColors()
+        if clamped >= 1 {
+            if !hasBouncedForFull {
+                hasBouncedForFull = true
+                playReadyIconBounce()
+            }
+        } else if clamped < 0.94 {
+            hasBouncedForFull = false
+        }
+    }
+
+    /// V189 (#7): Crisp centered squash-and-pop elastic spring animation right inside the
+    /// middle of the filled circle (zero upward drift), paired with a subtle circle pulse.
+    private func playReadyIconBounce() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        addPageIconView.layer.removeAllAnimations()
+        fillView.layer.removeAllAnimations()
+        UIView.animate(withDuration: 0.065, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseIn]) {
+            self.addPageIconView.transform = CGAffineTransform(scaleX: 0.80, y: 0.80)
+            self.fillView.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+        } completion: { _ in
+            UIView.animate(withDuration: 0.13, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseOut]) {
+                self.addPageIconView.transform = CGAffineTransform(rotationAngle: -0.10)
+                    .scaledBy(x: 1.36, y: 1.36)
+                self.fillView.transform = CGAffineTransform(scaleX: 1.07, y: 1.07)
+            } completion: { _ in
+                UIView.animate(withDuration: 0.36, delay: 0,
+                               usingSpringWithDamping: 0.44, initialSpringVelocity: 0.85,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.addPageIconView.transform = .identity
+                    self.fillView.transform = .identity
+                }
+            }
+        }
+    }
+}
