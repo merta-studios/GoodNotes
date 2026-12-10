@@ -1748,7 +1748,7 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         favoriteButton.isHidden = isSelectionMode
         selectBadgeView.isHidden = !isSelectionMode
         if isSelectionMode {
-            let cfg = UIImage.SymbolConfiguration(pointSize: 25, weight: .bold)
+            let cfg = UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold)
             if isMultiSelected {
                 selectBadgeView.image = UIImage(systemName: "checkmark.circle.fill", withConfiguration: cfg)?
                     .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
@@ -1757,10 +1757,9 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
                 selectBadgeView.layer.shadowRadius = 4
                 selectBadgeView.layer.shadowOffset = CGSize(width: 0, height: 1)
             } else {
-                let dark = traitCollection.userInterfaceStyle == .dark
+                // V217 (#12): Auswahl-Kreis exakt wie in der Vorlagen-Verwaltung — weiß.
                 selectBadgeView.image = UIImage(systemName: "circle", withConfiguration: cfg)?
-                    .withTintColor(dark ? UIColor.white.withAlphaComponent(0.72) : UIColor.black.withAlphaComponent(0.38),
-                                   renderingMode: .alwaysOriginal)
+                    .withTintColor(.white, renderingMode: .alwaysOriginal)
                 selectBadgeView.layer.shadowOpacity = 0
             }
             if animated {
@@ -2697,7 +2696,7 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         favoriteButton.isHidden = isSelectionMode
         selectBadgeView.isHidden = !isSelectionMode
         if isSelectionMode {
-            let cfg = UIImage.SymbolConfiguration(pointSize: 25, weight: .bold)
+            let cfg = UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold)
             if isMultiSelected {
                 selectBadgeView.image = UIImage(systemName: "checkmark.circle.fill", withConfiguration: cfg)?
                     .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
@@ -2706,10 +2705,9 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
                 selectBadgeView.layer.shadowRadius = 4
                 selectBadgeView.layer.shadowOffset = CGSize(width: 0, height: 1)
             } else {
-                let dark = traitCollection.userInterfaceStyle == .dark
+                // V217 (#12): Auswahl-Kreis exakt wie in der Vorlagen-Verwaltung — weiß.
                 selectBadgeView.image = UIImage(systemName: "circle", withConfiguration: cfg)?
-                    .withTintColor(dark ? UIColor.white.withAlphaComponent(0.75) : UIColor.black.withAlphaComponent(0.38),
-                                   renderingMode: .alwaysOriginal)
+                    .withTintColor(.white, renderingMode: .alwaysOriginal)
                 selectBadgeView.layer.shadowOpacity = 0
             }
             if animated {
