@@ -372,6 +372,14 @@ final class DocumentLibraryStore: @unchecked Sendable {
         }
         ImageAssetStore.shared.externalDiskLoader = loader
         PageTemplateImageCache.shared.externalDiskLoader = loader
+        // V198 (#1): raw URL resolver so right-sized ImageIO decodes skip the full-res path.
+        PageTemplateImageCache.shared.externalDiskURLResolver = { id in
+            let jpg = assetsDir.appendingPathComponent("\(id.uuidString).jpg")
+            if FileManager.default.fileExists(atPath: jpg.path) { return jpg }
+            let png = assetsDir.appendingPathComponent("\(id.uuidString).png")
+            if FileManager.default.fileExists(atPath: png.path) { return png }
+            return nil
+        }
     }
 
     // MARK: - Last-Used Paper Template (for "Notizbuch erstellen")
@@ -462,7 +470,6 @@ final class DocumentLibraryStore: @unchecked Sendable {
     /// V196 (#16): Writes `data` to `url` and keeps the previous content as `<name>.bak`.
     /// Used for the two small session files where losing the file means losing "what was open".
     private func atomicWriteKeepingGeneration(_ data: Data, to url: URL) {
-        let fm = FileManager.default
         if let existing = try? Data(contentsOf: url), !existing.isEmpty {
             let bak = URL(fileURLWithPath: url.path + ".bak")
             try? existing.write(to: bak, options: .atomic)

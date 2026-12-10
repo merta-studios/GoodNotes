@@ -300,6 +300,10 @@ final class AppSettingsStore {
         static let stylusInputMode = "goodnotes.settings.stylusInputMode"
         static let stylusSensitivity = "goodnotes.settings.stylusSensitivity"
         static let pencilHoverToolPreviewEnabled = "goodnotes.settings.pencilHoverToolPreviewEnabled"
+        // V198 (#7): hover-preview reveal delay after lifting a stroke (0=Sofort … 5=1s, 6=Erst beim erneuten Hovern).
+        static let pencilHoverRevealDelayIndex = "goodnotes.settings.pencilHoverRevealDelayIndex.v198"
+        // V198 (#7): translucent hover stroke previews for pen/DrawShape/forms (default OFF).
+        static let pencilHoverPreviewTranslucent = "goodnotes.settings.pencilHoverPreviewTranslucent.v198"
         static let pencilDoubleTapAction = "goodnotes.settings.pencilDoubleTapAction"
         static let pencilProSqueezeAction = "goodnotes.settings.pencilProSqueezeAction"
         static let selectedExportFormat = "goodnotes.export.selectedFormat"
@@ -337,6 +341,28 @@ final class AppSettingsStore {
         didSet {
             guard oldValue != pencilHoverToolPreviewEnabled else { return }
             defaults.set(pencilHoverToolPreviewEnabled, forKey: Keys.pencilHoverToolPreviewEnabled)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    /// V198 (#7): when the hover stroke preview reappears after lifting a stroke.
+    /// 0 = Sofort, 1 = 0,1 s, 2 = 0,25 s, 3 = 0,5 s, 4 = 0,75 s, 5 = 1 s,
+    /// 6 = „Erst beim erneuten Hovern“ (Pencil must leave tracking range first).
+    var pencilHoverRevealDelayIndex: Int {
+        didSet {
+            let clamped = min(6, max(0, pencilHoverRevealDelayIndex))
+            if clamped != pencilHoverRevealDelayIndex { pencilHoverRevealDelayIndex = clamped; return }
+            guard oldValue != pencilHoverRevealDelayIndex else { return }
+            defaults.set(pencilHoverRevealDelayIndex, forKey: Keys.pencilHoverRevealDelayIndex)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    /// V198 (#7): main pen / DrawShape / forms tool get HALF-TRANSPARENT hover previews.
+    var pencilHoverPreviewTranslucent: Bool {
+        didSet {
+            guard oldValue != pencilHoverPreviewTranslucent else { return }
+            defaults.set(pencilHoverPreviewTranslucent, forKey: Keys.pencilHoverPreviewTranslucent)
             NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         }
     }
@@ -450,6 +476,10 @@ final class AppSettingsStore {
         }
         self.pencilHoverToolPreviewEnabled = defaults.object(forKey: Keys.pencilHoverToolPreviewEnabled) == nil
             ? true : defaults.bool(forKey: Keys.pencilHoverToolPreviewEnabled)
+        // V198 (#7): delay index 0 = „Sofort“ (today's behavior) + translucent previews OFF.
+        self.pencilHoverRevealDelayIndex = defaults.object(forKey: Keys.pencilHoverRevealDelayIndex) == nil
+            ? 0 : defaults.integer(forKey: Keys.pencilHoverRevealDelayIndex)
+        self.pencilHoverPreviewTranslucent = defaults.bool(forKey: Keys.pencilHoverPreviewTranslucent)
         if let rawDT = defaults.string(forKey: Keys.pencilDoubleTapAction),
            let dt = PencilActionOption.migrateLegacyDoubleTap(rawDT) {
             self.pencilDoubleTapAction = dt

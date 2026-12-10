@@ -63,7 +63,7 @@ assert "counts.contains(where: { $0 < minimumSupport })" in fit
 assert "sharpSingleCorner" in fit
 assert "lineError < max(3 / pageWidth, size * 0.06)" in fit
 assert "maxLineError < max(6 / pageWidth, size * 0.12)" in fit
-assert "recordCompletedGesture()" in view
+assert "recordCompletedGesture(suppressFinalLineResnap: wasDrawAndHoldStroke)" in view  # V198 (#4b)
 assert "if undoStack.count > 30" in view and "if redoStack.count > 30" in view
 assert "historyWidth = 2 * barHeight" in view
 assert "pencilOnAccessory || overControls" in view
