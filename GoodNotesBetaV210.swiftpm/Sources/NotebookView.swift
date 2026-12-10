@@ -15315,11 +15315,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self?.confirmAndDeletePage(at: index, from: cardView)
         }
         // V200 (#17): the sidebar page menu can spawn a real second window too.
+        // V210 (#17): pass THE page so the new window shows the right content, not a random one.
         panel.onOpenInNewWindow = { [weak self] in
             guard let self else { return }
             self.prepareForReturningHome()
             if let docID = self.activeDocumentID,
-               AppWindowOpener.openDocumentInNewWindow(docID) {
+               AppWindowOpener.openDocumentInNewWindow(docID, page: index + 1) {
                 return
             }
             self.showNotice("Neues Fenster wird auf diesem Gerät nicht unterstützt")
@@ -37249,6 +37250,14 @@ extension NotebookView: UITextViewDelegate {
     /// V190 (#13): Opens a notebook from the Home screen.
     /// - If already open in Bar 1, switches straight to its existing tab (preserving exact zoom/pan/overlays).
     /// - Otherwise appends a new tab at the END of Bar 1, jumps to `lastClosedPageIndex`, and opens fully zoomed out!
+    /// V210 (#17): public one-based page jump used by a freshly opened window after
+    /// `openDocument` finished (the raw `switchActivePage` is private).
+    func goToPage(oneBased: Int) {
+        let target = oneBased - 1
+        guard target >= 0, pages.indices.contains(target) else { return }
+        switchActivePage(to: target, scrollToVisible: true)
+    }
+
     func openDocument(id documentID: UUID,
                       preloadedPages: [NotebookPage]? = nil,
                       onReady: (() -> Void)? = nil) {

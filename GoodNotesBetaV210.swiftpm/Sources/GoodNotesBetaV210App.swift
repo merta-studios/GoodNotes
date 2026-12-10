@@ -6,7 +6,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV209App: App {
+struct GoodNotesBetaV210App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
@@ -222,11 +222,16 @@ private final class NotebookHostViewController: UIViewController {
         guard DocumentLibraryStore.shared.document(withID: id) != nil else { return }
         // Only the window that received the activity may consume it.
         _ = AppWindowOpener.takePendingDocument()
+        // V210 (#17): the activity may carry THE page — jump there once the document is ready.
+        let oneBasedPage = AppWindowOpener.takePendingPage()
         isAdoptingInitialWindowDocument = true
         rootView.isUserInteractionEnabled = false
         showHomeLoadingSpinner()
         notebookView.openDocument(id: id, preloadedPages: nil) { [weak self] in
             guard let self else { return }
+            if let oneBasedPage {
+                self.notebookView.goToPage(oneBased: oneBasedPage)
+            }
             self.isAdoptingInitialWindowDocument = false
             self.hideHomeLoadingSpinner()
             self.rootView.isUserInteractionEnabled = true

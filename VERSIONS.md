@@ -1,4 +1,12 @@
-**Aktuelle Version: 209** (`VERSION` ist maßgeblich). **Notizbuch-Erstellen-Fenster (#27) exakt nach Vorlagen-Fenster-Design** — Runde 9 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+**Aktuelle Version: 210** (`VERSION` ist maßgeblich). **Seiten-Auswahl-„Mehr“ (#11) und „Seite in neuem Fenster“ (#17)** — Runde 10 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+
+**#11 Seiten-Auswahl:** Eval „Mehr zeigt keine Auswahl an." Ursache: das Menü hing an einer `UIContextMenuInteraction`, die nur auf Long-Press reagiert — ein TAP verpuffte. **Fix V210:** „Mehr“ ist jetzt eine echte `UIButton` mit `menu` + `showsMenuAsPrimaryAction` (Apple-nativer Tap-Pfad); das Menü (Drehen + Papierkorb, mit „mindestens eine Seite bleibt“-Guard) wird bei jeder Selektionsänderung mit den aktuellen Indizes neu gebaut. Drehen/Löschen bleiben raus aus der Leiste (V197).
+
+**#17 In neuem Fenster öffnen:** Eval „öffnet nicht wirklich das was man wollte." **Fix V200+V210:** echtes zweites Fenster über NSUserActivity; V210 ergänzt die **Seitennummer** (`pageKey`) — „Seite in neuem Fenster öffnen“ öffnet das Dokument und springt nach Ready auf genau diese Seite (`goToPage(oneBased:)`).
+
+Kein iPad-Laufzeittest — Gerätebestätigung am Ende (Nutzer-Wunsch).
+
+**Version 209** (`VERSION` ist maßgeblich). **Notizbuch-Erstellen-Fenster (#27) exakt nach Vorlagen-Fenster-Design**.
 
 **#27 Notizbuch-Erstellen-Fenster:** Nutzer-Vorgabe: „die beiden müssen wirklich exakt so designt sein wie im Vorlagen-Fenster oben links die Vorschau. Auch mit Papier drüber stehend und darunter, was es ist, also zum Beispiel Leer." **Fix V209:** Die Umschlag-/Papier-Kacheln sind jetzt die Hero-Vorschau des Vorlagen-Fensters: Caption OBEN (`futuraMedium 12.5`, muted), kompakte fitted Vorschau (max 176×204, Schatten 0.16/11/4, radius 8) auf exakt demselben Grau (`white 0.945` hell / `0.145` dunkel), Typ-Name UNTEN (nur der Name wie `heroBottomTypeLabel`, z. B. „Leer"). Chevron raus, Hover/Klick grau (0.865/0.21), Untertitel = reiner Typ-Name.
 

@@ -20,15 +20,19 @@ extension Notification.Name {
 enum AppWindowOpener {
     static let openDocumentActivity = "de.mertastudios.goodnotes.openDocument"
     static let documentIDKey = "documentID"
+    /// V210 (#17): optional 1-based page so "Seite in neuem Fenster öffnen" shows THE page.
+    static let pageKey = "page"
 
     /// Set once when iPadOS continues the activity, consumed by whichever window comes up next.
     private static var pendingDocumentID: UUID?
+    private static var pendingPageNumber: Int?
 
     private static let lock = NSLock()
 
-    static func notePendingDocument(_ id: UUID) {
+    static func notePendingDocument(_ id: UUID, page: Int? = nil) {
         lock.lock()
         pendingDocumentID = id
+        pendingPageNumber = page
         lock.unlock()
     }
 
@@ -40,12 +44,21 @@ enum AppWindowOpener {
         return id
     }
 
+    /// V210 (#17): the page that came with the activity (1-based), consumed with the document.
+    static func takePendingPage() -> Int? {
+        lock.lock()
+        let page = pendingPageNumber
+        pendingPageNumber = nil
+        lock.unlock()
+        return page
+    }
+
     /// Called from `.onContinueUserActivity` while the new scene is being created.
     static func adopt(activity: NSUserActivity) {
         guard activity.activityType == openDocumentActivity,
               let raw = activity.userInfo?[documentIDKey] as? String,
               let id = UUID(uuidString: raw) else { return }
-        notePendingDocument(id)
+        notePendingDocument(id, page: activity.userInfo?[pageKey] as? Int)
         NotificationCenter.default.post(name: .goodNotesOpenDocumentInThisWindow, object: id)
     }
 
@@ -53,14 +66,16 @@ enum AppWindowOpener {
     /// Returns `false` on devices without multi-window support (iPhone) so the caller can fall
     /// back to opening the document in the current window instead of doing nothing.
     @discardableResult
-    static func openDocumentInNewWindow(_ documentID: UUID) -> Bool {
+    static func openDocumentInNewWindow(_ documentID: UUID, page: Int? = nil) -> Bool {
         let idiom = UIDevice.current.userInterfaceIdiom
         guard idiom == .pad || idiom == .mac else { return false }
         guard UIApplication.shared.supportsMultipleScenes else { return false }
 
         let activity = NSUserActivity(activityType: openDocumentActivity)
         activity.title = DocumentLibraryStore.shared.document(withID: documentID)?.name
-        activity.userInfo = [documentIDKey: documentID.uuidString]
+        var userInfo: [String: Any] = [documentIDKey: documentID.uuidString]
+        if let page { userInfo[pageKey] = page }
+        activity.userInfo = userInfo
         activity.isEligibleForPrediction = false
         activity.isEligibleForHandoff = false
         activity.isEligibleForSearch = false
