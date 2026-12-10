@@ -677,10 +677,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         }
         // V210 (#11): rebuild the „Mehr“ menu with the CURRENT selection and attach it as the
         // native UIButton menu so a plain tap opens it (Drehen + Papierkorb).
-        if multiSelectActionButtons.count > 3 {
-            let moreBtn = multiSelectActionButtons[3] as? MultiSelectPlaceholderActionButton
+        if multiSelectActionButtons.count > 3,
+           let moreBtn = multiSelectActionButtons[3] as? MultiSelectPlaceholderActionButton {
             let sorted = selectedPageIndices.filter { pageSummaries.indices.contains($0) }.sorted()
-            moreBtn?.contextMenu = hasSelection ? makeMoreActionsMenu(pageIndices: sorted) : nil
+            moreBtn.contextMenu = hasSelection
+                ? makeMoreActionsMenu(pageIndices: sorted, anchor: moreBtn) : nil
         }
     }
 
@@ -1223,7 +1224,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     /// V197 (#9) / V210 (#11): Apple-style menu behind the "Mehr" button: Drehen and
     /// Papierkorb. V210 RETURNS it so updateMultiSelectActionButtonsState can attach it as
     /// the native UIButton menu (tap opens it; the old path only handled long-press).
-    private func makeMoreActionsMenu(pageIndices: [Int]) -> UIMenu {
+    private func makeMoreActionsMenu(pageIndices: [Int], anchor: UIView) -> UIMenu {
         let canTrash = pageSummaries.count - pageIndices.count >= 1
         let rotate = UIAction(title: "Drehen",
                               image: UIImage(named: "G13RotatePageGreen", in: .module,
@@ -1237,7 +1238,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                                  ?? UIImage(systemName: "trash"),
                              attributes: canTrash ? [.destructive] : [.destructive, .disabled]) { [weak self] _ in
             guard let self, self.pageSummaries.count - pageIndices.count >= 1 else { return }
-            self.onDeleteSelectedPages?(pageIndices, source)
+            self.onDeleteSelectedPages?(pageIndices, anchor)
         }
         return UIMenu(title: "", options: [.displayInline], children: [rotate, trash])
     }
