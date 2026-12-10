@@ -1,4 +1,10 @@
-**Aktuelle Version: 217** (`VERSION` ist maßgeblich). **Home-Feinschliff (#12 Teil)** — Runde 17 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+**Aktuelle Version: 218** (`VERSION` ist maßgeblich). **Regressionssuche abgeschlossen (#2)** — Runde 18 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+
+**#2 Systematischer Diff-Review:** PR-Reihe V196→V200 über Versions-Blätter + check_v*-Scripts geprüft; Nacht-Review V214→V217 über die gemergten Diffs (TimerFeature, AppSettingsStore, NotebookView, Home*). Ein echter Fund (Int/CGFloat, V217) vom CI-Gate gefangen und behoben; sonst keine Regressionen. Laufende Wache = jedes PR-Gate (SIL-Compile + Vertrags-Scripts).
+
+Kein iPad-Laufzeittest — Gerätebestätigung am Ende (Nutzer-Wunsch).
+
+**Version 217** (`VERSION` ist maßgeblich). **Home-Feinschliff (#12 Teil)**.
 
 **#12 Home (Teil):** „Alle auswählen/abwählen ohne Icon“ (Text-Pille ohne checkmark-Symbol, Layout/Breite icon-bewusst, keine leere Kreis-Pille im Schmalmodus); „überall „Keine Inhalte.““ (alle5 Home-Leer-Texte einheitlich wie im Papierkorb); „Auswahl-Kreis wie Vorlagen-Verwaltung“ (22 pt semibold, weiß — beide Badge-Stellen); „Pfad nur überblenden“ (Breadcrumb-Crossfade0,18 s). Offen: linke Ecken/Trennlinie rechts (Ziel-UI ohne Gerät), Ordner-Gleit-Animation langsamer.
 
