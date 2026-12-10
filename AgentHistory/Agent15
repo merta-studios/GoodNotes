@@ -1,0 +1,58 @@
+Agent 15 — V193: Persistenz-Root-Cause gefunden und behoben.
+
+AUSGANGSLAGE
+Auftrag: das Speicherproblem lösen, an dem Agent 13 (Härtungen ohne Ursache) und
+Agent 14 (nach 3 Runden aufgegeben, "kein Root Cause beweisbar") gescheitert sind.
+Symptom laut Nutzer: Notizbuch + Thumbnail der ersten Seite noch da, Inhalt weg,
+beim Öffnen eine leere A5-Seite. Warten, Dokument-Schließen und App-Neustart
+änderten nichts. Import erfolgte über Bar 2 -> Seite hinzufügen -> Importieren -> PDF.
+
+DER FEHLER (im Code belegt, nicht vermutet)
+1. Ein aus open_tabs_v1.json nur lazy restaurierter Bar-1-Tab hat keine Seiten im
+   Speicher (makeBar1TabItem -> pages: [], hasLoadedPages: false).
+2. applyBar1TabState legte dafür eine synthetische leere A5-Seite an:
+   pages = item.pages.isEmpty ? [NotebookPage(strokes: [])] : item.pages
+3. saveActiveBar1TabState schrieb dieses Array in den Tab und setzte danach
+   hasLoadedPages = true — der Tab galt als geladen.
+4. Der nächste strukturelle Auto-Save (dirtyPageIDs == nil, genau der Fall nach dem
+   Import) schrieb diese EINE leere Seite als manifest.json.
+5. Der Orphan-Sweep in writePagesToDisk löschte alle echten pages/*.json, die nicht
+   im Snapshot standen.
+=> Verlust stand danach auf der Platte. Deshalb konnten weder Warten noch
+   Dokument-Schließen noch Neustart helfen, und deshalb waren die Härtungen von
+   Agent 13 (Recovery, synchroner Index, Lifecycle-Flush) wirkungslos.
+Zusatz: flushSynchronously() schrieb nur library_index_v1.json und
+open_tabs_v1.json — keine Seiten und kein manifest.json.
+
+DER FIX (V193, PR #279)
+- readPagesFromDisk liefert kein synthetisches A5-Blatt mehr, sondern nil, und
+  loggt fehlende/kaputte Seiten (Recovery nach Modifikationsdatum).
+- writePagesToDisk: Datenverlust-Firewall. Strukturelle Schreibvorgänge, die ein
+  echtes Mehrseiten-Notizbuch auf ein einzelnes leeres Blatt zusammenfallen lassen,
+  werden gegen manifest.json UND Library-Index geprüft und verweigert.
+- saveDocumentContent blockiert strukturelle Saves für Dokumente, die als "nicht
+  vollständig geladen" markiert sind (pagesNotFullyLoaded).
+- flushAutoSaveNow überspringt strukturelle Saves, wenn der Snapshot weniger Seiten
+  hat als auf der Platte liegen bzw. der Index kennt.
+- flushSynchronously() schreibt beim Backgrounding/Beenden auch ausstehende
+  Seiten-Snapshots und manifest.json synchron.
+- hasLoadedPages wird nur noch true, wenn Seiten wirklich von der Platte kamen;
+  alle Lade-Call-Sites heben die Sperre wieder auf.
+
+PRÜFUNG
+- interaction-contracts (macos-15, vollständiger Swift-Typecheck) auf PR #279: PASS
+  (Run 48132838623, 2m26s).
+- check_version.py, check_geometry.py, git diff --check: OK.
+- isim-probe (Linux) scheitert auf ALLEN Branches (auch auf main vorher) —
+  Infrastruktur, nicht der Code.
+- Kein iPad-Laufzeittest möglich (Linux-Sandbox ohne iOS-Toolchain). Ehrlich benannt.
+
+OFFEN: IPA
+- Run 48133448023: 0 Schritte, 15m01s (workflow-Timeout).
+- Run 48139200441: lief echt an, Build-Schritt 19:17:41 -> 19:32:25 = 14m44s,
+  also vom ALTEN timeout-minutes: 15 abgebrochen. Timeout inzwischen auf 40
+  erhöht (PR #281) — die belegte Ursache dieses Abbruchs ist damit beseitigt.
+- Run 48143866754 und 48147053159: 0 Schritte, Actions-Timing meldet
+  MACOS.total_ms = 0 -> nie ein Runner zugeteilt (GitHub-Kapazität).
+  Aktion für den Nutzer: Actions -> "Build Sideloadly IPA (On-Demand Only)" ->
+  "Re-run all jobs", sobald ein macos-15-Runner verfügbar ist.
