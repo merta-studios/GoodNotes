@@ -2578,7 +2578,7 @@ private final class HomeLabeledIconButton: UIControl {
 
     var fullPreferredWidth: CGFloat {
         let txtW = ceil(titleLabel.sizeThatFits(CGSize(width: 180, height: 24)).width)
-        let iconSpace = iconVisible ? (19 + 7) : 0
+        let iconSpace: CGFloat = iconVisible ? (19 + 7) : 0
         return max(74, 14 + iconSpace + txtW + 15)
     }
 
