@@ -3264,8 +3264,8 @@ private final class HomeNewGridTileButton: UIControl {
         self.assetName = assetName
         self.featured = featured
         super.init(frame: .zero)
-        layer.cornerRadius = featured ? 16 : 14
-        layer.cornerCurve = .continuous
+        // V211 (#12): SQUARE hover/press background („quadratischer Hover-/Klick-Hintergrund“).
+        layer.cornerRadius = 0
 
         iconView.contentMode = .scaleAspectFit
         iconView.isUserInteractionEnabled = false
@@ -3274,7 +3274,8 @@ private final class HomeNewGridTileButton: UIControl {
         addSubview(iconView)
 
         label.text = title
-        label.font = featured ? AppTheme.futuraDemi(13.5) : AppTheme.futuraMedium(12.2)
+        // V211 (#12): bigger labels („Buttons größer“).
+        label.font = featured ? AppTheme.futuraDemi(14.5) : AppTheme.futuraMedium(13.2)
         label.textAlignment = .center
         label.lineBreakMode = .byTruncatingTail
         label.isUserInteractionEnabled = false

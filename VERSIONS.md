@@ -1,4 +1,14 @@
-**Aktuelle Version: 210** (`VERSION` ist maßgeblich). **Seiten-Auswahl-„Mehr“ (#11) und „Seite in neuem Fenster“ (#17)** — Runde 10 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+**Aktuelle Version: 211** (`VERSION` ist maßgeblich). **Spinner beim Seiten-Drehen (#10), Home-Grid-Runde Sterne/quadratisch/Buttons (#12), Fenstergrößen-Watchdog verifiziert (#38)** — Runde 11 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+
+**#10 Abdunkeln + Apple-Spinner:** PDF-Import, Tab-Wechsel, Dokument-öffnen und Seiten-hinzufügen liefen schon unter dem globalen Overlay (V190); **V211** hängt auch „Seiten drehen“ darunter (`rotateActivePage` → `performPageRotation` unter `begin/endGlobalLoadingOverlay`, Ende garantiert auf jedem Pfad).
+
+**#12 Home-Grid (Teil-Fix):** Sterne weiter oben rechts (Ordner + Notizbuch-Zellen), quadratischer Hover-/Klick-Hintergrund (radius 0 auf Ordner-/Notizbuch-Boxen + Grid-Buttons), Grid-Button-Labels größer (14,5/13,2 pt). Offen: „linke Ecken eckig“ + „keine Trennlinie rechts“ (Ziel-UI ohne Gerät unklar).
+
+**#38 Fenstergrößen-Erkennung:** Code-Befund — V200-Watchdog plus `livePaperNeedsResync` erzwingt den kompletten Re-Sync, wenn Doppel-Tipp/Stage-Manager die Layout-Pässe unterbrechen (Paper-Template + Passive-Seiten + Metal-Host). Status → ⏰ Gerätebestätigung.
+
+Kein iPad-Laufzeittest — Gerätebestätigung am Ende (Nutzer-Wunsch).
+
+**Version 210** (`VERSION` ist maßgeblich). **Seiten-Auswahl-„Mehr“ (#11) und „Seite in neuem Fenster“ (#17)**.
 
 **#11 Seiten-Auswahl:** Eval „Mehr zeigt keine Auswahl an." Ursache: das Menü hing an einer `UIContextMenuInteraction`, die nur auf Long-Press reagiert — ein TAP verpuffte. **Fix V210:** „Mehr“ ist jetzt eine echte `UIButton` mit `menu` + `showsMenuAsPrimaryAction` (Apple-nativer Tap-Pfad); das Menü (Drehen + Papierkorb, mit „mindestens eine Seite bleibt“-Guard) wird bei jeder Selektionsänderung mit den aktuellen Indizes neu gebaut. Drehen/Löschen bleiben raus aus der Leiste (V197).
 

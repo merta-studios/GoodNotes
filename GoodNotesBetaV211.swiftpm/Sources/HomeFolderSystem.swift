@@ -1611,8 +1611,8 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         backgroundColor = .clear
         isOpaque = false
 
-        iconHighlightView.layer.cornerRadius = 18
-        iconHighlightView.layer.cornerCurve = .continuous
+        // V211 (#12): SQUARE hover/press box („quadratischer Hover-/Klick-Hintergrund“).
+        iconHighlightView.layer.cornerRadius = 0
         iconHighlightView.isUserInteractionEnabled = false
         iconHighlightView.backgroundColor = .clear
         addSubview(iconHighlightView)
@@ -1878,8 +1878,9 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         // V190 (#9): Favorite star shifted further DOWN & LEFT, ~2× larger, ZERO animation!
         let starBtnSide: CGFloat = 38
         let starIconSide: CGFloat = 31
-        let starX = max(2, min(w - starBtnSide - 2, iconX + iconW - starBtnSide - 4))
-        let starY = max(2, iconY + 14)
+        // V211 (#12): star hugs the TOP-RIGHT of the cell („Sterne weiter oben rechts“).
+        let starX = max(2, w - starBtnSide - 4)
+        let starY = max(2, iconY - 10)
         favoriteButton.frame = CGRect(x: starX, y: starY, width: starBtnSide, height: starBtnSide)
         favoriteIconView.transform = .identity
         favoriteIconView.frame = CGRect(
@@ -2466,8 +2467,8 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         backgroundColor = .clear
         clipsToBounds = false
 
-        previewHighlightView.layer.cornerRadius = 18
-        previewHighlightView.layer.cornerCurve = .continuous
+        // V211 (#12): SQUARE hover/press box („quadratischer Hover-/Klick-Hintergrund“).
+        previewHighlightView.layer.cornerRadius = 0
         previewHighlightView.isUserInteractionEnabled = false
         previewHighlightView.backgroundColor = .clear
         addSubview(previewHighlightView)
@@ -2856,8 +2857,9 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         // allows (never floating around the card), so it reads as part of the notebook.
         let starBtnSide: CGFloat = 38
         let starIconSide: CGFloat = 29
-        let starX = max(2, min(w - starBtnSide - 2, cardX + cardW - starBtnSide - 1))
-        let starY = max(2, cardY - 3)
+        // V211 (#12): star hugs the TOP-RIGHT of the cell („Sterne weiter oben rechts“).
+        let starX = max(2, w - starBtnSide - 4)
+        let starY = max(2, cardY - 6)
         favoriteButton.frame = CGRect(x: starX, y: starY, width: starBtnSide, height: starBtnSide)
         favoriteIconView.transform = .identity
         favoriteIconView.frame = CGRect(
