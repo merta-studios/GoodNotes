@@ -1524,6 +1524,9 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     private let favoriteButton = UIButton(type: .custom)
     private let favoriteIconView = UIImageView()
     private let selectBadgeView = UIImageView()
+    // V199 (#6f): checked state uses the EXACT Mehr-Vorlagen checkmark design
+    // (green circle + white ring + glow + white check, `SelectionCircleBadge` browse style).
+    private let selectionCheckBadge = SelectionCircleBadge()
 
     /// V189 (#18): Single combined tap target holding folder name + exact sidebar down-chevron.
     private let metaControl = UIControl()
@@ -1535,12 +1538,22 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     private var isMetaHovered = false
     private var isMetaPressed = false
     private var isDropTargetActive = false
+    // V199 (#5a): ONE clear grey press background over the whole item — instant on touch-down
+    // ("SOFORT bei allem"), gone the moment the action fires ("nicht bis das Dokument offen ist").
+    private let cellPressOverlay = UIView()
 
     init(folder: HomeFolderItem) {
         self.folder = folder
         super.init(frame: .zero)
         backgroundColor = .clear
         isOpaque = false
+
+        cellPressOverlay.isUserInteractionEnabled = false
+        cellPressOverlay.alpha = 0
+        cellPressOverlay.layer.cornerRadius = 14
+        cellPressOverlay.layer.cornerCurve = .continuous
+        cellPressOverlay.backgroundColor = UIColor.black.withAlphaComponent(0.11)
+        addSubview(cellPressOverlay)
 
         iconHighlightView.layer.cornerRadius = 18
         iconHighlightView.layer.cornerCurve = .continuous
@@ -1592,6 +1605,10 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         selectBadgeView.isUserInteractionEnabled = false
         selectBadgeView.isHidden = true
         addSubview(selectBadgeView)
+        selectionCheckBadge.browseSelectedStyle = true
+        selectionCheckBadge.isUserInteractionEnabled = false
+        selectionCheckBadge.isHidden = true
+        addSubview(selectionCheckBadge)
 
         // V189 (#18): Combined name + exact `PagesSidebarView` light down-chevron target slightly lower.
         metaControl.backgroundColor = .clear
@@ -1656,18 +1673,24 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     }
 
     private func refreshFavoriteArtwork() {
-        let dark = traitCollection.userInterfaceStyle == .dark
+        // V199 (#5d): the star adapts to the ACTUAL background it sits on (the folder
+        // artwork's color) — explicitly NOT the iPad's dark/light mode.
+        let base = PenPalette.color(folder.colorHex)
+        var lr: CGFloat = 0, lg: CGFloat = 0, lb: CGFloat = 0, la: CGFloat = 1
+        base.getRed(&lr, green: &lg, blue: &lb, alpha: &la)
+        let lum = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
+        let onDark = lum < 0.36
         let assetName: String
         if folder.isFavorite {
             assetName = "B02FavoriteStarYellow"
         } else {
-            assetName = dark ? "B02FavoriteStarOpenWhite" : "B02FavoriteStarOpenBlack"
+            assetName = onDark ? "B02FavoriteStarOpenWhite" : "B02FavoriteStarOpenBlack"
         }
         if let img = UIImage(named: assetName, in: .module, compatibleWith: traitCollection) {
             favoriteIconView.image = img.withRenderingMode(.alwaysOriginal)
         } else {
             let sym = folder.isFavorite ? "star.fill" : "star"
-            let tint: UIColor = folder.isFavorite ? .systemYellow : (dark ? .white : .black)
+            let tint: UIColor = folder.isFavorite ? .systemYellow : (onDark ? .white : .black)
             favoriteIconView.image = UIImage(systemName: sym)?
                 .withTintColor(tint, renderingMode: .alwaysOriginal)
         }
@@ -1677,16 +1700,13 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
 
     private func updateSelectionBadge(animated: Bool) {
         favoriteButton.isHidden = isSelectionMode
-        selectBadgeView.isHidden = !isSelectionMode
+        selectBadgeView.isHidden = !isSelectionMode || isMultiSelected
+        // V199 (#6f): checked state = the exact Mehr-Vorlagen checkmark design.
+        selectionCheckBadge.isHidden = !(isSelectionMode && isMultiSelected)
+        selectionCheckBadge.isChecked = isSelectionMode && isMultiSelected
         if isSelectionMode {
             let cfg = UIImage.SymbolConfiguration(pointSize: 25, weight: .bold)
             if isMultiSelected {
-                selectBadgeView.image = UIImage(systemName: "checkmark.circle.fill", withConfiguration: cfg)?
-                    .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
-                selectBadgeView.layer.shadowColor = UIColor.black.cgColor
-                selectBadgeView.layer.shadowOpacity = 0.22
-                selectBadgeView.layer.shadowRadius = 4
-                selectBadgeView.layer.shadowOffset = CGSize(width: 0, height: 1)
             } else {
                 let dark = traitCollection.userInterfaceStyle == .dark
                 selectBadgeView.image = UIImage(systemName: "circle", withConfiguration: cfg)?
@@ -1790,11 +1810,11 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         graphicView.bounds = CGRect(x: 0, y: 0, width: iconW, height: iconH)
         graphicView.center = localGraphicCenter
 
-        // V198 (#5b): favorite star further UP at the top-right corner, tighter tap target.
+        // V199 (#5e): favorite star with a bit MORE distance to the top-right corner.
         let starBtnSide: CGFloat = 28
         let starIconSide: CGFloat = 24
-        let starX = max(2, min(w - starBtnSide - 2, iconX + iconW - starBtnSide + 4))
-        let starY = max(2, iconY - 6)
+        let starX = max(2, min(w - starBtnSide - 6, iconX + iconW - starBtnSide + 4))
+        let starY = max(4, iconY - 2)
         favoriteButton.frame = CGRect(x: starX, y: starY, width: starBtnSide, height: starBtnSide)
         favoriteIconView.transform = .identity
         favoriteIconView.frame = CGRect(
@@ -1804,6 +1824,7 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
             height: starIconSide
         )
         selectBadgeView.frame = CGRect(x: starX + 2, y: starY + 2, width: 24, height: 24)
+        selectionCheckBadge.frame = selectBadgeView.frame
 
         // V190 (#9): Entire lower region across the FULL folder width is tappable regardless of
         // name length; text wraps up to 2 lines cleanly with static-color downward chevron.
@@ -1845,6 +1866,23 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     private func refreshUnifiedAppearance(animated: Bool) {
         updateIconAppearance(animated: animated)
         updateMetaAppearance(animated: animated)
+        // V199 (#5a): clear grey press background — instant on press-down, instant off on tap.
+        let pressed = isIconPressed || isMetaPressed
+        let apply = { self.cellPressOverlay.alpha = pressed ? 1 : 0 }
+        if animated && !pressed {
+            UIView.animate(withDuration: 0.12, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    /// V199 (#5b): clear any lingering press state immediately (open/menu transitions must
+    /// never carry the grey background along).
+    func clearPressedState() {
+        isIconPressed = false
+        isMetaPressed = false
+        cellPressOverlay.alpha = 0
     }
 
     @objc private func iconTouchDown() {
@@ -1871,8 +1909,8 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     }
 
     @objc private func iconTapped() {
-        isIconPressed = false
-        refreshUnifiedAppearance(animated: true)
+        clearPressedState() // V199 (#5b)
+        refreshUnifiedAppearance(animated: false)
         HomePencilHaptics.tap(in: self, strong: !isSelectionMode)
         if isSelectionMode {
             onToggleSelect?(folder)
@@ -1899,8 +1937,8 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     }
 
     @objc private func metaTapped() {
-        isMetaPressed = false
-        refreshUnifiedAppearance(animated: true)
+        clearPressedState() // V199 (#5b)
+        refreshUnifiedAppearance(animated: false)
         HomePencilHaptics.tap(in: metaControl)
         if isSelectionMode {
             onToggleSelect?(folder)
@@ -2366,6 +2404,8 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
     private let favoriteButton = UIButton(type: .custom)
     private let favoriteIconView = UIImageView()
     private let selectBadgeView = UIImageView()
+    // V199 (#6f): checked state uses the EXACT Mehr-Vorlagen checkmark design.
+    private let selectionCheckBadge = SelectionCircleBadge()
 
     private let metaControl = UIControl()
     private let nameLabel = UILabel()
@@ -2373,6 +2413,8 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
 
     private var isPreviewHovered = false
     private var isPreviewPressed = false
+    // V199 (#5a): ONE clear grey press background over the whole item — instant on touch-down.
+    private let cellPressOverlay = UIView()
     private var isMetaHovered = false
     private var isMetaPressed = false
     private var loadedRevision: UInt64 = 0
@@ -2423,6 +2465,12 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         let drag = UIDragInteraction(delegate: self)
         drag.isEnabled = true
         previewShadowHost.addInteraction(drag)
+        cellPressOverlay.isUserInteractionEnabled = false
+        cellPressOverlay.alpha = 0
+        cellPressOverlay.layer.cornerRadius = 14
+        cellPressOverlay.layer.cornerCurve = .continuous
+        cellPressOverlay.backgroundColor = UIColor.black.withAlphaComponent(0.11)
+        addSubview(cellPressOverlay)
         previewTapControl.addSubview(previewShadowHost)
 
         previewClipView.backgroundColor = .white
@@ -2464,6 +2512,10 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         selectBadgeView.isUserInteractionEnabled = false
         selectBadgeView.isHidden = true
         addSubview(selectBadgeView)
+        selectionCheckBadge.browseSelectedStyle = true
+        selectionCheckBadge.isUserInteractionEnabled = false
+        selectionCheckBadge.isHidden = true
+        addSubview(selectionCheckBadge)
 
         // Full-width lower tap region (name + static-color downward chevron)
         metaControl.layer.cornerRadius = 10
@@ -2546,6 +2598,8 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
                 self.previewImageView.image = image
                 self.loadedRevision = rev
                 self.loadedHasCover = hasCover
+                // V199 (#5d): re-evaluate the favorite star against the real cover now.
+                self.refreshFavoriteArtwork()
             }
         }
     }
@@ -2568,31 +2622,50 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
     }
 
     private func refreshFavoriteArtwork() {
-        let dark = traitCollection.userInterfaceStyle == .dark
+        // V199 (#5d): the star adapts to the ACTUAL cover background (thumbnail brightness)
+        // — explicitly NOT the iPad's dark/light mode.
+        let lum = Self.imageLuminance(previewImageView.image) ?? 0.92
+        let onDark = lum < 0.36
         if document.isFavorite {
             favoriteIconView.image = BlattwerkArtwork.fixed("B02FavoriteStarYellow", traits: traitCollection)
                 ?? UIImage(systemName: "star.fill")?.withTintColor(.systemYellow, renderingMode: .alwaysOriginal)
             favoriteIconView.alpha = 1.0
         } else {
-            let name = dark ? "B02FavoriteStarOpenWhite" : "B02FavoriteStarOpenBlack"
+            let name = onDark ? "B02FavoriteStarOpenWhite" : "B02FavoriteStarOpenBlack"
             favoriteIconView.image = BlattwerkArtwork.fixed(name, traits: traitCollection)
-                ?? UIImage(systemName: "star")?.withTintColor(dark ? .white : .black, renderingMode: .alwaysOriginal)
+                ?? UIImage(systemName: "star")?.withTintColor(onDark ? .white : .black, renderingMode: .alwaysOriginal)
             favoriteIconView.alpha = 0.56
         }
     }
 
+    /// V199 (#5d): average luminance (0...1) of a thumbnail via a 1×1 draw-downsample.
+    private static func imageLuminance(_ image: UIImage?) -> CGFloat? {
+        guard let image, image.size.width > 0, image.size.height > 0 else { return nil }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1))
+        let tiny = renderer.image { ctx in
+            UIColor(white: 1, alpha: 1).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+            image.draw(in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        guard let cg = tiny.cgImage, let data = cg.dataProvider?.data,
+              CFDataGetLength(data) >= 4 else { return nil }
+        let ptr = CFDataGetBytePtr(data)
+        // BGRA on iOS little-endian.
+        let b = CGFloat(ptr![0]) / 255
+        let g = CGFloat(ptr![1]) / 255
+        let r = CGFloat(ptr![2]) / 255
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
     private func updateSelectionBadge(animated: Bool) {
         favoriteButton.isHidden = isSelectionMode
-        selectBadgeView.isHidden = !isSelectionMode
+        selectBadgeView.isHidden = !isSelectionMode || isMultiSelected
+        // V199 (#6f): checked state = the exact Mehr-Vorlagen checkmark design.
+        selectionCheckBadge.isHidden = !(isSelectionMode && isMultiSelected)
+        selectionCheckBadge.isChecked = isSelectionMode && isMultiSelected
         if isSelectionMode {
             let cfg = UIImage.SymbolConfiguration(pointSize: 25, weight: .bold)
             if isMultiSelected {
-                selectBadgeView.image = UIImage(systemName: "checkmark.circle.fill", withConfiguration: cfg)?
-                    .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
-                selectBadgeView.layer.shadowColor = UIColor.black.cgColor
-                selectBadgeView.layer.shadowOpacity = 0.24
-                selectBadgeView.layer.shadowRadius = 4
-                selectBadgeView.layer.shadowOffset = CGSize(width: 0, height: 1)
             } else {
                 let dark = traitCollection.userInterfaceStyle == .dark
                 selectBadgeView.image = UIImage(systemName: "circle", withConfiguration: cfg)?
@@ -2710,12 +2783,11 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         previewDimView.frame = previewClipView.bounds
         placeholderSpinner.center = CGPoint(x: cardW * 0.5, y: cardH * 0.5)
 
-        // V198 (#5b): favorite star further UP at the top-right corner of the preview card,
-        // tighter tap target (28 pt instead of 38) so the click area sits right on the star.
+        // V199 (#5e): favorite star with a bit MORE distance to the top-right corner.
         let starBtnSide: CGFloat = 28
         let starIconSide: CGFloat = 24
-        let starX = max(2, min(w - starBtnSide - 2, cardX + cardW - starBtnSide + 4))
-        let starY = max(2, cardY - 6)
+        let starX = max(2, min(w - starBtnSide - 6, cardX + cardW - starBtnSide - 2))
+        let starY = max(4, cardY + 2)
         favoriteButton.frame = CGRect(x: starX, y: starY, width: starBtnSide, height: starBtnSide)
         favoriteIconView.transform = .identity
         favoriteIconView.frame = CGRect(
@@ -2725,6 +2797,7 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
             height: starIconSide
         )
         selectBadgeView.frame = CGRect(x: starX + 2, y: starY + 2, width: 24, height: 24)
+        selectionCheckBadge.frame = selectBadgeView.frame
 
         // Full-width lower tap region across the entire card width
         let metaTop = padTop + previewAreaH + 8
@@ -2764,6 +2837,22 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
     private func refreshUnifiedAppearance(animated: Bool) {
         updatePreviewAppearance(animated: animated)
         updateMetaAppearance(animated: animated)
+        // V199 (#5a): clear grey press background — instant on press-down, instant off on tap.
+        let pressed = isPreviewPressed || isMetaPressed
+        let apply = { self.cellPressOverlay.alpha = pressed ? 1 : 0 }
+        if animated && !pressed {
+            UIView.animate(withDuration: 0.12, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    /// V199 (#5b): clear any lingering press state immediately.
+    func clearPressedState() {
+        isPreviewPressed = false
+        isMetaPressed = false
+        cellPressOverlay.alpha = 0
     }
     @objc private func previewTouchDown() {
         isPreviewPressed = true
@@ -2786,8 +2875,8 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         }
     }
     @objc private func previewTapped() {
-        isPreviewPressed = false
-        refreshUnifiedAppearance(animated: true)
+        clearPressedState() // V199 (#5b): grey background is GONE the moment the tap fires.
+        refreshUnifiedAppearance(animated: false)
         HomePencilHaptics.tap(in: previewShadowHost)
         if isSelectionMode {
             onToggleSelect?(document)
@@ -2810,8 +2899,8 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         refreshUnifiedAppearance(animated: true)
     }
     @objc private func metaTapped() {
-        isMetaPressed = false
-        refreshUnifiedAppearance(animated: true)
+        clearPressedState() // V199 (#5b)
+        refreshUnifiedAppearance(animated: false)
         HomePencilHaptics.tap(in: metaControl)
         if isSelectionMode {
             onToggleSelect?(document)

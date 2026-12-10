@@ -543,15 +543,44 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
 final class PageTemplateImageCache {
     static let shared = PageTemplateImageCache()
     private let lock = NSLock()
-    // V198 (#1): TWO tiers — `images` holds ORIGINAL-resolution decodes (export/print paths),
-    // `derived` holds right-sized decode variants (UI/thumbnail paths). Never let a derived
-    // entry leak into `image(for:)` or exports would silently lose quality.
-    private var images: [UUID: UIImage] = [:]
-    private var derived: [UUID: UIImage] = [:]
-    // LRU bookkeeping, least-recently-used FIRST (IDs exist in exactly one of the two dicts).
-    private var lruOrder: [UUID] = []
+    // V199 (#1): PER-SIZE-CLASS variant cache — the same architecture that makes live strokes
+    // instant: strokes render into per-page layer caches that STAY in memory; bitmaps kept
+    // dying because ONE decoded variant per asset got evicted-and-replaced whenever sidebar
+    // (~480 px) and page view (~2048 px) alternated. Now each (asset, class) keeps its own
+    // decoded image; classes NEVER replace each other.
+    //   .thumb  ≤ 768 px  (sidebar tiles, library thumbnails)
+    //   .screen ≤ 2600 px (page views, zoom pages, rotation export) — fixed 2048 px decode
+    //   .full   original  (export, print, PNG persistence)
+    enum VariantClass: Int {
+        case thumb = 0
+        case screen = 1
+        case full = 2
+
+        static func classify(maxPixel: CGFloat) -> VariantClass {
+            if maxPixel <= 768 { return .thumb }
+            if maxPixel <= 2600 { return .screen }
+            return .full
+        }
+
+        /// Fixed decode size per class so ONE decode serves every request in the class.
+        var decodePixel: CGFloat {
+            switch self {
+            case .thumb: return 640
+            case .screen: return 2048
+            case .full: return 0 // caller-sized / original
+            }
+        }
+    }
+
+    private var variants: [UUID: [Int: UIImage]] = [:] // id -> [VariantClass.rawValue: image]
+    // LRU over (id, class) keys, least-recently-used FIRST. Keys: "\(uuid)-\(class)".
+    private var lruOrder: [String] = []
+    private var lruBytes: [String: Int] = [:]
+    private var inFlight: [String: [(UIImage?) -> Void]] = [:]
     private let decodeQueue = DispatchQueue(label: "de.mertastudios.goodnotes.templateDecode",
-                                            qos: .userInitiated)
+                                            qos: .userInitiated, attributes: .concurrent)
+    /// Pinned asset (active page): never evicted.
+    private var pinnedID: UUID?
 
     /// V190 (#13): Optional lazy disk loader provided by `DocumentLibraryStore` so imported
     /// PDF / photo page backgrounds survive restarts without preloading at app startup.
@@ -573,7 +602,8 @@ final class PageTemplateImageCache {
 
     func store(_ image: UIImage, for id: UUID, persistToDisk: Bool = false) {
         lock.lock()
-        insertLocked(image, for: id, full: true)
+        variants[id, default: [:]][VariantClass.full.rawValue] = image
+        touchLocked(id, .full)
         evictLRUIfNeededLocked()
         lock.unlock()
         if persistToDisk, let dir = customDirURL, let data = image.pngData() {
@@ -582,22 +612,28 @@ final class PageTemplateImageCache {
         }
     }
 
-    /// LRU insert/touch helper (call with `lock` held). Removes any prior entry for `id`.
-    private func insertLocked(_ image: UIImage, for id: UUID, full: Bool) {
-        images.removeValue(forKey: id)
-        derived.removeValue(forKey: id)
-        lruOrder.removeAll { $0 == id }
-        if full {
-            images[id] = image
-        } else {
-            derived[id] = image
-        }
-        lruOrder.append(id)
+    // MARK: - LRU bookkeeping (lock held)
+
+    private func keyLocked(_ id: UUID, _ cls: VariantClass) -> String {
+        // "#" separator — UUID strings contain "-" themselves.
+        "\(id.uuidString)#\(cls.rawValue)"
     }
 
-    private func touchLocked(_ id: UUID) {
-        lruOrder.removeAll { $0 == id }
-        lruOrder.append(id)
+    private func touchLocked(_ id: UUID, _ cls: VariantClass) {
+        let k = keyLocked(id, cls)
+        lruOrder.removeAll { $0 == k }
+        lruOrder.append(k)
+    }
+
+    private func insertLocked(_ img: UIImage, for id: UUID, _ cls: VariantClass) {
+        let k = keyLocked(id, cls)
+        if let old = variants[id]?[cls.rawValue] {
+            lruBytes[k] = (lruBytes[k] ?? 0) - Self.byteCost(old)
+        }
+        variants[id, default: [:]][cls.rawValue] = img
+        lruBytes[k] = (lruBytes[k] ?? 0) + Self.byteCost(img)
+        touchLocked(id, cls)
+        evictLRUIfNeededLocked()
     }
 
     private static func byteCost(_ img: UIImage) -> Int {
@@ -607,68 +643,47 @@ final class PageTemplateImageCache {
         return Int(img.size.width * img.scale) * Int(img.size.height * img.scale) * 4
     }
 
-    private func storedImageLocked(_ id: UUID) -> UIImage? {
-        images[id] ?? derived[id]
+    private func pixelSize(_ img: UIImage) -> CGFloat {
+        max(img.size.width * img.scale, img.size.height * img.scale)
     }
 
-    /// V197 (#4) / V198 (#1): byte-budget eviction (256 MB). Evict least-recently-used entries
-    /// one by one instead of wiping EVERYTHING (the old `removeAll` caused repeated cold-start
-    /// full-res decodes while scrolling). Evicting is safe — images reload lazily from disk.
+    /// V199 (#1): byte-budget eviction (320 MB) over (id, class) entries. The active page's
+    /// asset is pinned and never evicted; entries reload lazily from disk otherwise.
     private func evictLRUIfNeededLocked() {
         var total = 0
-        for (_, img) in images { total += Self.byteCost(img) }
-        for (_, img) in derived { total += Self.byteCost(img) }
-        let budget = 256 * 1024 * 1024
+        for (_, b) in lruBytes { total += b }
+        let budget = 320 * 1024 * 1024
         var idx = 0
         while total > budget, idx < lruOrder.count {
-            let victim = lruOrder[idx]
-            idx += 1
-            if let img = images.removeValue(forKey: victim) {
-                total -= Self.byteCost(img)
-            } else if let img = derived.removeValue(forKey: victim) {
+            let k = lruOrder[idx]
+            guard lruBytes[k] != nil else { idx += 1; continue }
+            let parts = k.split(separator: "#")
+            let idStr = parts.first.map(String.init) ?? ""
+            let clsRaw = parts.last.flatMap { Int($0) } ?? 0
+            let isPinned = pinnedID?.uuidString == idStr
+            if isPinned {
+                idx += 1
+                continue
+            }
+            if let id = UUID(uuidString: idStr), let img = variants[id]?.removeValue(forKey: clsRaw) {
                 total -= Self.byteCost(img)
             }
+            lruBytes.removeValue(forKey: k)
+            idx += 1
         }
         if idx > 0 {
             lruOrder.removeFirst(idx)
         }
     }
 
-    /// ORIGINAL-resolution lookup (exports, print, asset persistence, image rotation). Never
-    /// returns a derived (downscaled) variant — those live in the separate `derived` tier.
-    func image(for id: UUID?) -> UIImage? {
-        guard let id else { return nil }
+    /// V199 (#1): pin the ACTIVE page's asset so it can never be evicted mid-view.
+    func pinActive(_ id: UUID?) {
         lock.lock()
-        if let hit = images[id] {
-            touchLocked(id)
-            lock.unlock()
-            return hit
-        }
+        pinnedID = id
         lock.unlock()
-        if let dir = customDirURL {
-            let url = dir.appendingPathComponent("\(id.uuidString).png")
-            if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
-                lock.lock()
-                insertLocked(img, for: id, full: true)
-                evictLRUIfNeededLocked()
-                lock.unlock()
-                return img
-            }
-        }
-        lock.lock()
-        let loader = externalDiskLoader
-        lock.unlock()
-        if let loaded = loader?(id) {
-            lock.lock()
-            insertLocked(loaded, for: id, full: true)
-            evictLRUIfNeededLocked()
-            lock.unlock()
-            return loaded
-        }
-        return nil
     }
 
-    // MARK: - V198 (#1): Right-sized decode helpers (scroll-jank fix)
+    // MARK: - Disk loading
 
     /// Resolves the on-disk file for an imported template image (CustomPageTemplates pool first,
     /// then the DocumentLibraryStore Assets pool) — WITHOUT decoding it.
@@ -681,17 +696,7 @@ final class PageTemplateImageCache {
         return nil
     }
 
-    private func pixelSize(_ img: UIImage) -> CGFloat {
-        max(img.size.width * img.scale, img.size.height * img.scale)
-    }
-
-    /// True when `img` is an acceptable decode for a request of `maxPixel` (within [0.55×, 1.25×]).
-    private func usable(_ img: UIImage, for maxPixel: CGFloat) -> Bool {
-        let px = pixelSize(img)
-        return px <= maxPixel * 1.25 && px >= maxPixel * 0.55
-    }
-
-    /// Decodes the file right-sized via ImageIO (bounded CPU + RAM). Background queues only.
+    /// Decodes the file right-sized via ImageIO (bounded CPU + RAM).
     private func decodeRightSized(id: UUID, maxPixel: CGFloat) -> UIImage? {
         if let url = fileURL(for: id),
            let src = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -714,52 +719,99 @@ final class PageTemplateImageCache {
         return nil
     }
 
-    /// SYNC right-sized lookup for RENDER TARGETS (`PageTemplateRenderer.draw`): the destination
-    /// size drives the decode — thumbnails decode tiny, exports decode at export resolution.
-    /// Replaces the old unconditional full-res `image(for:)` inside drawing, which made every
-    /// thumbnail render (sidebar, library, More-Popover) swallow a complete full-res decode.
-    /// Safe from any thread; prefer calling from background render queues on cold caches.
-    func imageForDrawing(for id: UUID?, maxPixel: CGFloat) -> UIImage? {
+    /// Right-sized decode for a variant class. `.screen`/`.thumb` decode at fixed class sizes;
+    /// `.full` decodes at `requestPixel` (or the original via `image(for:)`).
+    private func decodeVariant(id: UUID, cls: VariantClass, requestPixel: CGFloat) -> UIImage? {
+        let cap = cls.decodePixel > 0 ? cls.decodePixel : requestPixel
+        return decodeRightSized(id: id, maxPixel: cap)
+    }
+
+    // MARK: - Public lookup
+
+    /// ORIGINAL-resolution lookup (exports, print, asset persistence, image rotation). Never
+    /// returns a downsampled variant. Safe to call from any thread (sync disk fallback —
+    /// callers on export paths accept that).
+    func image(for id: UUID?) -> UIImage? {
         guard let id else { return nil }
         lock.lock()
-        if let hit = derived[id] {
-            if usable(hit, for: maxPixel) {
-                touchLocked(id)
+        if let hit = variants[id]?[VariantClass.full.rawValue] {
+            touchLocked(id, .full)
+            lock.unlock()
+            return hit
+        }
+        // A decoded screen/thumb variant must NEVER satisfy an export request.
+        lock.unlock()
+        if let dir = customDirURL {
+            let url = dir.appendingPathComponent("\(id.uuidString).png")
+            if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
+                lock.lock()
+                insertLocked(img, for: id, .full)
                 lock.unlock()
-                return hit
+                return img
             }
         }
-        if let hit = images[id] {
-            if usable(hit, for: maxPixel) {
-                touchLocked(id)
-                lock.unlock()
-                return hit
-            }
-            // A full-res entry exists but is the wrong size for this target: downscale from it
-            // (in-memory, bounded) instead of re-reading the file.
-            lock.unlock()
-            let scaled = ImageAssetStore.normalizeAndDownsample(hit, maxDimension: maxPixel)
+        lock.lock()
+        let loader = externalDiskLoader
+        lock.unlock()
+        if let loaded = loader?(id) {
             lock.lock()
-            if images[id] != nil {
-                derived[id] = scaled
-                touchLocked(id)
-            } else {
-                insertLocked(scaled, for: id, full: false)
-            }
-            evictLRUIfNeededLocked()
+            insertLocked(loaded, for: id, .full)
+            lock.unlock()
+            return loaded
+        }
+        return nil
+    }
+
+    /// SYNC right-sized lookup for RENDER TARGETS (`PageTemplateRenderer.draw`, thumbnails).
+    /// The request class decides the variant; classes never replace each other (V199 #1).
+    func imageForDrawing(for id: UUID?, maxPixel: CGFloat) -> UIImage? {
+        guard let id else { return nil }
+        let cls = VariantClass.classify(maxPixel: maxPixel)
+        lock.lock()
+        if let hit = variants[id]?[cls.rawValue] {
+            touchLocked(id, cls)
+            lock.unlock()
+            return hit
+        }
+        // Larger cached classes may be downscaled in-memory (cheap, bounded) — no disk I/O.
+        if cls == .thumb, let bigger = variants[id]?[VariantClass.screen.rawValue] ?? variants[id]?[VariantClass.full.rawValue] {
+            lock.unlock()
+            let scaled = ImageAssetStore.normalizeAndDownsample(bigger, maxDimension: cls.decodePixel)
+            lock.lock()
+            insertLocked(scaled, for: id, cls)
+            lock.unlock()
+            return scaled
+        }
+        if cls == .screen, let full = variants[id]?[VariantClass.full.rawValue] {
+            lock.unlock()
+            let scaled = ImageAssetStore.normalizeAndDownsample(full, maxDimension: cls.decodePixel)
+            lock.lock()
+            insertLocked(scaled, for: id, cls)
             lock.unlock()
             return scaled
         }
         lock.unlock()
-        guard let decoded = decodeRightSized(id: id, maxPixel: maxPixel) else { return nil }
+        guard let decoded = decodeVariant(id: id, cls: cls, requestPixel: maxPixel) else { return nil }
         lock.lock()
-        insertLocked(decoded, for: id, full: false)
-        evictLRUIfNeededLocked()
+        insertLocked(decoded, for: id, cls)
         lock.unlock()
         return decoded
     }
 
-    /// ASYNC right-sized decode (the scroll-path loader). Decodes OFF the main thread;
+    /// V199 (#1): best ALREADY-CACHED variant (largest class first) for progressive fill —
+    /// the background view shows this instantly (thumb beats white) and upgrades when the
+    /// async screen decode lands.
+    func bestCachedVariant(for id: UUID?) -> UIImage? {
+        guard let id else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        if let full = variants[id]?[VariantClass.full.rawValue] { return full }
+        if let screen = variants[id]?[VariantClass.screen.rawValue] { return screen }
+        return variants[id]?[VariantClass.thumb.rawValue]
+    }
+
+    /// ASYNC right-sized decode with SINGLE-FLIGHT per (id, class): concurrent requests for
+    /// the same variant share ONE decode (the previous code re-decoded on every layout pass).
     /// `completion` is always called on the main queue (nil = image really unavailable).
     func bestImage(for id: UUID?, maxPixel: CGFloat,
                    completion: @escaping (UIImage?) -> Void) {
@@ -767,41 +819,64 @@ final class PageTemplateImageCache {
             DispatchQueue.main.async { completion(nil) }
             return
         }
+        let cls = VariantClass.classify(maxPixel: maxPixel)
         lock.lock()
-        if let hit = derived[id], usable(hit, for: maxPixel) {
-            touchLocked(id)
+        if let hit = variants[id]?[cls.rawValue] {
+            touchLocked(id, cls)
             lock.unlock()
-            completion(hit) // callers are on main in every current use site
+            DispatchQueue.main.async { completion(hit) }
             return
         }
-        if let hit = images[id], usable(hit, for: maxPixel) {
-            touchLocked(id)
+        let k = keyLocked(id, cls)
+        if inFlight[k] != nil {
+            inFlight[k]?.append(completion)
             lock.unlock()
-            completion(hit)
             return
         }
+        inFlight[k] = [completion]
         lock.unlock()
         decodeQueue.async { [weak self] in
             guard let self else {
                 DispatchQueue.main.async { completion(nil) }
                 return
             }
-            let decoded = self.decodeRightSized(id: id, maxPixel: maxPixel)
+            let decoded = self.decodeVariant(id: id, cls: cls, requestPixel: maxPixel)
             self.lock.lock()
             if let decoded {
-                self.insertLocked(decoded, for: id, full: false)
-                self.evictLRUIfNeededLocked()
+                self.insertLocked(decoded, for: id, cls)
             }
+            let waiters = self.inFlight.removeValue(forKey: k) ?? []
             self.lock.unlock()
-            DispatchQueue.main.async { completion(decoded) }
+            DispatchQueue.main.async {
+                for waiter in waiters { waiter(decoded) }
+            }
         }
+    }
+
+    /// V199 (#1): async prefetch (single-flight, decode-queue QoS `.utility`-like via shared
+    /// queue). Repeated calls are free — a request for an already-cached or in-flight variant
+    /// is a no-op. Used to warm sidebar thumbs and neighbor-page screen variants.
+    func warmUp(id: UUID?, maxPixel: CGFloat) {
+        guard let id else { return }
+        let cls = VariantClass.classify(maxPixel: maxPixel)
+        lock.lock()
+        if variants[id]?[cls.rawValue] != nil || inFlight[keyLocked(id, cls)] != nil {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        bestImage(for: id, maxPixel: maxPixel) { _ in }
     }
 
     func removePersisted(for id: UUID) {
         lock.lock()
-        images.removeValue(forKey: id)
-        derived.removeValue(forKey: id)
-        lruOrder.removeAll { $0 == id }
+        if let dict = variants.removeValue(forKey: id) {
+            for (raw, img) in dict {
+                lruBytes.removeValue(forKey: "\(id.uuidString)#\(raw)")
+                _ = img
+            }
+        }
+        lruOrder.removeAll { $0.hasPrefix(id.uuidString) }
         lock.unlock()
         if let dir = customDirURL {
             let url = dir.appendingPathComponent("\(id.uuidString).png")
@@ -1841,7 +1916,6 @@ final class PageTemplateBackgroundView: UIView {
     /// the decode itself is now ASYNC + right-sized (it used to run synchronously on the main
     /// thread at every focus change — the scroll jank on imported image pages).
     private let importedImageView = UIImageView()
-    private var importedLoadGeneration: UInt64 = 0
     private var importedLoadedPixelWidth: CGFloat = 0
 
     var template: PageTemplateDescriptor = .defaultBlankA5 {
@@ -1854,12 +1928,11 @@ final class PageTemplateBackgroundView: UIView {
                 // Drop any cached tiles belonging to the previously visited page
                 // immediately so the old page's image/grid never flashes during async redraw.
                 layer.contents = nil
-                if template.pattern == .importedImage {
+                if template.isImported {
                     importedImageView.frame = bounds
                     importedImageView.isHidden = false
                     refreshImportedImage()
                 } else {
-                    importedLoadGeneration &+= 1
                     importedImageView.image = nil
                     importedLoadedPixelWidth = 0
                     importedImageView.isHidden = true
@@ -1869,31 +1942,44 @@ final class PageTemplateBackgroundView: UIView {
         }
     }
 
-    /// V198 (#1): async right-size load of the imported background (call on main).
+    /// V199 (#1): PROGRESSIVE imported-background fill — the same architecture that makes live
+    /// strokes instant (they rasterize once into layer caches that STAY). Old code kept ONE
+    /// decoded bitmap per asset and evicted/replaced it whenever sidebar (~480 px) and page
+    /// view (~2048 px) alternated, and its generation guard dropped in-flight completions on
+    /// every layout pass — result: white pages with rare flicker to the right background.
+    /// Now: (1) show the BEST ALREADY-CACHED variant immediately (a blurry thumb beats white),
+    /// (2) upgrade asynchronously to the screen variant (single-flight in the cache),
+    /// (3) layout/size changes NEVER blank an already-visible image.
     private func refreshImportedImage() {
-        guard template.pattern == .importedImage, let assetID = template.importedImageID else { return }
+        guard template.isImported, let assetID = template.importedImageID else {
+            importedImageView.image = nil
+            importedLoadedPixelWidth = 0
+            importedImageView.isHidden = true
+            return
+        }
+        let cache = PageTemplateImageCache.shared
+        if importedImageView.image == nil, let best = cache.bestCachedVariant(for: assetID) {
+            importedImageView.image = best
+            importedImageView.frame = bounds
+            importedImageView.isHidden = false
+            importedLoadedPixelWidth = max(best.size.width * best.scale, best.size.height * best.scale)
+        }
         let scale = window?.screen.scale ?? UIScreen.main.scale
         let viewPixel = max(bounds.width, bounds.height) * scale
-        // Oversample ×2 for pinch zoom headroom; hard cap 4096 px keeps decode & RAM bounded.
-        let targetPixel = max(512, min(4096, viewPixel * 2))
-        if abs(importedLoadedPixelWidth - targetPixel) < targetPixel * 0.25,
-           importedImageView.image != nil {
-            return // already the right size
-        }
-        importedLoadGeneration &+= 1
-        let generation = importedLoadGeneration
-        PageTemplateImageCache.shared.bestImage(for: assetID, maxPixel: targetPixel) { [weak self] img in
-            guard let self, self.importedLoadGeneration == generation else { return }
+        // Oversample ×1.5 for pinch-zoom headroom; the .screen class caps at 2600 px.
+        let targetPixel = max(512, min(2600, viewPixel * 1.5))
+        cache.bestImage(for: assetID, maxPixel: targetPixel) { [weak self] img in
+            guard let self, self.template.importedImageID == assetID else { return }
             guard let img else {
-                self.importedImageView.image = nil
-                self.importedImageView.isHidden = true
-                self.setNeedsDisplay()
+                if self.importedImageView.image == nil {
+                    self.importedImageView.isHidden = true
+                    self.setNeedsDisplay()
+                }
                 return
             }
             self.importedImageView.image = img
             self.importedImageView.frame = self.bounds
             self.importedImageView.isHidden = false
-            self.layer.contents = nil
             self.importedLoadedPixelWidth = max(img.size.width * img.scale, img.size.height * img.scale)
         }
     }

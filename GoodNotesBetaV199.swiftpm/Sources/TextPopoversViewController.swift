@@ -5381,6 +5381,7 @@ final class SettingsModalOverlayView: UIView {
         case lasso
         case stylus
         case stylusSensitivity
+        case hoverPreview
         case doubleTapAction
         case squeezeAction
         case paletteQuickActions
@@ -5397,6 +5398,7 @@ final class SettingsModalOverlayView: UIView {
             case .lasso: return "Lasso"
             case .stylus: return "Eingabestift"
             case .stylusSensitivity: return "Empfindlichkeit"
+            case .hoverPreview: return "Strichvorschau beim Hovern"
             case .doubleTapAction: return "Doppeltippen"
             case .squeezeAction: return "Zusammendrücken des Stifts"
             case .paletteQuickActions: return "Schnellaktionen anpassen"
@@ -5652,6 +5654,14 @@ final class SettingsModalOverlayView: UIView {
     private let stylusHoverPreviewCard = UIView()
     private let stylusHoverPreviewLabel = UILabel()
     private let stylusHoverPreviewSwitch = PencilSwitch(frame: .zero)
+    // V199 (#7f): nav row into the structured sub-menu.
+    private let stylusHoverPreviewButton = RoundedActionButton(frame: .zero)
+    private let hoverPreviewScroll = BubbleScrollView()
+    private let hoverVisCategoryLabel = UILabel()
+    private let hoverDelayCategoryLabel = UILabel()
+    private let hoverLookCategoryLabel = UILabel()
+    private let stylusHoverDelayCard = UIView()
+    private let stylusHoverLookCard = UIView()
     // V198 (#7): "Verzögerung beim Wiedereinblenden" slider + "Stifte halbtransparent" toggle,
     // living INSIDE the hover-preview card below the original master switch.
     private let stylusHoverDivider1 = UIView()
@@ -5848,7 +5858,7 @@ final class SettingsModalOverlayView: UIView {
     private func buildPages() {
         for scroll in [rootScroll, languageScroll, helpScroll,
                        docEditScroll, toolbarScroll, lassoScroll,
-                       stylusScroll, sensitivityScroll, doubleTapScroll, squeezeScroll,
+                       stylusScroll, sensitivityScroll, hoverPreviewScroll, doubleTapScroll, squeezeScroll,
                        paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll] {
             scroll.showsVerticalScrollIndicator = true
             scroll.showsHorizontalScrollIndicator = false
@@ -6099,7 +6109,7 @@ final class SettingsModalOverlayView: UIView {
         stylusHoverPreviewCard.backgroundColor = AppTheme.modeRest
         stylusHoverPreviewCard.layer.cornerRadius = 22
         stylusHoverPreviewCard.layer.cornerCurve = .continuous
-        stylusHoverSectionContainer.addSubview(stylusHoverPreviewCard)
+        // (Card is re-parented into `hoverPreviewScroll` below — V199 #7f.)
 
         stylusHoverPreviewLabel.text = "Strichvorschau beim Hovern"
         stylusHoverPreviewLabel.font = AppTheme.futuraDemi(15)
@@ -6113,13 +6123,14 @@ final class SettingsModalOverlayView: UIView {
         stylusHoverPreviewSwitch.addTarget(self, action: #selector(stylusHoverPreviewChanged(_:)), for: .valueChanged)
         stylusHoverPreviewCard.addSubview(stylusHoverPreviewSwitch)
 
-        // V198 (#7): delay slider group + translucent toggle inside the same card.
+        // V199 (#7f): the delay slider + "Transparent" toggle moved into the structured
+        // sub-menu (categories SICHTBARKEIT / VERZÖGERUNG / DARSTELLUNG).
         stylusHoverDivider1.backgroundColor = AppTheme.border
         stylusHoverDivider1.isUserInteractionEnabled = false
-        stylusHoverPreviewCard.addSubview(stylusHoverDivider1)
+        stylusHoverDivider1.isHidden = true
 
         stylusHoverDelayGroup.isUserInteractionEnabled = true
-        stylusHoverPreviewCard.addSubview(stylusHoverDelayGroup)
+        stylusHoverDelayCard.addSubview(stylusHoverDelayGroup)
 
         stylusHoverDelayTitle.text = "Verzögerung beim Wiedereinblenden"
         stylusHoverDelayTitle.font = AppTheme.futuraDemi(15)
@@ -6145,12 +6156,12 @@ final class SettingsModalOverlayView: UIView {
 
         stylusHoverDivider2.backgroundColor = AppTheme.border
         stylusHoverDivider2.isUserInteractionEnabled = false
-        stylusHoverPreviewCard.addSubview(stylusHoverDivider2)
+        stylusHoverDivider2.isHidden = true
 
         stylusHoverTranslucentGroup.isUserInteractionEnabled = true
-        stylusHoverPreviewCard.addSubview(stylusHoverTranslucentGroup)
+        stylusHoverLookCard.addSubview(stylusHoverTranslucentGroup)
 
-        stylusHoverTranslucentLabel.text = "Stifte halbtransparent"
+        stylusHoverTranslucentLabel.text = "Transparent"
         stylusHoverTranslucentLabel.font = AppTheme.futuraDemi(15)
         stylusHoverTranslucentLabel.textColor = AppTheme.ink
         stylusHoverTranslucentLabel.adjustsFontSizeToFitWidth = true
@@ -6158,9 +6169,44 @@ final class SettingsModalOverlayView: UIView {
         stylusHoverTranslucentGroup.addSubview(stylusHoverTranslucentLabel)
 
         stylusHoverTranslucentSwitch.onTintColor = .systemGreen
-        stylusHoverTranslucentSwitch.accessibilityLabel = "Stifte halbtransparent"
+        stylusHoverTranslucentSwitch.accessibilityLabel = "Transparent"
         stylusHoverTranslucentSwitch.addTarget(self, action: #selector(stylusHoverTranslucentChanged(_:)), for: .valueChanged)
         stylusHoverTranslucentGroup.addSubview(stylusHoverTranslucentSwitch)
+
+        // V199 (#7f): nav row into the structured "Strichvorschau beim Hovern" sub-menu.
+        configureGroupedButton(stylusHoverPreviewButton,
+                               title: "Strichvorschau beim Hovern",
+                               showsArrow: true,
+                               maskedCorners: nil)
+        stylusHoverPreviewButton.addTarget(self, action: #selector(openHoverPreviewSubpage), for: .touchUpInside)
+        stylusHoverSectionContainer.addSubview(stylusHoverPreviewButton)
+
+        // V199 (#7f): sub-menu content — THREE categories (not flat):
+        // SICHTBARKEIT (master switch) / VERZÖGERUNG (slider) / DARSTELLUNG (Transparent).
+        for lbl in [hoverVisCategoryLabel, hoverDelayCategoryLabel, hoverLookCategoryLabel] {
+            lbl.font = AppTheme.futuraDemi(11.5)
+            lbl.textColor = AppTheme.muted
+            hoverPreviewScroll.addSubview(lbl)
+        }
+        hoverVisCategoryLabel.text = "SICHTBARKEIT"
+        hoverDelayCategoryLabel.text = "VERZÖGERUNG"
+        hoverLookCategoryLabel.text = "DARSTELLUNG"
+
+        stylusHoverPreviewCard.layer.cornerRadius = 22
+        stylusHoverPreviewCard.clipsToBounds = true
+        hoverPreviewScroll.addSubview(stylusHoverPreviewCard)
+
+        stylusHoverDelayCard.backgroundColor = AppTheme.modeRest
+        stylusHoverDelayCard.layer.cornerRadius = 22
+        stylusHoverDelayCard.layer.cornerCurve = .continuous
+        stylusHoverDelayCard.clipsToBounds = true
+        hoverPreviewScroll.addSubview(stylusHoverDelayCard)
+
+        stylusHoverLookCard.backgroundColor = AppTheme.modeRest
+        stylusHoverLookCard.layer.cornerRadius = 22
+        stylusHoverLookCard.layer.cornerCurve = .continuous
+        stylusHoverLookCard.clipsToBounds = true
+        hoverPreviewScroll.addSubview(stylusHoverLookCard)
 
         // Section: Apple Pencil 2 & Pro (Doppeltippen -> subpage)
         stylusScroll.addSubview(stylusDoubleTapSectionContainer)
@@ -6960,6 +7006,7 @@ final class SettingsModalOverlayView: UIView {
         case .lasso: return lassoScroll
         case .stylus: return stylusScroll
         case .stylusSensitivity: return sensitivityScroll
+        case .hoverPreview: return hoverPreviewScroll
         case .doubleTapAction: return doubleTapScroll
         case .squeezeAction: return squeezeScroll
         case .paletteQuickActions: return paletteQuickActionsScroll
@@ -7076,7 +7123,7 @@ final class SettingsModalOverlayView: UIView {
 
         for scroll in [rootScroll, languageScroll, helpScroll,
                        docEditScroll, toolbarScroll, lassoScroll,
-                       stylusScroll, sensitivityScroll, doubleTapScroll, squeezeScroll,
+                       stylusScroll, sensitivityScroll, hoverPreviewScroll, doubleTapScroll, squeezeScroll,
                        paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll] {
             if scroll.transform == .identity {
                 scroll.frame = bounds
@@ -7221,36 +7268,13 @@ final class SettingsModalOverlayView: UIView {
         stylusSensitivityButton.setRestingFrame(CGRect(x: pad, y: sy, width: listW, height: rowH))
         sy += rowH + 22
 
-        // Section 2: Apple Pencil USB-C, 2 & Pro -> Strichvorschau beim Hovern (V198 #7: + Delay
-        // slider + „Stifte halbtransparent“ in der selben Karte).
+        // Section 2: Apple Pencil USB-C, 2 & Pro -> "Strichvorschau beim Hovern" opens the
+        // V199 (#7f) structured sub-menu (SICHTBARKEIT / VERZÖGERUNG / DARSTELLUNG).
         let hHdrH = headerHeight(stylusHoverSectionLabel)
-        let hoverDelayBlockH: CGFloat = 96
-        let hoverCardH = switchRowH * 2 + hoverDelayBlockH + 14
-        let hSecH = hHdrH + 8 + hoverCardH
+        let hSecH = hHdrH + 8 + rowH
         stylusHoverSectionContainer.frame = CGRect(x: pad, y: sy, width: listW, height: hSecH)
         stylusHoverSectionLabel.frame = CGRect(x: 12, y: 0, width: headerMaxW, height: hHdrH)
-        stylusHoverPreviewCard.frame = CGRect(x: 0, y: hHdrH + 8, width: listW, height: hoverCardH)
-        let hoverTextW = max(80, listW - 17 - switchW - 28)
-        stylusHoverPreviewLabel.frame = CGRect(x: 17, y: 0, width: hoverTextW, height: switchRowH)
-        stylusHoverPreviewSwitch.frame = CGRect(x: listW - 14 - switchW,
-                                                y: round((switchRowH - switchH) * 0.5),
-                                                width: switchW, height: switchH)
-        var hoverY = switchRowH
-        stylusHoverDivider1.frame = CGRect(x: 17, y: hoverY, width: listW - 34, height: 0.6)
-        hoverY += 8
-        stylusHoverDelayGroup.frame = CGRect(x: 0, y: hoverY, width: listW, height: hoverDelayBlockH)
-        stylusHoverDelayTitle.frame = CGRect(x: 17, y: 0, width: listW - 34, height: 28)
-        stylusHoverDelaySlider.frame = CGRect(x: 17, y: 28, width: listW - 34, height: 32)
-        stylusHoverDelayTicks.frame = CGRect(x: 17, y: 58, width: listW - 34, height: 9)
-        stylusHoverDelayValueLabel.frame = CGRect(x: 17, y: 68, width: listW - 34, height: 26)
-        hoverY += hoverDelayBlockH
-        stylusHoverDivider2.frame = CGRect(x: 17, y: hoverY, width: listW - 34, height: 0.6)
-        hoverY += 6
-        stylusHoverTranslucentGroup.frame = CGRect(x: 0, y: hoverY, width: listW, height: switchRowH)
-        stylusHoverTranslucentLabel.frame = CGRect(x: 17, y: 0, width: hoverTextW, height: switchRowH)
-        stylusHoverTranslucentSwitch.frame = CGRect(x: listW - 14 - switchW,
-                                                    y: round((switchRowH - switchH) * 0.5),
-                                                    width: switchW, height: switchH)
+        stylusHoverPreviewButton.setRestingFrame(CGRect(x: 0, y: hHdrH + 8, width: listW, height: rowH))
         sy += hSecH + 22
 
         // Section 3: Apple Pencil 2 & Pro -> Doppeltippen
@@ -7311,6 +7335,44 @@ final class SettingsModalOverlayView: UIView {
             sensY += rowH
         }
         sensitivityScroll.contentSize = CGSize(width: w, height: max(h + 1, sensY + 24))
+
+        // V199 (#7f): "Strichvorschau beim Hovern" sub-menu — THREE categories.
+        var hvY: CGFloat = 20
+        func hvHeader(_ label: UILabel) {
+            let hh = headerHeight(label)
+            label.frame = CGRect(x: pad + 12, y: hvY, width: headerMaxW, height: hh)
+            hvY += hh + 8
+        }
+        hvHeader(hoverVisCategoryLabel)
+        stylusHoverPreviewCard.frame = CGRect(x: pad, y: hvY, width: listW, height: switchRowH)
+        let hoverTextW = max(80, listW - 17 - switchW - 28)
+        stylusHoverPreviewLabel.frame = CGRect(x: 17, y: 0, width: hoverTextW, height: switchRowH)
+        stylusHoverPreviewSwitch.frame = CGRect(x: listW - 14 - switchW,
+                                                y: round((switchRowH - switchH) * 0.5),
+                                                width: switchW, height: switchH)
+        hvY += switchRowH + 22
+
+        hvHeader(hoverDelayCategoryLabel)
+        let hoverDelayBlockH: CGFloat = 118
+        stylusHoverDelayCard.frame = CGRect(x: pad, y: hvY, width: listW, height: hoverDelayBlockH)
+        stylusHoverDelayGroup.frame = CGRect(x: 0, y: 0, width: listW, height: hoverDelayBlockH)
+        stylusHoverDelayTitle.frame = CGRect(x: 17, y: 0, width: listW - 34, height: 28)
+        stylusHoverDelaySlider.frame = CGRect(x: 17, y: 26, width: listW - 34, height: 32)
+        stylusHoverDelayTicks.frame = CGRect(x: 17, y: 56, width: listW - 34, height: 9)
+        // V199 (#7d): the value sits UNDEN MITTIG below the ticks (was perceived top-left).
+        stylusHoverDelayValueLabel.frame = CGRect(x: 17, y: 82, width: listW - 34, height: 30)
+        stylusHoverDelayValueLabel.textAlignment = .center
+        hvY += hoverDelayBlockH + 22
+
+        hvHeader(hoverLookCategoryLabel)
+        stylusHoverLookCard.frame = CGRect(x: pad, y: hvY, width: listW, height: switchRowH)
+        stylusHoverTranslucentGroup.frame = CGRect(x: 0, y: 0, width: listW, height: switchRowH)
+        stylusHoverTranslucentLabel.frame = CGRect(x: 17, y: 0, width: hoverTextW, height: switchRowH)
+        stylusHoverTranslucentSwitch.frame = CGRect(x: listW - 14 - switchW,
+                                                    y: round((switchRowH - switchH) * 0.5),
+                                                    width: switchW, height: switchH)
+        hvY += switchRowH
+        hoverPreviewScroll.contentSize = CGSize(width: w, height: hvY + 24)
 
         // Doppeltippen & Zusammendrücken Subpages
         let actionRowH: CGFloat = w < 440 ? 60 : rowH
@@ -7542,6 +7604,11 @@ final class SettingsModalOverlayView: UIView {
         navigate(to: .lasso, forward: true)
     }
 
+    @objc private func openHoverPreviewSubpage() {
+        onInteraction?(stylusHoverPreviewButton, stylusHoverPreviewButton.wasPressedByPencil)
+        navigate(to: .hoverPreview, forward: true)
+    }
+
     @objc private func openSensitivitySubpage() {
         onInteraction?(stylusSensitivityButton, stylusSensitivityButton.wasPressedByPencil)
         navigate(to: .stylusSensitivity, forward: true)
@@ -7657,7 +7724,19 @@ final class SettingsModalOverlayView: UIView {
     @objc private func stylusHoverDelayChanged(_ sender: UISlider) {
         let idx = Int(sender.value.rounded())
         sender.value = Float(idx)
-        stylusHoverDelayValueLabel.text = Self.hoverDelayCaptions[idx]
+        let caption = Self.hoverDelayCaptions[idx]
+        // V199 (#7c): haptic tick on every step + soft ELASTIC value swap (no springy jump).
+        if stylusHoverDelayValueLabel.text != caption {
+            UISelectionFeedbackGenerator().selectionChanged()
+            stylusHoverDelayValueLabel.layer.removeAllAnimations()
+            stylusHoverDelayValueLabel.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+            stylusHoverDelayValueLabel.text = caption
+            UIView.animate(withDuration: 0.34, delay: 0,
+                           usingSpringWithDamping: 0.55, initialSpringVelocity: 0.6,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.stylusHoverDelayValueLabel.transform = .identity
+            }
+        }
         AppSettingsStore.shared.pencilHoverRevealDelayIndex = idx
         onInteraction?(sender, false)
     }

@@ -2437,9 +2437,6 @@ private final class HomeLabeledIconButton: UIControl {
     private let titleLabel = UILabel()
     private let highlightLayer = UIView()
     private var isHovered = false
-    // V198 (#5d): continuous shimmer sweep + icon float while hovered — the pill "lives".
-    private let shimmerLayer = CAGradientLayer()
-    private var shimmerActive = false
 
     /// V191 (#12): Collapses smoothly into a round `42×42` icon-only button in narrow windows.
     var isIconOnly: Bool = false {
@@ -2472,18 +2469,6 @@ private final class HomeLabeledIconButton: UIControl {
         highlightLayer.isUserInteractionEnabled = false
         highlightLayer.backgroundColor = .clear
         addSubview(highlightLayer)
-
-        // V198 (#5d): soft light sweep that loops while the pill is hovered.
-        shimmerLayer.colors = [
-            UIColor.white.withAlphaComponent(0).cgColor,
-            UIColor.white.withAlphaComponent(0.22).cgColor,
-            UIColor.white.withAlphaComponent(0).cgColor,
-        ]
-        shimmerLayer.locations = [0, 0.5, 1]
-        shimmerLayer.startPoint = CGPoint(x: 0, y: 0.5)
-        shimmerLayer.endPoint = CGPoint(x: 1, y: 0.5)
-        shimmerLayer.opacity = 0
-        highlightLayer.layer.addSublayer(shimmerLayer)
 
         iconView.contentMode = .scaleAspectFit
         iconView.isUserInteractionEnabled = false
@@ -2540,64 +2525,38 @@ private final class HomeLabeledIconButton: UIControl {
         updateState(animated: false)
     }
 
-    /// V191 (#12) / V198 (#5d): lively press/hover animation — hover floats the icon gently and
-    /// runs a continuous light sweep; press squashes punchily and darkens strongly.
+    /// V191 (#12) / V199 (#5f): calm, app-fitting feedback. The V198 version scaled the
+    /// SUPERVIEW (the whole row shifted, the label vanished — "sie verrutschen, Text weg"),
+    /// floated the icon and ran a shimmer sweep ("zu hektisch, hässlich"). Now: a quick subtle
+    /// grey background + a tiny scale of the BUTTON ITSELF only. No shimmer, no float, no spring.
     private func updateState(animated: Bool) {
         let dark = traitCollection.userInterfaceStyle == .dark
         let bg: UIColor
         if isHighlighted {
             bg = (isDestructive ? UIColor.systemRed : (dark ? UIColor.white : UIColor.black))
-                .withAlphaComponent(isDestructive ? 0.22 : (dark ? 0.26 : 0.16))
+                .withAlphaComponent(isDestructive ? 0.22 : (dark ? 0.22 : 0.13))
         } else if isHovered {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.14 : 0.085)
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.10 : 0.055)
         } else {
             bg = .clear
         }
-        let sc: CGFloat = isHighlighted ? 0.88 : (isHovered ? 1.05 : 1.0)
-        let alpha: CGFloat = isHighlighted ? 0.80 : 1.0
-        // V198 (#5d): the icon floats up a touch while hovered (keeps "moving" via shimmer).
-        let iconFloat: CGFloat = isHovered && !isHighlighted ? -1.5 : 0
+        let sc: CGFloat = isHighlighted ? 0.96 : 1.0
         let apply = {
             self.highlightLayer.backgroundColor = bg
-            self.superview?.transform = CGAffineTransform(scaleX: sc, y: sc)
-            self.iconView.alpha = alpha
-            self.iconView.transform = CGAffineTransform(translationX: 0, y: iconFloat)
-            self.titleLabel.alpha = alpha
+            self.transform = CGAffineTransform(scaleX: sc, y: sc)
         }
         if animated {
-            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.30, delay: 0,
-                           usingSpringWithDamping: isHighlighted ? 0.82 : 0.55,
-                           initialSpringVelocity: isHighlighted ? 0.0 : 0.4,
-                           options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
+            UIView.animate(withDuration: isHighlighted ? 0.10 : 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut],
+                           animations: apply)
         } else {
             apply()
-        }
-        setShimmerActive(isHovered && !isHighlighted)
-    }
-
-    /// V198 (#5d): continuous soft light sweep across the pill while hovered.
-    private func setShimmerActive(_ active: Bool) {
-        guard shimmerActive != active else { return }
-        shimmerActive = active
-        if active {
-            shimmerLayer.opacity = 1
-            let sweep = CABasicAnimation(keyPath: "position.x")
-            sweep.fromValue = -bounds.width
-            sweep.toValue = bounds.width * 2
-            sweep.duration = 1.7
-            sweep.repeatCount = .infinity
-            sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            shimmerLayer.add(sweep, forKey: "pillSweep")
-        } else {
-            shimmerLayer.removeAnimation(forKey: "pillSweep")
-            shimmerLayer.opacity = 0
         }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         highlightLayer.frame = bounds
-        shimmerLayer.frame = highlightLayer.bounds
         let iconSide: CGFloat = 19
         iconView.bounds = CGRect(x: 0, y: 0, width: iconSide, height: iconSide)
         if isIconOnly {
@@ -2696,18 +2655,17 @@ private final class HomeSquareIconButton: UIControl {
         } else {
             bg = .clear
         }
-        let sc: CGFloat = isHighlighted ? 0.86 : (isHovered ? 1.08 : 1.0)
-        let alpha: CGFloat = isHighlighted ? 0.80 : 1.0
+        // V199 (#5f): calm feedback — tiny scale of the BUTTON itself (never the superview:
+        // scaling the row made everything shift), no springy overshoot.
+        let sc: CGFloat = isHighlighted ? 0.95 : 1.0
         let apply = {
             self.highlightLayer.backgroundColor = bg
-            self.superview?.transform = CGAffineTransform(scaleX: sc, y: sc)
-            self.iconView.alpha = alpha
+            self.transform = CGAffineTransform(scaleX: sc, y: sc)
         }
         if animated {
-            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.30, delay: 0,
-                           usingSpringWithDamping: isHighlighted ? 0.80 : 0.58,
-                           initialSpringVelocity: isHighlighted ? 0.0 : 0.38,
-                           options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
+            UIView.animate(withDuration: isHighlighted ? 0.10 : 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut],
+                           animations: apply)
         } else {
             apply()
         }
