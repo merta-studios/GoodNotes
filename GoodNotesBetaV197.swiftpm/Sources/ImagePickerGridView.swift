@@ -332,10 +332,12 @@ final class ImagePickerGridView: UIView, UICollectionViewDataSource,
         opts.deliveryMode = .highQualityFormat
         opts.resizeMode = .exact
         opts.isNetworkAccessAllowed = true
-        // Request directly downsampled <= 2048px so high-res 48 MP photos never lag.
+        // V197 (#4): ORIGINAL quality — request the asset's full resolution ("alles soll die
+        // Original Qualität der Datei haben"). The old <= 2048 px request visibly softened
+        // inserted photos once zoomed.
         PHImageManager.default().requestImage(
             for: asset,
-            targetSize: CGSize(width: 2048, height: 2048),
+            targetSize: PHImageManagerMaximumSize,
             contentMode: .aspectFit,
             options: opts
         ) { [weak self] image, info in

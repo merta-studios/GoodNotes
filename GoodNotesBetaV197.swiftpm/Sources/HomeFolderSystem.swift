@@ -2872,10 +2872,9 @@ extension HomeNotebookCellView: UIGestureRecognizerDelegate {
 }
 
 /// V190 (#13/#15): Popover action menu for Home notebooks positioned ABOVE or BELOW the entire card
-/// (never over the name): Inline Name, Dokument anpassen, Exportieren, Kopieren, Einfügen, In den Papierkorb.
+/// (never over the name): Inline Name, Exportieren, Kopieren, Einfügen, In den Papierkorb.
 final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
     var onLiveRename: ((String) -> Void)?
-    var onCustomizeDocument: (() -> Void)?
     var onExport: (() -> Void)?
     var onMove: (() -> Void)?
     var onCopy: (() -> Void)?
@@ -2887,7 +2886,6 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
     private let backdropButton = UIControl()
     private let bubble = AccessoryBubble(frame: .zero)
     private let titleField = UITextField()
-    private let customizeButton = RoundedActionButton(frame: .zero)
     private let exportButton = RoundedActionButton(frame: .zero)
     private let g1Divider = UIView()
     private let moveButton = RoundedActionButton(frame: .zero)
@@ -2931,17 +2929,14 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         let green = AppTheme.penSelection
 
         // V191 (#18): Real Blattwerk icons across the entire Home notebook dropdown menu.
-        let nbIcon = BlattwerkArtwork.fixed("B03NotebookGreen", traits: traitCollection)
-            ?? UIImage(systemName: "book.closed", withConfiguration: symCfg)?.withTintColor(green, renderingMode: .alwaysOriginal)
-        configureRow(customizeButton, title: "Dokument anpassen", icon: nbIcon,
-                     corners: [.layerMinXMinYCorner, .layerMaxXMinYCorner], radius: 13)
-        customizeButton.addTarget(self, action: #selector(customizeTapped), for: .touchUpInside)
-        bubble.contentView.addSubview(customizeButton)
-
         let expIcon = BlattwerkArtwork.fixed("B02ExportGreen", traits: traitCollection)
             ?? UIImage(systemName: "square.and.arrow.up", withConfiguration: symCfg)?.withTintColor(green, renderingMode: .alwaysOriginal)
+        // V197 (#6): "Dokument anpassen" was removed — the title is edited directly in the text
+        // field at the top of this menu ("mach den Titel richtig den man in der Textbox bearbeiten
+        // kann. Mach es wie bei Ordnern"), so the extra window duplicated nothing but confusion.
         configureRow(exportButton, title: "Exportieren", icon: expIcon,
-                     corners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner], radius: 13)
+                     corners: [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                               .layerMinXMaxYCorner, .layerMaxXMaxYCorner], radius: 13)
         exportButton.addTarget(self, action: #selector(exportTapped), for: .touchUpInside)
         bubble.contentView.addSubview(exportButton)
         bubble.contentView.addSubview(g1Divider)
@@ -3017,7 +3012,7 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         titleField.backgroundColor = rowBg
         titleField.textColor = AppTheme.ink.resolvedColor(with: traitCollection)
         titleField.tintColor = AppTheme.penSelection
-        for btn in [customizeButton, exportButton, moveButton, copyButton, pasteButton, deleteButton] {
+        for btn in [exportButton, moveButton, copyButton, pasteButton, deleteButton] {
             btn.restingColor = rowBg
             btn.backgroundColor = rowBg
         }
@@ -3037,7 +3032,8 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         let groupGap: CGFloat = 10
         let fieldH: CGFloat = 38
         let g1Y: CGFloat = 12 + fieldH + 10
-        let g2Y: CGFloat = g1Y + rowH * 2 + groupGap
+        // V197 (#6): group 1 is one row shorter ("Dokument anpassen" removed).
+        let g2Y: CGFloat = g1Y + rowH + groupGap
         let g3Y: CGFloat = g2Y + rowH * 3 + groupGap
         let bodyH: CGFloat = g3Y + rowH + 12
         let arrowH: CGFloat = 12
@@ -3059,8 +3055,7 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         bubble.contentView.contentSize = CGSize(width: popW, height: bodyH)
 
         titleField.frame = CGRect(x: pad, y: 12, width: listW, height: fieldH)
-        customizeButton.setRestingFrame(CGRect(x: pad, y: g1Y, width: listW, height: rowH))
-        exportButton.setRestingFrame(CGRect(x: pad, y: g1Y + rowH, width: listW, height: rowH))
+        exportButton.setRestingFrame(CGRect(x: pad, y: g1Y, width: listW, height: rowH))
         // V191 (#11): Full-width edge-to-edge menu separators.
         g1Divider.frame = CGRect(x: pad, y: g1Y + rowH - 0.35, width: listW, height: 0.7)
 
@@ -3121,7 +3116,6 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         return true
     }
 
-    @objc private func customizeTapped() { HomePencilHaptics.tap(in: customizeButton); onCustomizeDocument?() }
     @objc private func exportTapped() { HomePencilHaptics.tap(in: exportButton); onExport?() }
     @objc private func moveTapped() { HomePencilHaptics.tap(in: moveButton); onMove?() }
     @objc private func copyTapped() { HomePencilHaptics.tap(in: copyButton, strong: true); onCopy?() }

@@ -175,7 +175,6 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
     private weak var activeFolderModal: HomeFolderEditorModalOverlay?
     private weak var activeNotebookModal: HomeCreateNotebookModalOverlay?
     private weak var activeMoveModal: HomeMoveModalOverlay?
-    private weak var activeDocumentEditModal: DocumentEditModalOverlayView?
 
     private var isSearchExpandedInCompact = false
 
@@ -1107,16 +1106,6 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
                 cell.configure(with: fresh)
             }
         }
-        menu.onCustomizeDocument = { [weak self, weak menu] in
-            guard let self else { return }
-            if self.activeNotebookMenu === menu {
-                self.activeNotebookMenu = nil
-                self.activeNotebookMenuAnchor = nil
-            }
-            menu?.dismissAnimated { [weak self] in
-                self?.presentEmptyDocumentCustomizeModal()
-            }
-        }
         menu.onExport = { [weak self, weak menu] in
             guard let self else { return }
             if self.activeNotebookMenu === menu {
@@ -1195,16 +1184,6 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         activeNotebookMenu = menu
         activeNotebookMenuAnchor = anchorView
         menu.presentAnimated()
-    }
-
-    private func presentEmptyDocumentCustomizeModal() {
-        activeDocumentEditModal?.removeFromSuperview()
-        let modal = DocumentEditModalOverlayView(frame: bounds)
-        modal.onDismiss = { [weak self, weak modal] in
-            if self?.activeDocumentEditModal === modal { self?.activeDocumentEditModal = nil }
-        }
-        activeDocumentEditModal = modal
-        modal.presentAnimated(in: self)
     }
 
     private func confirmDeleteDocument(id: UUID) {
@@ -1727,7 +1706,6 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         activeFolderModal?.frame = bounds
         activeNotebookModal?.frame = bounds
         activeMoveModal?.frame = bounds
-        activeDocumentEditModal?.frame = bounds
 
         // Keep top-right settings button above scrollView but below modal/popover overlays.
         if let idx = subviews.firstIndex(of: scrollView), subviews.indices.contains(idx + 1) {

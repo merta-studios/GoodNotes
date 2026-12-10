@@ -168,6 +168,17 @@ struct InkShape: Codable, Equatable {
         }
     }
 
+    /// V197 (#1): Start and end vertex are ONE merged point ("verschmolzen zu einem Punkt") —
+    /// the strict closure test for "Füllung". Unlike `isClosed` (proximity < 0.002 ≈ 1.5 pt)
+    /// this demands the actual merged state (≤ ~0.5 pt), never mere closeness ("fast einrasten").
+    var hasMergedEndpoints: Bool {
+        guard kind == .polyline, vertices.count >= 4,
+              let first = vertices.first, let last = vertices.last else {
+            return false
+        }
+        return hypot(first.x - last.x, (first.y - last.y) * InkGeometry.pageAspect) <= 0.0007
+    }
+
     func normalizedCorners() -> [CGPoint] {
         if corners.count == 4 { return corners }
         return [start, CGPoint(x: end.x, y: start.y), end, CGPoint(x: start.x, y: end.y)]
@@ -715,6 +726,31 @@ struct InkStroke: Codable, Identifiable, Equatable {
             return false
         }
         return samplesEqualFast(lhs.samples, rhs.samples)
+    }
+
+    /// V197 (#1): TRUE only when this stroke really is a snapped, CLOSED form whose start and end
+    /// have merged into ONE point — "wo es wirklich kein Ende und Anfang der Linien mehr gibt und
+    /// sie verschmolzen sind zu einem Punkt".
+    ///
+    /// This is the single gate every fill path must consult. Previously "Füllung" was offered and
+    /// applied as soon as the endpoints were merely NEAR each other (option from ~15 pt, render
+    /// from ~12 pt / ~2.6 pt / ~1.5 pt — "sie nur fast einrasten würden"), so open forms that never
+    /// merged were filled. A fill may exist ONLY on a form that is actually closed.
+    var isSnappedClosedForm: Bool {
+        guard let shape else { return false }
+        guard !isNote, !isImage, !isText, !isTable else { return false }
+        switch shape.kind {
+        case .circle, .ellipse, .rectangle:
+            // Recognized rings have no start/end at all.
+            return true
+        case .polyline:
+            // A polyline is closed only when its own first and last vertex ARE one merged point —
+            // not when they are within snapping/near distance of each other.
+            return shape.hasMergedEndpoints
+        default:
+            // line, curve, dynamicCurve, dynamicElbow: never a fillable closed form.
+            return false
+        }
     }
 
     mutating func setShape(_ newShape: InkShape) {

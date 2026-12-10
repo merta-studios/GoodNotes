@@ -255,10 +255,30 @@ final class PassivePageSlotView: UIView {
 /// 100 written A5 pages stays at 120 Hz and under ~40 MB of RAM.
 final class PageRenderCache {
     struct CacheKey: Hashable {
+        /// V197 (#3): Rendered bitmaps are document-scoped. Fast Bar-1 tab switches used to
+        /// collide on `(pageIndex, revision)` across documents (every tab apply resets revisions
+        /// to 1), so non-focused pages showed pages of the OLD document. The document identity
+        /// in every key closes that hole.
+        let documentID: UUID
         let pageIndex: Int
         let revision: UInt64
         let bucketWidth: Int
         let inkOnly: Bool
+    }
+
+    /// V197 (#3): Identity of the document the cache currently serves. Changing it purges every
+    /// entry and orphans all in-flight renders of the previous document (their captured keys and
+    /// completion guards carry the old id, so late results can never paint into the new one).
+    var ownerDocumentID: UUID {
+        didSet {
+            guard ownerDocumentID != oldValue else { return }
+            purgeAll()
+        }
+    }
+
+    private func makeKey(pageIndex: Int, revision: UInt64, bucketWidth: Int, inkOnly: Bool) -> CacheKey {
+        CacheKey(documentID: ownerDocumentID, pageIndex: pageIndex, revision: revision,
+                 bucketWidth: bucketWidth, inkOnly: inkOnly)
     }
 
     private let maxEntries: Int
@@ -280,6 +300,7 @@ final class PageRenderCache {
 
     init(maxEntries: Int = 20) {
         self.maxEntries = maxEntries
+        self.ownerDocumentID = UUID()
         memoryObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
@@ -305,7 +326,7 @@ final class PageRenderCache {
     }
 
     func cachedImage(pageIndex: Int, revision: UInt64, bucketWidth: Int, inkOnly: Bool = false) -> UIImage? {
-        let key = CacheKey(pageIndex: pageIndex, revision: revision, bucketWidth: bucketWidth, inkOnly: inkOnly)
+        let key = makeKey(pageIndex: pageIndex, revision: revision, bucketWidth: bucketWidth, inkOnly: inkOnly)
         if let img = entries[key] {
             touch(key)
             return img
@@ -314,7 +335,8 @@ final class PageRenderCache {
         // immediately while a sharper bucket renders in the background (zero white flash).
         var bestKey: CacheKey?
         var bestImg: UIImage?
-        for (existingKey, img) in entries where existingKey.pageIndex == pageIndex &&
+        for (existingKey, img) in entries where existingKey.documentID == ownerDocumentID &&
+            existingKey.pageIndex == pageIndex &&
             existingKey.revision == revision && existingKey.inkOnly == inkOnly {
             if bestKey == nil || existingKey.bucketWidth > bestKey!.bucketWidth {
                 bestKey = existingKey
@@ -333,7 +355,8 @@ final class PageRenderCache {
     func latestCachedImage(pageIndex: Int, inkOnly: Bool = false) -> UIImage? {
         var bestKey: CacheKey?
         var bestImg: UIImage?
-        for (existingKey, img) in entries where existingKey.pageIndex == pageIndex &&
+        for (existingKey, img) in entries where existingKey.documentID == ownerDocumentID &&
+            existingKey.pageIndex == pageIndex &&
             existingKey.inkOnly == inkOnly {
             if bestKey == nil || existingKey.revision > bestKey!.revision ||
                 (existingKey.revision == bestKey!.revision && existingKey.bucketWidth > bestKey!.bucketWidth) {
@@ -345,9 +368,19 @@ final class PageRenderCache {
     }
 
     func store(_ image: UIImage, pageIndex: Int, revision: UInt64, bucketWidth: Int, inkOnly: Bool = false) {
-        let key = CacheKey(pageIndex: pageIndex, revision: revision, bucketWidth: bucketWidth, inkOnly: inkOnly)
-        // Drop stale revisions for this page index first.
-        let staleKeys = entries.keys.filter { $0.pageIndex == pageIndex && $0.revision != revision }
+        store(image, key: makeKey(pageIndex: pageIndex, revision: revision,
+                                  bucketWidth: bucketWidth, inkOnly: inkOnly))
+    }
+
+    /// V197 (#3): stores under the FULL captured key (document-scoped), so a render that was
+    /// started for one document can never land in another document's page slot.
+    private func store(_ image: UIImage, key: CacheKey) {
+        let pageIndex = key.pageIndex
+        let revision = key.revision
+        // Drop stale revisions for this page index first (same document only).
+        let staleKeys = entries.keys.filter {
+            $0.documentID == key.documentID && $0.pageIndex == pageIndex && $0.revision != revision
+        }
         for stale in staleKeys {
             entries.removeValue(forKey: stale)
             lruOrder.removeAll { $0 == stale }
@@ -362,7 +395,9 @@ final class PageRenderCache {
         inFlightOperations.removeValue(forKey: pageIndex)
         inFlightKeys.removeValue(forKey: pageIndex)
         inFlightCompletions.removeValue(forKey: pageIndex)
-        let keys = entries.keys.filter { $0.pageIndex == pageIndex }
+        let keys = entries.keys.filter {
+            $0.documentID == ownerDocumentID && $0.pageIndex == pageIndex
+        }
         for key in keys {
             entries.removeValue(forKey: key)
             lruOrder.removeAll { $0 == key }
@@ -396,7 +431,7 @@ final class PageRenderCache {
                        bucketWidth: Int,
                        inkOnly: Bool = false,
                        completion: @escaping (UIImage?) -> Void) {
-        let key = CacheKey(pageIndex: pageIndex, revision: revision, bucketWidth: bucketWidth, inkOnly: inkOnly)
+        let key = makeKey(pageIndex: pageIndex, revision: revision, bucketWidth: bucketWidth, inkOnly: inkOnly)
         if let hit = entries[key] {
             touch(key)
             completion(hit)
@@ -436,8 +471,12 @@ final class PageRenderCache {
                     callbacks = []
                 }
                 if let rendered {
-                    self.store(rendered, pageIndex: pageIndex, revision: revision, bucketWidth: bucketWidth, inkOnly: inkOnly)
+                    self.store(rendered, key: key)
                 }
+                // V197 (#3): never deliver one document's bitmap into another document's slots —
+                // this was the fast-tab-switch bug ("Seiten des alten Dokuments" auf
+                // nicht-fokussierten Seiten). Renders of the previous document are dropped here.
+                guard self.ownerDocumentID == key.documentID else { return }
                 for cb in callbacks {
                     cb(rendered)
                 }
@@ -1131,8 +1170,9 @@ enum PassivePageRenderer {
         }
         guard let first = points.first else { return }
 
-        // Optional closed shape fill
-        if let shape = stroke.shape, shape.isClosed, appearance.fillOpacity > 0.001,
+        // Optional closed shape fill — V197 (#1): ONLY on genuinely merged closed forms
+        // (see `isSnappedClosedForm`), matching every on-screen fill path 1:1.
+        if stroke.isSnappedClosedForm, let shape = stroke.shape, appearance.fillOpacity > 0.001,
            let fillPath = shape.fillCGPath(in: frame) {
             ctx.saveGState()
             if stroke.tool == .highlighter {

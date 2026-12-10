@@ -1603,7 +1603,9 @@ final class DocumentLibraryStore: @unchecked Sendable {
             if hasAlpha, let pngData = image.pngData() {
                 let url = assetsDirURL.appendingPathComponent("\(id.uuidString).png")
                 try? pngData.write(to: url, options: .atomic)
-            } else if let jpgData = image.jpegData(compressionQuality: 0.90) {
+            } else if let jpgData = image.jpegData(compressionQuality: 1.0) {
+                // V197 (#4): ORIGINAL quality — 0.90 visibly softened imported page
+                // backgrounds and photos ("nicht runter schlechte Qualität machen").
                 let url = assetsDirURL.appendingPathComponent("\(id.uuidString).jpg")
                 try? jpgData.write(to: url, options: .atomic)
             } else if let pngData = image.pngData() {
@@ -1618,8 +1620,9 @@ final class DocumentLibraryStore: @unchecked Sendable {
         let dir = documentFolderURL(for: docID)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         autoreleasepool {
-            let normalized = Self.makeScaledThumbnail(from: cover, maxLongEdge: 1600)
-            if let full = normalized.jpegData(compressionQuality: 0.88) {
+            // V197 (#4): covers are shown large — keep ORIGINAL quality (old: 1600 px @ 0.88).
+            let normalized = Self.makeScaledThumbnail(from: cover, maxLongEdge: 4096)
+            if let full = normalized.jpegData(compressionQuality: 1.0) {
                 try? full.write(to: coverFileURL(for: docID), options: .atomic)
             }
             if let small = thumb.jpegData(compressionQuality: 0.84) {
