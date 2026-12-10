@@ -1,4 +1,12 @@
-**Aktuelle Version: 211** (`VERSION` ist maßgeblich). **Spinner beim Seiten-Drehen (#10), Home-Grid-Runde Sterne/quadratisch/Buttons (#12), Fenstergrößen-Watchdog verifiziert (#38)** — Runde 11 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+**Aktuelle Version: 212** (`VERSION` ist maßgeblich). **Echte Apple-Scrollbar (#18), Import-Qualität verifiziert (#13)** — Runde 12 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+
+**#18 Apple-Scrollbar (Teil-Fix):** `fingerScrollView.showsVerticalScrollIndicator = true` — die echte System-Scrollbar rechts (zoom-adaptiv, ziehbar); der Eigenbau `PageScrollIndicatorView` ist ausgeblendet (Code bleibt als Rückkehr-Option). Offen: „nur Seitenhöhen cachen“ + „Lazy-Load der Seiten“.
+
+**#13 Import-Qualität:** Code-Verifikation — alle vier Importpfade rendern mit `targetDPI = 300` (V197/V200): Home-Bilder, Create-Modal, Cover-Templates, NotebookView-PDF (~2,6×). A4 ≈ 3508 px statt früherer ~216-dpi-Deckelung.
+
+Kein iPad-Laufzeittest — Gerätebestätigung am Ende (Nutzer-Wunsch).
+
+**Version 211** (`VERSION` ist maßgeblich). **Spinner beim Seiten-Drehen (#10), Home-Grid-Runde Sterne/quadratisch/Buttons (#12), Fenstergrößen-Watchdog verifiziert (#38)**.
 
 **#10 Abdunkeln + Apple-Spinner:** PDF-Import, Tab-Wechsel, Dokument-öffnen und Seiten-hinzufügen liefen schon unter dem globalen Overlay (V190); **V211** hängt auch „Seiten drehen“ darunter (`rotateActivePage` → `performPageRotation` unter `begin/endGlobalLoadingOverlay`, Ende garantiert auf jedem Pfad).
 

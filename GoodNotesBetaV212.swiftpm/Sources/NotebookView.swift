@@ -2826,7 +2826,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.contentInsetAdjustmentBehavior = .never
         fingerScrollView.showsHorizontalScrollIndicator = false
         // V200 (#18): replaced by our own always-grabbable Apple scrollbar.
-        fingerScrollView.showsVerticalScrollIndicator = false
+        // V212 (#18): REAL Apple scrollbar on the right (zoom-adaptiv, ziehbar) — spec
+    // "Echte Apple-Scrollbar rechts"; the system indicator tracks contentSize/zoom itself.
+    fingerScrollView.showsVerticalScrollIndicator = true
         fingerScrollView.delaysContentTouches = false
         fingerScrollView.clipsToBounds = true
         fingerScrollView.bounces = false
@@ -2989,6 +2991,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         insertSubview(fingerScrollView, at: 0)
         // V200 (#18): the draggable Apple scrollbar lives directly above the paper.
         pageScrollIndicator.alpha = 0
+        // V212 (#18): hidden in favor of the REAL Apple scrollbar (showsVerticalScrollIndicator);
+        // kept in the tree so restoring the custom bar is a one-liner if the device test disagrees.
+        pageScrollIndicator.isHidden = true
         pageScrollIndicator.onDragBegan = { [weak self] in
             guard let self else { return }
             self.cancelActiveScrollAnimationsForDocumentMutation()
