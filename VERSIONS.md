@@ -1,4 +1,10 @@
-**Aktuelle Version: 212** (`VERSION` ist maßgeblich). **Echte Apple-Scrollbar (#18), Import-Qualität verifiziert (#13)** — Runde 12 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+**Aktuelle Version: 213** (`VERSION` ist maßgeblich). **Zeitmesser-Fenster (#19) komplett** — Runde 13 auf Basis der Beobachtungsliste (`AgentHistory/Agent16/CHECKLIST.md`).
+
+**#19 Zeitmesser-Fenster:** V200 lieferte Modi („Zeit ab jetzt“/„Bis zu einer Uhrzeit“), Wanduhr-Umwandlung, min. 5 Min. und Nicht-Persistenz; **V213** ergänzt: genau **zwei Räder** in beiden Modi (Std.+Min., Sekunden-Rad komplett raus — `numberOfComponents` =2, Layout zweispaltig, Haptik-Monitor/Sync/Save angepasst) und **„während Lauf nur die zwei Schalter bedienbar, Rest transparent“** (`applyRunningPopoverDim()`: Modus-Karten, Intervall-Segment und Räder auf Alpha0,3 + gesperrt bei `state == .running`; die beiden PencilSwitch-Schalter und ✕ bleiben aktiv).
+
+Kein iPad-Laufzeittest — Gerätebestätigung am Ende (Nutzer-Wunsch).
+
+**Version 212** (`VERSION` ist maßgeblich). **Echte Apple-Scrollbar (#18), Import-Qualität verifiziert (#13)**.
 
 **#18 Apple-Scrollbar (Teil-Fix):** `fingerScrollView.showsVerticalScrollIndicator = true` — die echte System-Scrollbar rechts (zoom-adaptiv, ziehbar); der Eigenbau `PageScrollIndicatorView` ist ausgeblendet (Code bleibt als Rückkehr-Option). Offen: „nur Seitenhöhen cachen“ + „Lazy-Load der Seiten“.
 

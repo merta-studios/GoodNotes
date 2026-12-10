@@ -1028,7 +1028,7 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
     private var wheelCanvasFeedbackStorage: UIFeedbackGenerator?
     private let wheelSelectionFeedback = UISelectionFeedbackGenerator()
     private var wheelPollLink: CADisplayLink?
-    private var lastObservedWheelRows: [Int] = [-1, -1, -1]
+    private var lastObservedWheelRows: [Int] = [-1, -1]
     private var wheelScrollViews: [UIScrollView] = []
 
     @available(iOS 17.5, *)
@@ -1086,6 +1086,8 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
             lbl.textAlignment = .center
             pickerContainer.addSubview(lbl)
         }
+        // V213 (#19): seconds wheel removed — two wheels only.
+        secondsCaption.isHidden = true
 
         picker.dataSource = self
         picker.delegate = self
@@ -1161,8 +1163,7 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
         wheelScrollViews = collectScrollViews(in: picker)
         lastObservedWheelRows = [
             picker.selectedRow(inComponent: 0),
-            picker.selectedRow(inComponent: 1),
-            picker.selectedRow(inComponent: 2)
+            picker.selectedRow(inComponent: 1)
         ]
         if #available(iOS 17.5, *) { wheelCanvasFeedback.prepare() }
         wheelSelectionFeedback.prepare()
@@ -1197,13 +1198,13 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
         // V105 (#11): UIPickerView uses multiple nested UIScrollViews/UITableViews PER column!
         // Assign every discovered scroll view to its real column index (0 = Std., 1 = Min., 2 = Sek.)
         // using its horizontal center inside `picker`, so ALL 3 wheels emit crisp haptics!
-        let colW = picker.bounds.width / 3.0
+        let colW = picker.bounds.width / 2.0
         let rowH: CGFloat = 34
-        var emittedForCol: [Bool] = [false, false, false]
+        var emittedForCol: [Bool] = [false, false]
         for sv in wheelScrollViews where sv.window != nil && sv.bounds.height > 20 {
             guard sv.isTracking || sv.isDragging || sv.isDecelerating else { continue }
             let midX = sv.convert(CGPoint(x: sv.bounds.midX, y: sv.bounds.midY), to: picker).x
-            let comp = max(0, min(2, Int(floor(midX / max(1, colW)))))
+            let comp = max(0, min(1, Int(floor(midX / max(1, colW)))))
             if emittedForCol[comp] { continue }
             let approxRow = Int(((sv.contentOffset.y + sv.adjustedContentInset.top) / rowH).rounded())
             if approxRow != lastObservedWheelRows[comp] {
@@ -1215,7 +1216,7 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
     }
 
     private func emitWheelStepHaptic(forComponent component: Int) {
-        let colW = max(1, picker.bounds.width / 3)
+        let colW = max(1, picker.bounds.width / 2)
         let center = CGPoint(x: (CGFloat(component) + 0.5) * colW, y: picker.bounds.midY)
         if #available(iOS 17.5, *) {
             wheelCanvasFeedback.alignmentOccurred(at: center)
@@ -1227,13 +1228,12 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
 
     private func syncWheelsFromEngine(animated: Bool) {
         let total = TimerEngine.shared.configuredSeconds
+        // V213 (#19): two wheels only — Std. + Min.
         let h = min(99, total / 3600)
         let m = (total % 3600) / 60
-        let s = total % 60
         picker.selectRow(h, inComponent: 0, animated: animated)
         picker.selectRow(m, inComponent: 1, animated: animated)
-        picker.selectRow(s, inComponent: 2, animated: animated)
-        lastObservedWheelRows = [h, m, s]
+        lastObservedWheelRows = [h, m]
     }
 
     private func applyModeVisuals() {
@@ -1247,7 +1247,26 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
         clockContainer.isHidden = !isClock
         syncWheelsFromEngine(animated: false)
         syncClockWheelsFromEngine(animated: false)
+        applyRunningPopoverDim()
         preferredContentSize = computePreferredSize()
+    }
+
+    /// V213 (#19): while the timer RUNS only the two switches stay usable — the mode cards,
+    /// interval control and wheels go transparent (spec: „während Lauf nur die zwei Schalter
+    /// bedienbar, Rest transparent“). Close button stays live; paused/idle = fully editable.
+    private func applyRunningPopoverDim() {
+        let running = TimerEngine.shared.state == .running
+        let alpha: CGFloat = running ? 0.3 : 1.0
+        timerModeButton.alpha = alpha
+        stopwatchModeButton.alpha = alpha
+        intervalControl.alpha = alpha
+        pickerContainer.alpha = alpha
+        clockContainer.alpha = alpha
+        timerModeButton.isUserInteractionEnabled = !running
+        stopwatchModeButton.isUserInteractionEnabled = !running
+        intervalControl.isEnabled = !running
+        pickerContainer.isUserInteractionEnabled = !running
+        clockContainer.isUserInteractionEnabled = !running
     }
 
     /// V200 (#19): the two clock wheels show the wall-clock target of the configured timer.
@@ -1328,10 +1347,11 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
         if !pickerContainer.isHidden {
             let pickerH: CGFloat = 178
             pickerContainer.frame = CGRect(x: pad, y: yCursor, width: w - pad * 2, height: pickerH)
-            let colW = pickerContainer.bounds.width / 3
+            // V213 (#19): TWO wheels only (Std. + Min.) — spec „mit zwei Rädern“.
+            let colW = pickerContainer.bounds.width / 2
             hoursCaption.frame = CGRect(x: 0, y: 0, width: colW, height: 18)
             minutesCaption.frame = CGRect(x: colW, y: 0, width: colW, height: 18)
-            secondsCaption.frame = CGRect(x: colW * 2, y: 0, width: colW, height: 18)
+            secondsCaption.isHidden = true
             picker.frame = CGRect(x: 0, y: 18, width: pickerContainer.bounds.width,
                                   height: max(120, pickerH - 18))
             yCursor += pickerH + 4
@@ -1361,7 +1381,9 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
     // MARK: UIPickerViewDataSource & UIPickerViewDelegate
 
     func numberOfComponents(in pickerView: UIPickerView) -> Int {
-        pickerView === clockPicker ? 2 : 3
+        // V213 (#19): BOTH modes show exactly TWO wheels (spec „mit zwei Rädern“) —
+        // duration = Std. + Min. (the seconds wheel is gone; min. 5 min makes it moot).
+        2
     }
 
     func pickerView(_ pickerView: UIPickerView, numberOfRowsInComponent component: Int) -> Int {
@@ -1370,7 +1392,7 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
     }
 
     func pickerView(_ pickerView: UIPickerView, widthForComponent component: Int) -> CGFloat {
-        let count: CGFloat = pickerView === clockPicker ? 2 : 3
+        let count: CGFloat = 2
         return max(60, (pickerView.bounds.width - 12) / count)
     }
 
@@ -1402,7 +1424,7 @@ final class TimerSettingsPopoverViewController: UIViewController, BubbleHostedPa
         }
         let h = pickerView.selectedRow(inComponent: 0)
         let m = pickerView.selectedRow(inComponent: 1)
-        let s = pickerView.selectedRow(inComponent: 2)
-        TimerEngine.shared.setConfiguredTimer(hours: h, minutes: m, seconds: s)
+        // V213 (#19): two wheels — seconds always0 (min. 5 min clamp lives in the engine).
+        TimerEngine.shared.setConfiguredTimer(hours: h, minutes: m, seconds: 0)
     }
 }
