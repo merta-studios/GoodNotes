@@ -789,7 +789,7 @@ final class MoveTreeRowControl: UIControl {
     /// V202 (#5a): a UIControl keeps its touch when the scroll view asks to cancel it
     /// ("Scrollbewegung wird als Klick interpretiert") — this row ALWAYS hands drags back
     /// to the tree scroll view so scrolling works everywhere on the row.
-    override func touchesShouldCancel(in view: UIView?) -> Bool {
+    override func touchesShouldCancel(in view: UIView) -> Bool {
         return true
     }
 
@@ -805,7 +805,7 @@ final class MoveTreeRowControl: UIControl {
         if !dragDidCancelTap, abs(p.y - trackingStart.y) > 8 || abs(p.x - trackingStart.x) > 8 {
             // V202 (#5a): a real drag is NEVER a tap.
             dragDidCancelTap = true
-            cancelTracking(with: touch)
+            cancelTracking(with: event)
             return false
         }
         return super.continueTracking(touch, with: event)

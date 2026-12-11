@@ -846,7 +846,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             template: s.template,
             strokes: s.strokes,
             isBookmarked: nextState,
-            outlineTitle: s.outlineTitle
+            outlineTitle: s.outlineTitle,
+            isUnloaded: s.isUnloaded
         )
         if let card = cardViews.first(where: { $0.pageIndex == modelIdx }) {
             card.isBookmarked = nextState
