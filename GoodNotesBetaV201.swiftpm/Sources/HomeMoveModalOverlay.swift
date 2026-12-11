@@ -200,10 +200,12 @@ final class HomeMoveModalOverlay: UIView {
         treeScroll.backgroundColor = AppTheme.surface
         treeScroll.showsHorizontalScrollIndicator = false
         // V200 (#7c): rows must react instantly across the FULL row width — the default
-        // delayed/cancellable touches made quick taps (especially on the right side) miss
-        // entirely ("manchmal nur links oder in der Mitte klickbar").
+        // delayed touches made quick taps (especially on the right side) miss entirely.
+        // V201 (#5a): `canCancelContentTouches = false` broke SCROLLING inside the tree
+        // ("Das Scrollen innerhalb des Fensters 'Bewegen' ist nicht mehr möglich") — a drag
+        // could never cancel into the scroll view. Instant taps + normal scroll cancellation.
         treeScroll.delaysContentTouches = false
-        treeScroll.canCancelContentTouches = false
+        treeScroll.canCancelContentTouches = true
         treeScroll.alwaysBounceVertical = true
         panel.addSubview(treeScroll)
 
@@ -425,6 +427,25 @@ final class HomeMoveModalOverlay: UIView {
                 selected: selection == .document(doc.id)
             )
         }
+        // V201 (#5d): the SOURCE of the move (the page's own notebook, or the moved
+        // folders/documents themselves) is shown TRANSPARENT and is not clickable at all
+        // ("man muss die Quelle transparent zeigen, nicht klickbar") — no grey tap flash.
+        row.setGhosted(isSourceNode(node))
+    }
+
+    /// V201 (#5d): true for rows that ARE the move's source and therefore never a target.
+    private func isSourceNode(_ node: TreeNode) -> Bool {
+        switch mode {
+        case .pages(let srcID, _, _):
+            if case .document(let doc) = node.kind { return doc.id == srcID }
+            return false
+        case .libraryItems(let folderIDs, let docIDs):
+            switch node.kind {
+            case .folder(let folder): return folderIDs.contains(folder.id)
+            case .document(let doc): return docIDs.contains(doc.id)
+            case .rootDokumente: return false
+            }
+        }
     }
 
     /// V198 (#6d/#6g): row click — fitting → green selection (+ folders toggle expand/collapse
@@ -548,19 +569,25 @@ final class HomeMoveModalOverlay: UIView {
         layoutIfNeeded()
         backdropView.alpha = 0
         panel.alpha = 0
-        UIView.animate(withDuration: 0.22, delay: 0,
+        // V201 (#5c): the "perfekte Größen-Animation" like the editors — the panel grows
+        // from 0.90 with a calm spring instead of a bare transparency fade.
+        panel.transform = CGAffineTransform(scaleX: 0.90, y: 0.90)
+        UIView.animate(withDuration: 0.30, delay: 0,
+                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0.22,
                        options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
             self.backdropView.alpha = 1
             self.panel.alpha = 1
+            self.panel.transform = .identity
         }
     }
 
-    /// V198 (#6a): plain transparency fade OUT.
+    /// V201 (#5c): mirror close — quick shrink + fade.
     func dismissAnimated(completion: @escaping () -> Void) {
-        UIView.animate(withDuration: 0.16, delay: 0,
+        UIView.animate(withDuration: 0.18, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseIn]) {
             self.backdropView.alpha = 0
             self.panel.alpha = 0
+            self.panel.transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
         } completion: { _ in
             self.removeFromSuperview()
             completion()
@@ -664,6 +691,9 @@ final class MoveTreeRowControl: UIControl {
     private var isFolderIcon: Bool = false
     private var hasChevron: Bool = false
     private var isSelectedRow: Bool = false
+    /// V201 (#5b): the root "Dokumente" row carries a slightly LARGER file icon on its
+    /// white box ("genau wie beim Datei-Icon").
+    private var isRootRow: Bool = false
 
     private let folderIcon = HomeFolderGraphicView()
     private let docThumbWrap = UIView()
@@ -728,11 +758,19 @@ final class MoveTreeRowControl: UIControl {
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
+    /// V201 (#5d): transparent, completely non-interactive presentation for move sources.
+    func setGhosted(_ ghosted: Bool) {
+        alpha = ghosted ? 0.38 : 1.0
+        isUserInteractionEnabled = !ghosted
+    }
+
     func configureRoot(title: String, fits: Bool, selected: Bool) {
         depth = 0
-        // V200 (#7e): the root "Dokumente" row carries the Blattwerk file icon.
+        // V200 (#7e) / V201 (#5b): the root "Dokumente" row carries the Blattwerk file
+        // icon on its white box, a bit larger — exactly like the file icon above.
         showsIcon = true
         isFolderIcon = false
+        isRootRow = true
         hasChevron = false
         folderIcon.isHidden = true
         docThumbWrap.isHidden = false
@@ -751,6 +789,7 @@ final class MoveTreeRowControl: UIControl {
         self.depth = depth
         showsIcon = true
         isFolderIcon = true
+        isRootRow = false
         hasChevron = hasChildren
         folderIcon.isHidden = false
         folderIcon.colorHex = folder.colorHex
@@ -774,6 +813,7 @@ final class MoveTreeRowControl: UIControl {
         self.depth = depth
         showsIcon = true
         isFolderIcon = false
+        isRootRow = false
         hasChevron = false
         folderIcon.isHidden = true
         docThumbWrap.isHidden = false
@@ -848,7 +888,11 @@ final class MoveTreeRowControl: UIControl {
             if isFolderIcon {
                 folderIcon.frame = CGRect(x: x, y: (h - 24) * 0.5, width: 28, height: 24)
             } else {
-                docThumbWrap.frame = CGRect(x: x + 3, y: (h - 28) * 0.5, width: 22, height: 28)
+                // V201 (#5b): root row icon sits on a slightly larger white box.
+                let iconW: CGFloat = isRootRow ? 27 : 22
+                let iconH: CGFloat = isRootRow ? 35 : 28
+                docThumbWrap.frame = CGRect(x: x + (38 - 6 - iconW) * 0.5,
+                                            y: (h - iconH) * 0.5, width: iconW, height: iconH)
                 docThumbView.frame = docThumbWrap.bounds
             }
             x += 38

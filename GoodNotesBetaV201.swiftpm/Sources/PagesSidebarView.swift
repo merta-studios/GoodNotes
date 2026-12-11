@@ -485,6 +485,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 centerPageCard(at: clampedActive, animated: false)
             }
         }
+        // V201 (#1): keep every thumbnail warm so the sidebar never renders lazily
+        // card-by-card when it opens ("kommt hinterher, aber langsam").
+        warmAllThumbnails()
     }
 
     private func computeDisplayedModelIndices() -> [Int] {
@@ -495,6 +498,16 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             return pageSummaries.indices.filter {
                 pageSummaries[$0].isBookmarked || unbookmarkedWhileFiltered.contains(pageSummaries[$0].id)
             }
+        }
+    }
+
+    /// V201 (#1): eagerly render + cache EVERY page thumbnail in the background
+    /// ("Die Seitenleiste kommt hinterher, aber langsam"). Cache hits are a dictionary
+    /// lookup, so this is safe to run after every refresh; uncached pages render
+    /// sequentially on the dedicated thumb queue and land in `thumbCache`.
+    func warmAllThumbnails() {
+        for summary in pageSummaries {
+            loadThumbnail(for: summary, into: nil)
         }
     }
 

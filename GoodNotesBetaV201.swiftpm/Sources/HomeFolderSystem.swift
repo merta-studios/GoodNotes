@@ -1675,10 +1675,18 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     private func refreshFavoriteArtwork() {
         // V199 (#5d): the star adapts to the ACTUAL background it sits on (the folder
         // artwork's color) — explicitly NOT the iPad's dark/light mode.
+        // V201 (#3a): while a menu/dim overlay is open the effective backdrop is darker,
+        // so the measured luminance is blended with the overlay's REAL dim factor.
         let base = PenPalette.color(folder.colorHex)
         var lr: CGFloat = 0, lg: CGFloat = 0, lb: CGFloat = 0, la: CGFloat = 1
-        base.getRed(&lr, green: &lg, blue: &lb, alpha: &la)
-        let lum = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
+        if !base.getRed(&lr, green: &lg, blue: &lb, alpha: &la) {
+            var white: CGFloat = 0
+            if base.getWhite(&white, alpha: &la) { lr = white; lg = white; lb = white }
+        }
+        var lum = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
+        if menuOverlayDimmed {
+            lum *= max(0, 1 - menuOverlayDimAlpha)
+        }
         let onDark = lum < 0.36
         let assetName: String
         if folder.isFavorite {
@@ -1696,6 +1704,23 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         }
         favoriteIconView.alpha = folder.isFavorite ? 1.0 : 0.62
         favoriteButton.backgroundColor = .clear
+        // V201 (#3b): contrast halo — the star can NEVER disappear on a matching
+        // background ("weißer Stern auf weißem Grund nicht sichtbar").
+        favoriteIconView.layer.shadowColor = (onDark ? UIColor.white : UIColor.black).cgColor
+        favoriteIconView.layer.shadowOpacity = 0.6
+        favoriteIconView.layer.shadowRadius = 2.2
+        favoriteIconView.layer.shadowOffset = .zero
+        favoriteIconView.layer.masksToBounds = false
+    }
+
+    /// V201 (#3a): a menu/dim overlay is covering the home screen (true) or gone (false).
+    /// `dimAlpha` is the overlay's ACTUAL backdrop alpha, read by the home screen.
+    var menuOverlayDimmed: Bool = false
+    var menuOverlayDimAlpha: CGFloat = 0.42
+    func applyMenuOverlayDimming(_ dimmed: Bool, dimAlpha: CGFloat) {
+        menuOverlayDimmed = dimmed
+        menuOverlayDimAlpha = dimAlpha
+        refreshFavoriteArtwork()
     }
 
     private func updateSelectionBadge(animated: Bool) {
@@ -1823,11 +1848,11 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
             width: starIconSide,
             height: starIconSide
         )
-        // V200 (#5g): multi-select badges sit at the BOTTOM CENTER of the cell (not
-        // top-right) and are slightly larger ("unten in der mitte" / "ein bisschen größer").
+        // V200 (#5g) / V201 (#3h): multi-select badges sit INSIDE the folder graphic at
+        // its bottom center ("unten in das Blatt, nicht unter dem Namen").
         let selectBadgeSide: CGFloat = 30
-        let selectBadgeFrame = CGRect(x: (bounds.width - selectBadgeSide) * 0.5,
-                                      y: bounds.height - selectBadgeSide - 9,
+        let selectBadgeFrame = CGRect(x: iconX + (iconW - selectBadgeSide) * 0.5,
+                                      y: iconY + iconH - selectBadgeSide - 5,
                                       width: selectBadgeSide, height: selectBadgeSide)
         selectBadgeView.frame = selectBadgeFrame
         selectionCheckBadge.frame = selectBadgeFrame
@@ -1844,9 +1869,12 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         let textW = min(maxTextW, ceil(fit.width))
         let textH = min(38, max(17, ceil(fit.height)))
         let metaH = max(30, min(h - metaTop - 1, textH + 8))
+        // V201 (#3g): name/„Notizbuch“/chevron are vertically CENTERED in the free band
+        // below the cover — they used to sit too high right under the artwork.
+        let metaY = min(h - metaH - 1, metaTop + max(0, ((h - metaTop) - metaH) * 0.5))
         metaControl.frame = CGRect(
             x: round((w - fullMetaW) * 0.5),
-            y: min(h - metaH - 1, metaTop),
+            y: round(metaY),
             width: fullMetaW,
             height: metaH
         )
@@ -1936,10 +1964,10 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     }
 
     @objc private func iconTapped() {
-        // V200 (#5d): press stays visible through the click, then smooth-fades (does NOT
-        // linger — the notebook-cell "bleiben bis offen" behaviour is explicitly NOT wanted
-        // for folders).
-        schedulePressFade(after: 0.22)
+        // V201 (#3f): the grey click background stays until the folder is OPEN — the same
+        // "bis Dokument offen" behaviour as notebooks ("Ordner abgedunkelt bis sie geöffnet
+        // sind"), reversing the V200 quick fade.
+        schedulePressFade(after: 1.4)
         HomePencilHaptics.tap(in: self, strong: !isSelectionMode)
         if isSelectionMode {
             onToggleSelect?(folder)
@@ -1966,8 +1994,8 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     }
 
     @objc private func metaTapped() {
-        // V200 (#5d): same as iconTapped — visible click press, smooth fade-out.
-        schedulePressFade(after: 0.22)
+        // V201 (#3f): the name row OPENS the folder too — same stay-until-open fade.
+        schedulePressFade(after: 1.4)
         HomePencilHaptics.tap(in: metaControl)
         if isSelectionMode {
             onToggleSelect?(folder)
@@ -2617,6 +2645,9 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
             loadedRevision = rev
             loadedHasCover = hasCover
             placeholderSpinner.stopAnimating()
+            // V201 (#3b): the cached path used to keep the star computed from the OLD
+            // placeholder image (white star on white cover / black on black).
+            refreshFavoriteArtwork()
             return
         }
         if !force && loadedRevision == rev && loadedHasCover == hasCover && previewImageView.image != nil {
@@ -2658,7 +2689,13 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
     private func refreshFavoriteArtwork() {
         // V199 (#5d): the star adapts to the ACTUAL cover background (thumbnail brightness)
         // — explicitly NOT the iPad's dark/light mode.
-        let lum = Self.imageLuminance(previewImageView.image) ?? 0.92
+        // V201 (#3b): measured in the star's own top-right backdrop REGION (a mostly white
+        // cover with a dark left column used to flip the star white on white), and blended
+        // with the menu overlay's REAL dim factor while any menu is open (#3a).
+        var lum = Self.starBackdropLuminance(previewImageView.image) ?? 0.92
+        if menuOverlayDimmed {
+            lum *= max(0, 1 - menuOverlayDimAlpha)
+        }
         let onDark = lum < 0.36
         if document.isFavorite {
             favoriteIconView.image = BlattwerkArtwork.fixed("B02FavoriteStarYellow", traits: traitCollection)
@@ -2670,24 +2707,46 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
                 ?? UIImage(systemName: "star")?.withTintColor(onDark ? .white : .black, renderingMode: .alwaysOriginal)
             favoriteIconView.alpha = 0.56
         }
+        // V201 (#3b): contrast halo — never invisible on a matching background.
+        favoriteIconView.layer.shadowColor = (onDark ? UIColor.white : UIColor.black).cgColor
+        favoriteIconView.layer.shadowOpacity = 0.6
+        favoriteIconView.layer.shadowRadius = 2.2
+        favoriteIconView.layer.shadowOffset = .zero
+        favoriteIconView.layer.masksToBounds = false
     }
 
-    /// V199 (#5d): average luminance (0...1) of a thumbnail via a 1×1 draw-downsample.
-    private static func imageLuminance(_ image: UIImage?) -> CGFloat? {
+    /// V201 (#3a): menu/dim overlay state (see HomeFolderCellView).
+    var menuOverlayDimmed: Bool = false
+    var menuOverlayDimAlpha: CGFloat = 0.42
+    func applyMenuOverlayDimming(_ dimmed: Bool, dimAlpha: CGFloat) {
+        menuOverlayDimmed = dimmed
+        menuOverlayDimAlpha = dimAlpha
+        refreshFavoriteArtwork()
+    }
+
+    /// V201 (#3b): average luminance (0...1) of the star's ACTUAL top-right backdrop region.
+    /// Drawn into an explicit-RGBA 1×1 bitmap (channel order is guaranteed, the V199
+    /// renderer-byte-order guess was fragile) — a whole-image average misclassified covers
+    /// with mixed brightness ("weißer Stern auf weißem Grund").
+    private static func starBackdropLuminance(_ image: UIImage?) -> CGFloat? {
         guard let image, image.size.width > 0, image.size.height > 0 else { return nil }
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1))
-        let tiny = renderer.image { ctx in
-            UIColor(white: 1, alpha: 1).setFill()
-            ctx.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
-            image.draw(in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        }
-        guard let cg = tiny.cgImage, let data = cg.dataProvider?.data,
-              CFDataGetLength(data) >= 4 else { return nil }
-        let ptr = CFDataGetBytePtr(data)
-        // BGRA on iOS little-endian.
-        let b = CGFloat(ptr![0]) / 255
-        let g = CGFloat(ptr![1]) / 255
-        let r = CGFloat(ptr![2]) / 255
+        let size = image.size
+        let crop = CGRect(x: size.width * 0.68, y: 0,
+                          width: size.width * 0.32, height: size.height * 0.30)
+        var pixel: [UInt8] = [0, 0, 0, 255]
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+        guard let ctx = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8,
+                                  bytesPerRow: 4, space: cs, bitmapInfo: bitmapInfo.rawValue),
+              let cg = image.cgImage else { return nil }
+        let s = 1.0 / max(1, max(crop.width, crop.height))
+        ctx.scaleBy(x: s, y: s)
+        ctx.translateBy(x: -crop.minX, y: -crop.minY)
+        ctx.interpolationQuality = .low
+        ctx.draw(cg, in: CGRect(origin: .zero, size: size))
+        let r = CGFloat(pixel[0]) / 255
+        let g = CGFloat(pixel[1]) / 255
+        let b = CGFloat(pixel[2]) / 255
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
@@ -2830,11 +2889,11 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
             width: starIconSide,
             height: starIconSide
         )
-        // V200 (#5g): multi-select badges sit at the BOTTOM CENTER of the cell (not
-        // top-right) and are slightly larger ("unten in der mitte" / "ein bisschen größer").
+        // V200 (#5g) / V201 (#3h): multi-select badges sit INSIDE the sheet (Blatt) at
+        // its bottom center ("unten in das Blatt, nicht unter dem Namen").
         let selectBadgeSide: CGFloat = 30
-        let selectBadgeFrame = CGRect(x: (bounds.width - selectBadgeSide) * 0.5,
-                                      y: bounds.height - selectBadgeSide - 9,
+        let selectBadgeFrame = CGRect(x: cardX + (cardW - selectBadgeSide) * 0.5,
+                                      y: cardY + cardH - selectBadgeSide - 7,
                                       width: selectBadgeSide, height: selectBadgeSide)
         selectBadgeView.frame = selectBadgeFrame
         selectionCheckBadge.frame = selectBadgeFrame
@@ -2850,9 +2909,12 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         let textW = min(maxTextW, ceil(fit.width))
         let textH = min(38, max(17, ceil(fit.height)))
         let metaH = max(30, min(h - metaTop - 1, textH + 8))
+        // V201 (#3g): name/„Notizbuch“/chevron are vertically CENTERED in the free band
+        // below the cover — they used to sit too high right under the artwork.
+        let metaY = min(h - metaH - 1, metaTop + max(0, ((h - metaTop) - metaH) * 0.5))
         metaControl.frame = CGRect(
             x: round((w - fullMetaW) * 0.5),
-            y: min(h - metaH - 1, metaTop),
+            y: round(metaY),
             width: fullMetaW,
             height: metaH
         )

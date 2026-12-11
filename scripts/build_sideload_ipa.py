@@ -26,7 +26,10 @@ ROOT = Path(__file__).resolve().parent.parent
 # never burning the 10-App-IDs-per-7-days limit.
 FIXED_BUNDLE_ID = "de.mertastudios.goodnotes.betav29"
 FIXED_APP_BUNDLE_NAME = "GoodNotesBeta"
-FIXED_DISPLAY_NAME = "GoodNotes"
+# V201 (#6): the home-screen / app-switcher name. This script USED to force "GoodNotes"
+# into CFBundleDisplayName, overwriting Info.plist on every IPA build ("Die App heißt
+# immer noch GoodNotes" — the plist edit could never win). Now the true product name.
+FIXED_DISPLAY_NAME = "GoodNotes Advanced"
 
 
 def pbx_id(seed: str) -> str:

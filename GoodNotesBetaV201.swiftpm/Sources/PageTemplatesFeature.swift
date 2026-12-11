@@ -557,8 +557,11 @@ final class PageTemplateImageCache {
         case full = 2
 
         static func classify(maxPixel: CGFloat) -> VariantClass {
+            // V201 (#1): requests above 2048 px become caller-sized `.full` decodes — the old
+            // 2600 boundary forced every display request into the fixed 2048-px `.screen`
+            // decode ("seit V200 wieder schlechtere Qualität" even at full-screen/zoom).
             if maxPixel <= 768 { return .thumb }
-            if maxPixel <= 2600 { return .screen }
+            if maxPixel <= 2048 { return .screen }
             return .full
         }
 
@@ -601,13 +604,13 @@ final class PageTemplateImageCache {
     }
 
     func store(_ image: UIImage, for id: UUID, persistToDisk: Bool = false) {
-        // V200 (#1): giant FULL originals must NEVER stay in RAM — a 6144-px imported PDF
-        // page decodes to ~108 MB and a whole-document import piled them up until the app
-        // was killed (memory pressure, seconds after the loading overlay closed). Small
-        // images stay cached; anything bigger is persisted to disk and re-decoded on
-        // demand (`image(for:)` falls back to the disk decode for export).
+        // V200/V201 (#1): giant FULL originals must NEVER stay in RAM — a 6144-px imported
+        // PDF page decodes to ~108 MB and a whole-document import piled them up until the
+        // app was killed. V201 raises the ceiling 2048 -> 3072 px (zoomed pages keep their
+        // crisp decode, "Qualität seit V200 schlechter"); bigger images are persisted to
+        // disk and re-decoded on demand, and the 320 MB LRU budget bounds total RAM.
         let maxSide = max(image.size.width, image.size.height) * image.scale
-        if maxSide <= 2048 {
+        if maxSide <= 3072 {
             lock.lock()
             variants[id, default: [:]][VariantClass.full.rawValue] = image
             touchLocked(id, .full)
@@ -2011,8 +2014,10 @@ final class PageTemplateBackgroundView: UIView {
         }
         let scale = window?.screen.scale ?? UIScreen.main.scale
         let viewPixel = max(bounds.width, bounds.height) * scale
-        // Oversample ×1.5 for pinch-zoom headroom; the .screen class caps at 2600 px.
-        let targetPixel = max(512, min(2600, viewPixel * 1.5))
+        // V201 (#1): Oversample ×2.0 for pinch-zoom headroom, cap 4096 — the V200
+        // 2600/1.5 clamp flattened every display request into the fixed 2048-px
+        // .screen decode ("Bildqualität des PDFs muss stärker sein").
+        let targetPixel = max(512, min(4096, viewPixel * 2.0))
         cache.bestImage(for: assetID, maxPixel: targetPixel) { [weak self] img in
             guard let self, self.template.importedImageID == assetID else { return }
             guard let img else {

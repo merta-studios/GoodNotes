@@ -7068,8 +7068,13 @@ final class SettingsModalOverlayView: UIView {
         stylusHoverSectionContainer.alpha = connected ? 1.0 : 0.42
         stylusHoverSectionContainer.isUserInteractionEnabled = connected
         // V198 (#7): sync delay slider + translucent toggle; dim when master switch is off.
+        // V201 (#7): NEVER re-write the slider value while the user is dragging it — the
+        // notification round-trip used to yank the knob back to the rounded step at every
+        // snap ("der Slider springt bei jedem Einrasten kurz weg").
         let delayIdx = min(6, max(0, store.pencilHoverRevealDelayIndex))
-        stylusHoverDelaySlider.value = Float(delayIdx)
+        if !stylusHoverDelaySlider.isTracking {
+            stylusHoverDelaySlider.value = Float(delayIdx)
+        }
         stylusHoverDelayValueLabel.text = Self.hoverDelayCaptions[delayIdx]
         stylusHoverTranslucentSwitch.isOn = store.pencilHoverPreviewTranslucent
         updateHoverPreviewCardEnabledState()
@@ -7764,17 +7769,13 @@ final class SettingsModalOverlayView: UIView {
         // soll gleiten und nicht springen"). Only the stored mode rounds to the step.
         let idx = min(Self.hoverDelayCaptions.count - 1, max(0, Int(sender.value.rounded())))
         let caption = Self.hoverDelayCaptions[idx]
-        // V199 (#7c): haptic tick on every step + soft ELASTIC value swap (no springy jump).
+        // V201 (#7): haptic tick on every step, value text WITHOUT any animation —
+        // the elastic scale swap made the number wobble ("Wert-Text soll nicht wackeln").
         if stylusHoverDelayValueLabel.text != caption {
             UISelectionFeedbackGenerator().selectionChanged()
             stylusHoverDelayValueLabel.layer.removeAllAnimations()
-            stylusHoverDelayValueLabel.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+            stylusHoverDelayValueLabel.transform = .identity
             stylusHoverDelayValueLabel.text = caption
-            UIView.animate(withDuration: 0.34, delay: 0,
-                           usingSpringWithDamping: 0.55, initialSpringVelocity: 0.6,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.stylusHoverDelayValueLabel.transform = .identity
-            }
         }
         AppSettingsStore.shared.pencilHoverRevealDelayIndex = idx
         onInteraction?(sender, false)
