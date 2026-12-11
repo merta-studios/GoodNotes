@@ -120,12 +120,21 @@ final class BarContainerView: UIView {
 /// V103 (#2/#3/#10/#12): ScrollView that allows drags starting on any `UIButton`/`AccessoryButton`
 /// to smoothly cancel the button press and scroll, while preserving sliders, switches, and pickers.
 final class ButtonScrollView: UIScrollView {
+    /// V203 (#6): when `true`, EVERY drag that starts on a control cancels the control's
+    /// press and scrolls instead (buttons keep their taps — cancellation only happens on
+    /// movement). The pages grid needs this: in selection mode the whole card is covered
+    /// by `SelectionCircleBadge` (a UIControl, not a UIButton), which the default path
+    /// refuses to cancel — "im Auswahl-Modus kann man nicht scrollen wenn man auf einem
+    /// Button zu ziehen beginnt".
+    var alwaysCancelsControlTracking = false
     override func touchesShouldCancel(in view: UIView) -> Bool {
-        if view is UISlider || view is UISwitch || view is UIPickerView || view is PencilSwitch {
-            return false
-        }
-        if view is UIControl && !(view is UIButton) && String(describing: type(of: view)) != "Bar1TabControl" {
-            return false
+        if !alwaysCancelsControlTracking {
+            if view is UISlider || view is UISwitch || view is UIPickerView || view is PencilSwitch {
+                return false
+            }
+            if view is UIControl && !(view is UIButton) && String(describing: type(of: view)) != "Bar1TabControl" {
+                return false
+            }
         }
         return true
     }

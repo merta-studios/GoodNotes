@@ -515,6 +515,8 @@ final class BubbleTextInputPopoverViewController: UIViewController, BubbleHosted
 /// Uses typical `RoundedActionButton` option rows in rounded groups with NO divider lines.
 final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPanel, UITextFieldDelegate {
     var onBubbleDismiss: (() -> Void)?
+    /// V203 (#5d): "In neuem Fenster öffnen" — real iPadOS multi-window.
+    var onOpenInNewWindow: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
     var onFeedback: ((UIView, Bool) -> Void)?
     var onLiveTitleChange: ((String) -> Void)?
@@ -629,7 +631,11 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
     @objc private func tappedNewWindow() {
         titleField.resignFirstResponder()
         onFeedback?(newWindowButton, newWindowButton.wasPressedByPencil)
+        // V203 (#5d): the tab really opens in a NEW, smaller iPadOS app window now
+        // (it used to be a no-op).
+        let cb = onOpenInNewWindow
         onBubbleDismiss?()
+        cb?()
     }
 
     @objc private func tappedCloseOthers() {

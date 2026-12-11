@@ -2696,6 +2696,8 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
     var onDeletePage: (() -> Void)?
     /// Hides the top navigation bars (along with any open sidebar).
     var onHideTopBars: (() -> Void)?
+    /// V203 (#5d): "Seite in neuem Fenster öffnen" — real iPadOS multi-window.
+    var onOpenInNewWindow: (() -> Void)?
     /// Prompts adding/editing the active page's outline entry ("Gliederung").
     var onAddToOutline: (() -> Void)?
     /// V109 (#11): Opens the large centered square `"Einstellungen"` modal window.
@@ -3006,6 +3008,8 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         openInNewWindowButton.setLabel("Seite in neuem Fenster öffnen")
         openInNewWindowButton.setLeadingIcon(makeRowIcon(assetName: "B01OpenInNewWindowGreen", fallbackSymbol: "rectangle.badge.plus"))
         openInNewWindowButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        openInNewWindowButton.addTarget(self, action: #selector(openInNewWindowTapped),
+                                        for: .touchUpInside) // V203 (#5d)
         mainContainer.addSubview(openInNewWindowButton)
 
         // Category: Seite leeren oder löschen
@@ -3047,6 +3051,7 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
         hideTopBarsButton.setLeadingIcon(makeRowIcon(assetName: "G17CollapseGreen", fallbackSymbol: "arrow.up.left.and.arrow.down.right"))
         hideTopBarsButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         hideTopBarsButton.addTarget(self, action: #selector(hideTopBarsTapped), for: .touchUpInside)
+        // V203 (#5d): target added above (`openInNewWindowTapped`)
         mainContainer.addSubview(hideTopBarsButton)
 
         settingsButton.setLabel("Einstellungen")
@@ -3582,6 +3587,14 @@ final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITe
     @objc private func closeTapped() {
         onInteraction?(closeButton, closeButton.wasPressedByPencil)
         PopoverChrome.dismiss(self)
+    }
+
+    // V203 (#5d): real iPadOS multi-window — a new, smaller app window opens the page.
+    @objc private func openInNewWindowTapped() {
+        onInteraction?(openInNewWindowButton, openInNewWindowButton.wasPressedByPencil)
+        let cb = onOpenInNewWindow
+        onBubbleDismiss?()
+        cb?()
     }
 
     @objc private func hideTopBarsTapped() {

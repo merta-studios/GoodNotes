@@ -3,10 +3,13 @@ import UIKit
 
 extension Notification.Name {
     static let goodNotesIncomingShareURL = Notification.Name("de.mertastudios.goodnotes.incomingShareURL")
+    /// V203 (#5d): a fresh iPadOS window opened via "In neuem Fenster öffnen" and reports
+    /// the document/page it should display.
+    static let goodNotesOpenInNewWindow = Notification.Name("de.mertastudios.goodnotes.openInNewWindow")
 }
 
 @main
-struct GoodNotesBetaV202App: App {
+struct GoodNotesBetaV203App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
@@ -21,6 +24,11 @@ struct GoodNotesBetaV202App: App {
                     // V186 (#13): Entering via iOS Share Sheet / "In App öffnen" opens the empty
                     // "Importieren" modal and closes any other open windows/modals.
                     NotificationCenter.default.post(name: .goodNotesIncomingShareURL, object: url)
+                }
+                .onContinueUserActivity(OpenInNewWindow.activityType) { activity in
+                    // V203 (#5d): THIS window was just opened by "In neuem Fenster öffnen".
+                    NotificationCenter.default.post(
+                        name: .goodNotesOpenInNewWindow, object: nil, userInfo: activity.userInfo)
                 }
         }
     }
@@ -96,6 +104,19 @@ private final class NotebookHostViewController: UIViewController {
             Task { @MainActor [weak self] in
                 self?.presentShareImportModal()
             }
+        }
+
+        // V203 (#5d): open the requested document in THIS (freshly opened) window.
+        NotificationCenter.default.addObserver(
+            forName: .goodNotesOpenInNewWindow,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self, self.view.window?.isKeyWindow == true else { return }
+            let docID = (note.userInfo?[OpenInNewWindow.documentIDKey] as? String)
+                .flatMap(UUID.init(uuidString:))
+            guard let docID else { return }
+            self.openDocumentFromHome(id: docID, sourceView: nil)
         }
     }
 

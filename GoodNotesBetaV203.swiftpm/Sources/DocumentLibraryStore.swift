@@ -854,6 +854,15 @@ final class DocumentLibraryStore: @unchecked Sendable {
         let pagesToSave: [NotebookPage]
         if let initialPages, !initialPages.isEmpty {
             pagesToSave = initialPages
+        } else if let coverImage, coverImage.size.width > 1, coverImage.size.height > 1 {
+            // V203 (#7): the cover IS the first page — a completely normal page that can be
+            // ordered, deleted, drawn on, and duplicated ("Umschlag verhält sich komplett
+            // normal wie Papier"). A new notebook starts with the cover page + the chosen
+            // paper template page (2 pages). The Home thumbnail simply renders page 1.
+            pagesToSave = [
+                NotebookPage(strokes: [], template: .importedImage(from: coverImage)),
+                NotebookPage(strokes: [], template: template),
+            ]
         } else {
             pagesToSave = [NotebookPage(strokes: [], template: template)]
         }

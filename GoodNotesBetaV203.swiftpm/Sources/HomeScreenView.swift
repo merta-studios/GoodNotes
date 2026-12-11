@@ -115,7 +115,9 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
     private let selectionToolbarHost = UIView()
     private let selectAllPillContainer = UIView()
     private var selectAllGlassView: UIVisualEffectView?
-    private let selectAllButton = HomeLabeledIconButton(assetName: "", title: "Alle", systemSymbol: "checkmark.circle")
+    // V203 (#5c): "Alle auswählen"/"Alle abwählen" with the CHECK icon of the Auswählen
+    // button itself (custom asset — "kein Apple-Icon").
+    private let selectAllButton = HomeLabeledIconButton(assetName: "B04SelectGreen", title: "Alle auswählen")
     private let selectionCountLabel = UILabel()
     private let selectionActionsScroll = UIScrollView()
     private let selCopyPillContainer = UIView()
@@ -528,7 +530,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         // ("die Hintergründe der verschiedenen Optionen sind nicht mehr zu erkennen") —
         // the V201 glass tint was nearly invisible over the white sheet.
         let pillBorder = (dark ? UIColor.white : UIColor.black)
-            .withAlphaComponent(dark ? 0.24 : 0.15).cgColor
+            .withAlphaComponent(dark ? 0.34 : 0.24).cgColor
         let allGlass: [UIVisualEffectView] = [
             settingsGlassView, searchGlassView, selectGlassView, filterGlassView, newGlassView,
             selectAllGlassView, selCopyGlassView, selMoveGlassView, selDeleteGlassView, selDoneGlassView,
@@ -537,11 +539,12 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
             gv.overrideUserInterfaceStyle = style
             gv.effect = makeAdaptiveGlassEffect()
             if #available(iOS 26.0, *) {
-                // V202 (#3c): stronger tint so the Liquid-Glass pill is a clearly visible
-                // rounded surface, not an invisible wash over the sheet.
+                // V203 (#3c): STILL not recognizable after V202's boost ("Hintergründe der
+                // Auswahl-Optionen nicht erkennbar") — near-solid pill surfaces now, so every
+                // option reads as its own rounded button against the sheet.
                 gv.backgroundColor = dark
-                    ? UIColor(white: 0.14, alpha: 0.82)
-                    : UIColor(white: 0.98, alpha: 0.88)
+                    ? UIColor(white: 0.13, alpha: 0.95)
+                    : UIColor(white: 0.985, alpha: 0.97)
             } else {
                 gv.backgroundColor = pillBg
             }
@@ -1137,6 +1140,17 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
             anchorRect: anchor,
             canPaste: canPaste
         )
+        menu.onOpenInNewWindow = { [weak self, weak menu] in
+            guard let self else { return }
+            if self.activeNotebookMenu === menu {
+                self.activeNotebookMenu = nil
+                self.activeNotebookMenuAnchor = nil
+            }
+            menu?.dismissAnimated {
+                // V203 (#5d): real iPadOS multi-window.
+                _ = OpenInNewWindow.request(documentID: doc.id)
+            }
+        }
         menu.onLiveRename = { [weak self] newName in
             guard let self else { return }
             DocumentLibraryStore.shared.renameDocument(id: doc.id, to: newName)
@@ -1886,8 +1900,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         let totalSelected = selectedFolderIDs.count + selectedDocumentIDs.count
         let allSelected = totalVisible > 0 && totalSelected == totalVisible
 
-        selectAllButton.setTitle(allSelected ? "Keine" : "Alle")
-        selectAllButton.setSystemSymbol(allSelected ? "checkmark.circle.fill" : "checkmark.circle")
+        selectAllButton.setTitle(allSelected ? "Alle abwählen" : "Alle auswählen")
         selectAllButton.isEnabled = totalVisible > 0
         selectAllPillContainer.alpha = totalVisible > 0 ? 1.0 : 0.42
 
@@ -2229,7 +2242,14 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         filterButton.setTitle(HomeDocumentFilter.all.rawValue)
         filterButton.accessibilityLabel = "Filter: \(HomeDocumentFilter.all.rawValue)"
         applySortOnHomeOpen()
+        // V203 (#3d): the pill's WIDTH change must spring like every other size change —
+        // a bare `setNeedsLayout()` snapped it ("keine Größenänderungs-Animation").
         setNeedsLayout()
+        UIView.animate(withDuration: 0.30, delay: 0,
+                       usingSpringWithDamping: 0.78, initialSpringVelocity: 0.16,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.layoutIfNeeded()
+        }
     }
 
     func dismissPopovers(animated: Bool = false) {
@@ -2521,7 +2541,19 @@ private final class HomeLabeledIconButton: UIControl {
     var isIconOnly: Bool = false {
         didSet {
             guard isIconOnly != oldValue else { return }
-            titleLabel.isHidden = isIconOnly
+            // V203 (#3d): the label fades with the pill's size change instead of
+            // snapping in/out mid-animation.
+            if window != nil {
+                UIView.animate(withDuration: 0.20, delay: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.titleLabel.alpha = self.isIconOnly ? 0 : 1
+                } completion: { _ in
+                    self.titleLabel.isHidden = self.isIconOnly
+                }
+            } else {
+                titleLabel.isHidden = isIconOnly
+                titleLabel.alpha = isIconOnly ? 0 : 1
+            }
             setNeedsLayout()
         }
     }
@@ -3250,6 +3282,19 @@ final class ImportModalOverlayView: UIView {
     private let closeButton = GlassCloseButton(frame: .zero)
     private let headerDivider = UIView()
 
+    // V203 (#9): STEP 1 of the import wizard — type selection like the eraser type picker,
+    // no default selection, circled "1" on the left, divider, and two selectable-looking
+    // options ("Aktuelles Dokument" / "Dokument auswählen") that deliberately trigger
+    // NOTHING yet ("die Auswahl löst noch nichts aus").
+    private let stepBadge = UIView()
+    private let stepBadgeLabel = UILabel()
+    private let typeChoicesStack = UIStackView()
+    private var typeButtons: [ImportTypeChoiceButton] = []
+    private var selectedTypeIndex: Int? = nil // nil = "keine Auswahl" (Standard)
+    private let selectionDivider = UIView()
+    private let currentDocButton = ImportSourceOptionRow(title: "Aktuelles Dokument")
+    private let pickDocButton = ImportSourceOptionRow(title: "Dokument auswählen")
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
@@ -3290,11 +3335,67 @@ final class ImportModalOverlayView: UIView {
         headerDivider.isUserInteractionEnabled = false
         panelClip.addSubview(headerDivider)
 
+        // V203 (#9): circled "1" (left) = step 1 of the wizard.
+        stepBadge.backgroundColor = .clear
+        stepBadge.layer.borderWidth = 1.6
+        stepBadge.layer.borderColor = AppTheme.penSelection.cgColor
+        stepBadge.layer.cornerRadius = 14
+        stepBadge.isUserInteractionEnabled = false
+        panelClip.addSubview(stepBadge)
+        stepBadgeLabel.text = "1"
+        stepBadgeLabel.font = AppTheme.futuraDemi(14)
+        stepBadgeLabel.textColor = AppTheme.penSelection
+        stepBadgeLabel.textAlignment = .center
+        stepBadgeLabel.isUserInteractionEnabled = false
+        stepBadge.addSubview(stepBadgeLabel)
+
+        // V203 (#9): type selection row EXACTLY like the eraser type selection
+        // (icon above, caption below, green fill when chosen) — standard: NO selection.
+        typeChoicesStack.axis = .horizontal
+        typeChoicesStack.alignment = .fill
+        typeChoicesStack.distribution = .fillEqually
+        typeChoicesStack.spacing = 12
+        typeChoicesStack.isUserInteractionEnabled = true
+        panelClip.addSubview(typeChoicesStack)
+        let types: [(String, String)] = [
+            ("PDF", "doc.fill"),
+            ("Bild", "photo.on.rectangle"),
+            ("Notizbuch", "book.closed"),
+        ]
+        for (idx, (title, symbol)) in types.enumerated() {
+            let btn = ImportTypeChoiceButton(title: title, symbolName: symbol)
+            btn.tag = idx
+            btn.addTarget(self, action: #selector(importTypeTapped(_:)), for: .touchUpInside)
+            typeChoicesStack.addArrangedSubview(btn)
+            typeButtons.append(btn)
+        }
+
+        selectionDivider.backgroundColor = AppTheme.border
+        selectionDivider.isUserInteractionEnabled = false
+        panelClip.addSubview(selectionDivider)
+
+        // V203 (#9): two source options with placeholder icons — visually selectable,
+        // but the tap deliberately does nothing yet (step 1 only).
+        currentDocButton.isUserInteractionEnabled = true
+        panelClip.addSubview(currentDocButton)
+        pickDocButton.isUserInteractionEnabled = true
+        panelClip.addSubview(pickDocButton)
+
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.panelClip.backgroundColor = AppTheme.surface
             self.panelClip.layer.borderColor = AppTheme.border.cgColor
             self.titleLabel.textColor = AppTheme.ink
             self.headerDivider.backgroundColor = AppTheme.border
+            self.selectionDivider.backgroundColor = AppTheme.border
+        }
+    }
+
+    // V203 (#9): visual selection only — no downstream action yet.
+    @objc private func importTypeTapped(_ sender: ImportTypeChoiceButton) {
+        HomePencilHaptics.tap(in: sender)
+        selectedTypeIndex = (selectedTypeIndex == sender.tag) ? nil : sender.tag
+        for btn in typeButtons {
+            btn.setSelected(btn.tag == selectedTypeIndex)
         }
     }
 
@@ -3318,6 +3419,30 @@ final class ImportModalOverlayView: UIView {
         closeButton.frame = CGRect(x: side - 14 - btnSide, y: round((headerH - btnSide) * 0.5),
                                    width: btnSide, height: btnSide)
         titleLabel.frame = CGRect(x: 60, y: 0, width: max(40, side - 120), height: headerH)
+
+        // V203 (#9): step badge (circled "1", left) above the type selection.
+        let sidePad: CGFloat = 26
+        let badgeY = headerH + 26
+        stepBadge.frame = CGRect(x: sidePad, y: badgeY, width: 28, height: 28)
+        stepBadgeLabel.frame = stepBadge.bounds
+
+        // Type selection row (eraser-type-style chips).
+        let typeY = badgeY + 28 + 18
+        let typeH: CGFloat = 96
+        typeChoicesStack.frame = CGRect(x: sidePad, y: typeY,
+                                        width: side - sidePad * 2, height: typeH)
+
+        // Divider under the selection.
+        selectionDivider.frame = CGRect(x: sidePad, y: typeY + typeH + 20,
+                                        width: side - sidePad * 2, height: 0.8)
+
+        // Two source options with placeholder icons (no actions yet).
+        let optY = selectionDivider.frame.maxY + 24
+        let optH: CGFloat = 62
+        currentDocButton.frame = CGRect(x: sidePad, y: optY,
+                                        width: side - sidePad * 2, height: optH)
+        pickDocButton.frame = CGRect(x: sidePad, y: optY + optH + 14,
+                                     width: side - sidePad * 2, height: optH)
         headerDivider.frame = CGRect(x: 0, y: headerH, width: side,
                                      height: 1.0 / max(1, traitCollection.displayScale))
     }
@@ -3348,5 +3473,110 @@ final class ImportModalOverlayView: UIView {
     @objc private func closeTapped() {
         HomePencilHaptics.tap(in: closeButton)
         onDismiss?()
+    }
+}
+
+// MARK: - V203 (#9): Import wizard building blocks
+
+/// Type chip exactly like the eraser type selection (`EraserModeChoice`):
+/// placeholder glyph above, caption below, green fill surface when selected.
+private final class ImportTypeChoiceButton: AccessoryButton {
+    private let glyph = UIImageView()
+    private let caption = UILabel()
+    private let symbolName: String
+    private var isChosen = false
+
+    init(title: String, symbolName: String) {
+        self.symbolName = symbolName
+        super.init(frame: .zero)
+        restingColor = AppTheme.modeRest
+        selectedSurfaceColor = AppTheme.penSelection
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        let cfg = UIImage.SymbolConfiguration(pointSize: 30, weight: .regular)
+        glyph.image = UIImage(systemName: symbolName, withConfiguration: cfg)?
+            .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
+        caption.font = AppTheme.futuraDemi(14)
+        caption.textAlignment = .center
+        caption.text = title
+        [glyph, caption].forEach { addSubview($0) }
+        setSelected(false)
+        accessibilityLabel = title
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(title:symbolName:)") }
+
+    func setSelected(_ selected: Bool) {
+        isChosen = selected
+        isSelectedMode = selected
+        caption.textColor = selected ? .white : AppTheme.ink
+        let cfg = UIImage.SymbolConfiguration(pointSize: 30, weight: .regular)
+        glyph.image = UIImage(systemName: symbolName, withConfiguration: cfg)?
+            .withTintColor(selected ? .white : AppTheme.penSelection, renderingMode: .alwaysOriginal)
+        accessibilityTraits = selected ? [.button, .selected] : .button
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        glyph.frame = CGRect(x: (bounds.width - 52) / 2, y: 12, width: 52, height: 52)
+        caption.frame = CGRect(x: 4, y: bounds.height - 30, width: bounds.width - 8, height: 24)
+    }
+}
+
+/// Source option row with a placeholder icon — looks selectable, the tap intentionally
+/// triggers nothing yet (V203 (#9) is step 1 only).
+private final class ImportSourceOptionRow: UIControl {
+    private let bg = UIView()
+    private let iconWrap = UIView()
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+
+    init(title: String) {
+        super.init(frame: .zero)
+        bg.backgroundColor = AppTheme.modeRest
+        bg.layer.cornerRadius = 16
+        bg.layer.cornerCurve = .continuous
+        bg.layer.borderWidth = 0.7
+        bg.layer.borderColor = AppTheme.border.cgColor
+        bg.isUserInteractionEnabled = false
+        addSubview(bg)
+
+        iconWrap.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.14)
+        iconWrap.layer.cornerRadius = 11
+        iconWrap.isUserInteractionEnabled = false
+        addSubview(iconWrap)
+        iconView.contentMode = .scaleAspectFit
+        iconView.isUserInteractionEnabled = false
+        let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+        iconView.image = UIImage(systemName: "square.dashed", withConfiguration: cfg)?
+            .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
+        iconWrap.addSubview(iconView)
+
+        titleLabel.text = title
+        titleLabel.font = AppTheme.futuraDemi(15)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.isUserInteractionEnabled = false
+        addSubview(titleLabel)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(title:)") }
+
+    override var isHighlighted: Bool {
+        didSet {
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.bg.backgroundColor = self.isHighlighted
+                    ? AppTheme.penSelection.withAlphaComponent(0.16)
+                    : AppTheme.modeRest
+            }
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        bg.frame = bounds
+        iconWrap.frame = CGRect(x: 14, y: round((bounds.height - 38) * 0.5), width: 38, height: 38)
+        iconView.frame = iconWrap.bounds
+        titleLabel.frame = CGRect(x: 64, y: 0, width: max(40, bounds.width - 80), height: bounds.height)
     }
 }

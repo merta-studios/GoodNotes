@@ -2832,20 +2832,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         scrollbarGrabStrip.onDragDelta = { [weak self] dy in
             guard let self else { return }
-            let z = self.fingerScrollView.zoomScale
+            let sv = self.fingerScrollView
+            let z = sv.zoomScale
             let scaledH = self.documentLayout.contentSize.height * z
-            let boundsH = self.fingerScrollView.bounds.height
+            let boundsH = sv.bounds.height
             guard scaledH > boundsH + 2, boundsH > 1 else { return }
-            // Direct manipulation: the native thumb follows the finger 1:1, so the content
-            // travels scaledH/boundsH screen points per point of thumb travel.
-            self.scrollbarDragBaseOffsetY += dy * scaledH / boundsH
-            let minOffsetY = -self.fingerScrollView.adjustedContentInset.top
+            let minOffsetY = -sv.adjustedContentInset.top
             let maxOffsetY = max(minOffsetY,
-                scaledH - self.fingerScrollView.bounds.height + self.fingerScrollView.adjustedContentInset.bottom)
+                scaledH - boundsH + sv.adjustedContentInset.bottom)
+            let track = max(1, maxOffsetY - minOffsetY)
+            // V203 (#2): exact 1:1 against the VISIBLE thumb. The thumb travels
+            // (boundsH - thumbH) while the content travels `track`, so the finger must
+            // move the content by dy * track/(boundsH - thumbH). The old `dy * scaledH /
+            // boundsH` approximation trailed the finger whenever the real indicator's
+            // length clamped differently ("sie folgt dem Input zu langsam").
+            let realThumbH = self.nativeVerticalScrollIndicatorViews().first?.bounds.height ?? 0
+            let thumbH = realThumbH > 2 ? realThumbH : max(40, boundsH * boundsH / scaledH)
+            let factor = track / max(1, boundsH - thumbH)
+            self.scrollbarDragBaseOffsetY += dy * factor
             let clampedY = max(minOffsetY, min(maxOffsetY, self.scrollbarDragBaseOffsetY))
             self.scrollbarDragBaseOffsetY = clampedY
-            self.fingerScrollView.contentOffset = CGPoint(
-                x: self.fingerScrollView.contentOffset.x, y: clampedY)
+            sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: clampedY)
             self.flashDocumentScrollIndicators()
         }
         scrollbarGrabStrip.onDragEnd = { [weak self] in
@@ -4117,7 +4124,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // A new tool always restores the dock, but its visibility is NOT saved.
         let barWasVisibleBeforeSwitch = !floatingBar.isHidden && !floatingHidden
-        if floatingHidden { floatingHidden = false; floatingBar.isHidden = false }
+        if floatingHidden {
+            floatingHidden = false
+            floatingBar.isHidden = false
+            floatingBar.alpha = 1 // V203 (#4): restore paths must fix alpha too.
+        }
         closePopover(animated: false)
         closePenPanel(animated: true)
         if let presented = window?.rootViewController?.presentedViewController {
@@ -14345,13 +14356,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.floatingBar.center = hidden ? self.offscreenCenter(for: self.floatingDock) :
                 self.dockCenter(self.floatingDock)
+            // V203 (#4): fade in lockstep with the slide — a show must never reveal an
+            // invisible bar that a previous reconcile left at `alpha = 0`.
+            self.floatingBar.alpha = hidden ? 0 : 1
         } completion: { _ in
             guard self.floatingVisibilityEpoch == epoch else { return }
             self.animatingFloatingVisibility = false
             // Only the most recent tap owns visibility and destination.
             self.floatingBar.isHidden = self.floatingHidden
+            self.floatingBar.alpha = self.floatingHidden ? 0 : 1
             self.floatingBar.center = self.floatingHidden ? self.offscreenCenter(for: self.floatingDock) :
                 self.dockCenter(self.floatingDock)
+            // V203 (#4): re-assert the FULL Bar-3 presentation from the single source of
+            // truth. The V201 `reconcileBar3Visibility()` writes `alpha = 0` when top bars
+            // hide/show, but every restore path only fixed `isHidden`/`center` — the
+            // stranded `alpha = 0` made Bar 3 invisible forever ("weg und nicht mehr
+            // öffnbar"). One reconcile after the slide keeps the three flags in lockstep.
+            self.reconcileBar3Visibility()
         }
     }
 
@@ -15021,6 +15042,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         panel.onHideTopBars = { [weak self] in
             self?.setTopBarsHidden(true, animated: true)
+        }
+        // V203 (#5d): "Seite in neuem Fenster öffnen" opens a real iPadOS window.
+        panel.onOpenInNewWindow = { [weak self] in
+            _ = OpenInNewWindow.request(documentID: self?.activeDocumentID,
+                                        pageIndex: targetPageIndex)
         }
         panel.onAddToOutline = { [weak self] in
             self?.promptAddToOutline(forPageAt: targetPageIndex)
@@ -18112,6 +18138,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             if isTopBarsHidden || tool == .lasso || (preparedTool != nil && !preparedTool!.hasEmptyDock) {
                 floatingBar.isHidden = true
+                // V203 (#4): hidden must mean invisible — never strand a stray alpha.
+                if !animatingFloatingVisibility && !animatingTopBarsHidden && !animatingReadOnlyMode {
+                    floatingBar.alpha = 0
+                }
+            } else if !floatingBar.isHidden, floatingBar.alpha < 0.01,
+                      !animatingFloatingVisibility && !animatingTopBarsHidden && !animatingReadOnlyMode {
+                // V203 (#4): self-heal any remaining "Bar 3 da aber unsichtbar" leak.
+                floatingBar.alpha = 1
             }
         }
         if !animatingTimerBar {
@@ -20776,6 +20810,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             scrollbarGrabStrip.isUserInteractionEnabled = false
             return
         }
+        // V203 (#2): when the REAL indicator is on screen, glue the strip to its actual
+        // frame — the old formula track the system thumb imperfectly (insets/rounding),
+        // so the drag felt like the scrollbar was "zu langsam hinter dem Input".
+        if let ind = nativeVerticalScrollIndicatorViews().first {
+            let f = ind.convert(ind.bounds, to: self)
+            if f.height > 4, f.width < 60, f.maxX > canvasRect.maxX - 60 {
+                scrollbarGrabStrip.frame = CGRect(
+                    x: canvasRect.maxX - 22, y: max(canvasRect.minY, f.minY - 10),
+                    width: 22, height: min(canvasRect.height, f.height + 20))
+                let indicatorVisible = CACurrentMediaTime() < scrollIndicatorVisibleUntil
+                scrollbarGrabStrip.isHidden = !indicatorVisible
+                scrollbarGrabStrip.isUserInteractionEnabled = indicatorVisible
+                return
+            }
+        }
         // V201 (#2): the strip ONLY covers the native thumb's band ("soll nur reagieren,
         // wenn man sie sieht" — never the full right edge). Thumb geometry mirrors
         // UIScrollView: min 40 pt tall, position proportional to the content offset.
@@ -20822,15 +20871,38 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// subview) gets thicker while the thumb band is held/dragged and returns to its exact
     /// original shape afterwards. The V201 fake capsule overlay is gone — the user wants the
     /// Apple scrollbar itself to thicken ("es soll die Apple-Scrollbar sein").
+    /// V203 (#2): the REAL Apple scroll indicator views. The V202 direct-subview class-name
+    /// search missed them on some systems ("beim Gedrückthalten wird sie nicht dicker"),
+    /// so this scans recursively by class name AND falls back to the geometry of a thin,
+    /// tall bar glued to the trailing edge of the viewport.
+    private func nativeVerticalScrollIndicatorViews() -> [UIView] {
+        var byClass: [UIView] = []
+        var byGeometry: [UIView] = []
+        var stack: [UIView] = fingerScrollView.subviews
+        while let v = stack.popLast() {
+            stack.append(contentsOf: v.subviews)
+            let cls = String(describing: type(of: v))
+            guard v.bounds.height > v.bounds.width, v.bounds.height >= 24 else { continue }
+            if cls.contains("ScrollIndicator") {
+                byClass.append(v)
+                continue
+            }
+            // Geometry fallback: a thin vertical sliver hugging the right viewport edge.
+            if v.bounds.width <= 14, v.bounds.height >= 40 {
+                let f = v.convert(v.bounds, to: self)
+                if f.maxX >= canvasRect.maxX - 34, f.width < 40 {
+                    byGeometry.append(v)
+                }
+            }
+        }
+        return byClass.isEmpty ? byGeometry : byClass
+    }
+
     private func setNativeScrollbarIndicatorThickened(_ thick: Bool) {
-        for sub in fingerScrollView.subviews {
-            let cls = String(describing: type(of: sub))
-            guard cls.contains("ScrollIndicator") else { continue }
-            // Only the vertical indicator thickens horizontally (width grows).
-            guard sub.bounds.height >= sub.bounds.width else { continue }
-            let target: CGAffineTransform = thick
-                ? CGAffineTransform(scaleX: 2.3, y: 1.0)
-                : .identity
+        let target: CGAffineTransform = thick
+            ? CGAffineTransform(scaleX: 2.3, y: 1.0)
+            : .identity
+        for sub in nativeVerticalScrollIndicatorViews() {
             guard sub.transform != target else { continue }
             UIView.animate(
                 withDuration: thick ? 0.22 : 0.30, delay: 0,
@@ -20867,6 +20939,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if isZoomViewActive { syncZoomOverviewOverlay() }
         // V197 (#5): keep the Apple scrollbar in sync + visible during owned navigation.
         flashDocumentScrollIndicators()
+        // V203 (#1a): owned zoom application bypasses `scrollViewDidZoom` (the frame is
+        // applied with actions disabled), so the decode-quality hook from V202 (#1a) never
+        // fired during pinch zoom ("die Qualität ist nicht wirklich besser geworden").
+        syncZoomPixelDemand()
         // V197 (#5): fill in stub pages that just scrolled into view.
         ensureVisiblePagesLoaded()
         CATransaction.commit()
@@ -37067,6 +37143,20 @@ extension NotebookView: UITextViewDelegate {
     }
 
 
+    /// V203 (#1): coalesce the per-page sidebar refreshes that lazy loading fires. Without
+    /// this, N loaded pages produced N full `update()` passes in one burst (thumb warm walks,
+    /// card refreshes, relayouts) and the sidebar visibly glitched while scrolling.
+    private var pagesSidebarRefreshPending = false
+    private func schedulePagesSidebarRefresh() {
+        guard !pagesSidebarRefreshPending else { return }
+        pagesSidebarRefreshPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self else { return }
+            self.pagesSidebarRefreshPending = false
+            self.refreshPagesSidebar()
+        }
+    }
+
     /// V197 (#5): swaps a freshly loaded page's content in. Ink the user drew on the stub before
     /// it arrived stays ON TOP of the loaded content, and such merges are re-marked dirty so the
     /// combined page is persisted.
@@ -37109,7 +37199,8 @@ extension NotebookView: UITextViewDelegate {
         }
         // V202 (#1b): a lazily filled page's sidebar thumb (white stub) must re-render once
         // the content lands — the revision bump changes the thumb cache key.
-        refreshPagesSidebar()
+        // V203 (#1): debounced — load bursts must not produce one sidebar update per page.
+        schedulePagesSidebarRefresh()
     }
 
     /// V190 (#13): Opens a notebook from the Home screen.
@@ -38310,6 +38401,12 @@ extension NotebookView: UITextViewDelegate {
         }
         panel.onCloseOthers = { [weak self] in
             self?.closeOtherBar1Tabs(keeping: tabID)
+        }
+        // V203 (#5d): "In neuem Fenster öffnen" opens a real iPadOS window with this tab's document.
+        panel.onOpenInNewWindow = { [weak self] in
+            guard let self,
+                  let targetIdx = self.bar1Tabs.firstIndex(where: { $0.id == tabID }) else { return }
+            _ = OpenInNewWindow.request(documentID: self.bar1Tabs[targetIdx].documentID)
         }
         panel.onLiveTitleChange = { [weak self] newTitle in
             guard let self,
