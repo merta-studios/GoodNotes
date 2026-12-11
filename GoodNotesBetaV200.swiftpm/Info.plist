@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDisplayName</key>
+	<string>GoodNotes Advanced</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>Letzte Fotos im Bilder-Werkzeug anzeigen und in Notizen einfügen.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>

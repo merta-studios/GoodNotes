@@ -1823,8 +1823,14 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
             width: starIconSide,
             height: starIconSide
         )
-        selectBadgeView.frame = CGRect(x: starX + 2, y: starY + 2, width: 24, height: 24)
-        selectionCheckBadge.frame = selectBadgeView.frame
+        // V200 (#5g): multi-select badges sit at the BOTTOM CENTER of the cell (not
+        // top-right) and are slightly larger ("unten in der mitte" / "ein bisschen größer").
+        let selectBadgeSide: CGFloat = 30
+        let selectBadgeFrame = CGRect(x: (bounds.width - selectBadgeSide) * 0.5,
+                                      y: bounds.height - selectBadgeSide - 9,
+                                      width: selectBadgeSide, height: selectBadgeSide)
+        selectBadgeView.frame = selectBadgeFrame
+        selectionCheckBadge.frame = selectBadgeFrame
 
         // V190 (#9): Entire lower region across the FULL folder width is tappable regardless of
         // name length; text wraps up to 2 lines cleanly with static-color downward chevron.
@@ -1870,7 +1876,8 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         let pressed = isIconPressed || isMetaPressed
         let apply = { self.cellPressOverlay.alpha = pressed ? 1 : 0 }
         if animated && !pressed {
-            UIView.animate(withDuration: 0.12, delay: 0,
+            // V200 (#5b): SMOOTH fade-out (0.16 s) instead of the 1 ms flicker.
+            UIView.animate(withDuration: 0.16, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
         } else {
             apply()
@@ -1880,9 +1887,29 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     /// V199 (#5b): clear any lingering press state immediately (open/menu transitions must
     /// never carry the grey background along).
     func clearPressedState() {
+        pressFadeWork?.cancel()
         isIconPressed = false
         isMetaPressed = false
         cellPressOverlay.alpha = 0
+    }
+
+    /// V200 (#5b/d): the press background STAYS visible through a normal tap and then fades
+    /// out smoothly — a quick tap used to clear it instantly (invisible), only long-presses
+    /// showed it at all ("nur bei langdruck").
+    private var pressFadeWork: DispatchWorkItem?
+    fileprivate func schedulePressFade(after delay: TimeInterval) {
+        pressFadeWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.isIconPressed = false
+            self.isMetaPressed = false
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.cellPressOverlay.alpha = 0
+            }
+        }
+        pressFadeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     @objc private func iconTouchDown() {
@@ -1909,8 +1936,10 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     }
 
     @objc private func iconTapped() {
-        clearPressedState() // V199 (#5b)
-        refreshUnifiedAppearance(animated: false)
+        // V200 (#5d): press stays visible through the click, then smooth-fades (does NOT
+        // linger — the notebook-cell "bleiben bis offen" behaviour is explicitly NOT wanted
+        // for folders).
+        schedulePressFade(after: 0.22)
         HomePencilHaptics.tap(in: self, strong: !isSelectionMode)
         if isSelectionMode {
             onToggleSelect?(folder)
@@ -1937,8 +1966,8 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     }
 
     @objc private func metaTapped() {
-        clearPressedState() // V199 (#5b)
-        refreshUnifiedAppearance(animated: false)
+        // V200 (#5d): same as iconTapped — visible click press, smooth fade-out.
+        schedulePressFade(after: 0.22)
         HomePencilHaptics.tap(in: metaControl)
         if isSelectionMode {
             onToggleSelect?(folder)
@@ -1997,8 +2026,13 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     func dragInteraction(_ interaction: UIDragInteraction, previewForLifting item: UIDragItem, session: UIDragSession) -> UITargetedDragPreview? {
         if item.previewProvider != nil { return nil }
         // V190 (#9): Dragging a folder lifts icon + text + chevron TOGETHER as one unit!
+        // V200 (#5e): OWN lift look — soft rounded silhouette with a real shadow instead of
+        // Apple's default lift-ghost ("Apple Lift Animation durch eigene ersetzen").
         let params = UIDragPreviewParameters()
         params.backgroundColor = .clear
+        let r = bounds.insetBy(dx: -4, dy: -4)
+        params.visiblePath = UIBezierPath(roundedRect: r, cornerRadius: 18)
+        params.shadowPath = UIBezierPath(roundedRect: r, cornerRadius: 18)
         return UITargetedDragPreview(view: self, parameters: params)
     }
 
@@ -2796,8 +2830,14 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
             width: starIconSide,
             height: starIconSide
         )
-        selectBadgeView.frame = CGRect(x: starX + 2, y: starY + 2, width: 24, height: 24)
-        selectionCheckBadge.frame = selectBadgeView.frame
+        // V200 (#5g): multi-select badges sit at the BOTTOM CENTER of the cell (not
+        // top-right) and are slightly larger ("unten in der mitte" / "ein bisschen größer").
+        let selectBadgeSide: CGFloat = 30
+        let selectBadgeFrame = CGRect(x: (bounds.width - selectBadgeSide) * 0.5,
+                                      y: bounds.height - selectBadgeSide - 9,
+                                      width: selectBadgeSide, height: selectBadgeSide)
+        selectBadgeView.frame = selectBadgeFrame
+        selectionCheckBadge.frame = selectBadgeFrame
 
         // Full-width lower tap region across the entire card width
         let metaTop = padTop + previewAreaH + 8
@@ -2841,7 +2881,8 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         let pressed = isPreviewPressed || isMetaPressed
         let apply = { self.cellPressOverlay.alpha = pressed ? 1 : 0 }
         if animated && !pressed {
-            UIView.animate(withDuration: 0.12, delay: 0,
+            // V200 (#5b): SMOOTH fade-out (0.16 s) instead of the 1 ms flicker.
+            UIView.animate(withDuration: 0.16, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
         } else {
             apply()
@@ -2850,9 +2891,28 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
 
     /// V199 (#5b): clear any lingering press state immediately.
     func clearPressedState() {
+        pressFadeWork?.cancel()
         isPreviewPressed = false
         isMetaPressed = false
         cellPressOverlay.alpha = 0
+    }
+
+    /// V200 (#5c): the press background STAYS until the document is open (smooth fade after
+    /// the open transition) — V199 cleared it instantly on tap (user-reversed).
+    private var pressFadeWork: DispatchWorkItem?
+    fileprivate func schedulePressFade(after delay: TimeInterval) {
+        pressFadeWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.isPreviewPressed = false
+            self.isMetaPressed = false
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.cellPressOverlay.alpha = 0
+            }
+        }
+        pressFadeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
     @objc private func previewTouchDown() {
         isPreviewPressed = true
@@ -2875,8 +2935,10 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         }
     }
     @objc private func previewTapped() {
-        clearPressedState() // V199 (#5b): grey background is GONE the moment the tap fires.
-        refreshUnifiedAppearance(animated: false)
+        // V200 (#5c) — V199-UMKEHRUNG: the press background STAYS until the document is open
+        // ("Der Klick Hintergrund soll da bleiben bis das Dokument offen ist"). Safety fade
+        // after the open transition completes. Selection toggles just fade shortly after.
+        schedulePressFade(after: isSelectionMode ? 0.22 : 1.4)
         HomePencilHaptics.tap(in: previewShadowHost)
         if isSelectionMode {
             onToggleSelect?(document)
@@ -2899,8 +2961,8 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         refreshUnifiedAppearance(animated: true)
     }
     @objc private func metaTapped() {
-        clearPressedState() // V199 (#5b)
-        refreshUnifiedAppearance(animated: false)
+        // V200 (#5d): visible click press with smooth fade-out (menu opens above it).
+        schedulePressFade(after: 0.22)
         HomePencilHaptics.tap(in: metaControl)
         if isSelectionMode {
             onToggleSelect?(document)
@@ -2949,8 +3011,13 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
 
     func dragInteraction(_ interaction: UIDragInteraction, previewForLifting item: UIDragItem, session: UIDragSession) -> UITargetedDragPreview? {
         if item.previewProvider != nil { return nil }
+        // V200 (#5e): OWN lift look — soft rounded silhouette with a real shadow instead of
+        // Apple's default lift-ghost.
         let params = UIDragPreviewParameters()
         params.backgroundColor = .clear
+        let r = bounds.insetBy(dx: -4, dy: -4)
+        params.visiblePath = UIBezierPath(roundedRect: r, cornerRadius: 18)
+        params.shadowPath = UIBezierPath(roundedRect: r, cornerRadius: 18)
         return UITargetedDragPreview(view: self, parameters: params)
     }
 

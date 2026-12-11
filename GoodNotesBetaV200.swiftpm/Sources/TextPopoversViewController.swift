@@ -5389,6 +5389,7 @@ final class SettingsModalOverlayView: UIView {
         case stylusTools
         case language
         case help
+        case templatesManage
 
         var title: String {
             switch self {
@@ -5406,6 +5407,7 @@ final class SettingsModalOverlayView: UIView {
             case .stylusTools: return "Stiftwerkzeuge"
             case .language: return "Sprache"
             case .help: return "Hilfe"
+            case .templatesManage: return "Vorlagen verwalten"
             }
         }
     }
@@ -5434,6 +5436,11 @@ final class SettingsModalOverlayView: UIView {
     private let rootManageTemplatesButton = RoundedActionButton(frame: .zero)
     private let rootDividerCoverTemplates = UIView()
     private let rootManageCoverTemplatesButton = RoundedActionButton(frame: .zero)
+    // V200 (#9): "Vorlagen verwalten" sub-menu (Papier / Umschlag).
+    private let templatesManageScroll = BubbleScrollView()
+    private let templatesPaperButton = RoundedActionButton(frame: .zero)
+    private let templatesCoverDivider = UIView()
+    private let templatesCoverButton = RoundedActionButton(frame: .zero)
     private let rootDivider2 = UIView()
     private let rootLanguageButton = RoundedActionButton(frame: .zero)
     private let rootOtherSectionLabel = UILabel()
@@ -5859,7 +5866,8 @@ final class SettingsModalOverlayView: UIView {
         for scroll in [rootScroll, languageScroll, helpScroll,
                        docEditScroll, toolbarScroll, lassoScroll,
                        stylusScroll, sensitivityScroll, hoverPreviewScroll, doubleTapScroll, squeezeScroll,
-                       paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll] {
+                       paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll,
+                       templatesManageScroll] {
             scroll.showsVerticalScrollIndicator = true
             scroll.showsHorizontalScrollIndicator = false
             scroll.alwaysBounceVertical = true
@@ -5889,13 +5897,14 @@ final class SettingsModalOverlayView: UIView {
 
         // V187 (#10) / V191 (#19): Directly under "Eingabestift" — manage Paper & Cover templates.
         configureGroupedButton(rootManageTemplatesButton,
-                               title: "Papiervorlagen verwalten",
+                               title: "Vorlagen verwalten",
                                showsArrow: true,
                                maskedCorners: [])
-        rootManageTemplatesButton.addTarget(self, action: #selector(manageTemplatesTapped(_:)), for: .touchUpInside)
+        rootManageTemplatesButton.addTarget(self, action: #selector(openTemplatesManageSubpage), for: .touchUpInside)
         rootScroll.addSubview(rootManageTemplatesButton)
 
         rootDividerCoverTemplates.backgroundColor = AppTheme.border
+        rootDividerCoverTemplates.isHidden = true
         rootScroll.addSubview(rootDividerCoverTemplates)
 
         configureGroupedButton(rootManageCoverTemplatesButton,
@@ -5903,7 +5912,27 @@ final class SettingsModalOverlayView: UIView {
                                showsArrow: true,
                                maskedCorners: [])
         rootManageCoverTemplatesButton.addTarget(self, action: #selector(manageCoverTemplatesTapped(_:)), for: .touchUpInside)
+        rootManageCoverTemplatesButton.isHidden = true
         rootScroll.addSubview(rootManageCoverTemplatesButton)
+
+        // V200 (#9): "Vorlagen verwalten" sub-menu content (Papier / Umschlag).
+        configureGroupedButton(templatesPaperButton,
+                               title: "Papiervorlagen verwalten",
+                               showsArrow: true,
+                               maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
+        templatesPaperButton.addTarget(self, action: #selector(manageTemplatesTapped(_:)), for: .touchUpInside)
+        templatesManageScroll.addSubview(templatesPaperButton)
+
+        templatesCoverDivider.backgroundColor = AppTheme.border
+        templatesCoverDivider.isUserInteractionEnabled = false
+        templatesManageScroll.addSubview(templatesCoverDivider)
+
+        configureGroupedButton(templatesCoverButton,
+                               title: "Umschlag-Vorlagen verwalten",
+                               showsArrow: true,
+                               maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
+        templatesCoverButton.addTarget(self, action: #selector(manageCoverTemplatesTapped(_:)), for: .touchUpInside)
+        templatesManageScroll.addSubview(templatesCoverButton)
 
         rootDivider2.backgroundColor = AppTheme.border
         rootScroll.addSubview(rootDivider2)
@@ -6132,19 +6161,16 @@ final class SettingsModalOverlayView: UIView {
         stylusHoverDelayGroup.isUserInteractionEnabled = true
         stylusHoverDelayCard.addSubview(stylusHoverDelayGroup)
 
-        stylusHoverDelayTitle.text = "Verzögerung beim Wiedereinblenden"
-        stylusHoverDelayTitle.font = AppTheme.futuraDemi(15)
-        stylusHoverDelayTitle.textColor = AppTheme.ink
-        stylusHoverDelayTitle.adjustsFontSizeToFitWidth = true
-        stylusHoverDelayTitle.minimumScaleFactor = 0.8
-        stylusHoverDelayGroup.addSubview(stylusHoverDelayTitle)
-
+        // V200 (#9): the duplicate slider title ("Verzögerung beim Wiedereinblenden") is
+        // gone — the slider carries its own caption (the value line).
         stylusHoverDelaySlider.minimumValue = 0
         stylusHoverDelaySlider.maximumValue = 6
         stylusHoverDelaySlider.isContinuous = true
         stylusHoverDelaySlider.tintColor = AppTheme.selected
         stylusHoverDelaySlider.accessibilityLabel = "Verzögerung beim Wiedereinblenden"
         stylusHoverDelaySlider.addTarget(self, action: #selector(stylusHoverDelayChanged(_:)), for: .valueChanged)
+        stylusHoverDelaySlider.addTarget(self, action: #selector(stylusHoverDelayReleased(_:)),
+                                        for: [.touchUpInside, .touchUpOutside, .touchCancel])
         stylusHoverDelayGroup.addSubview(stylusHoverDelaySlider)
 
         stylusHoverDelayGroup.addSubview(stylusHoverDelayTicks)
@@ -6183,12 +6209,12 @@ final class SettingsModalOverlayView: UIView {
 
         // V199 (#7f): sub-menu content — THREE categories (not flat):
         // SICHTBARKEIT (master switch) / VERZÖGERUNG (slider) / DARSTELLUNG (Transparent).
-        for lbl in [hoverVisCategoryLabel, hoverDelayCategoryLabel, hoverLookCategoryLabel] {
+        // V200 (#9): NO "SICHTBARKEIT" title over the master switch anymore.
+        for lbl in [hoverDelayCategoryLabel, hoverLookCategoryLabel] {
             lbl.font = AppTheme.futuraDemi(11.5)
             lbl.textColor = AppTheme.muted
             hoverPreviewScroll.addSubview(lbl)
         }
-        hoverVisCategoryLabel.text = "SICHTBARKEIT"
         hoverDelayCategoryLabel.text = "VERZÖGERUNG"
         hoverLookCategoryLabel.text = "DARSTELLUNG"
 
@@ -7014,6 +7040,7 @@ final class SettingsModalOverlayView: UIView {
         case .stylusTools: return stylusToolsScroll
         case .language: return languageScroll
         case .help: return helpScroll
+        case .templatesManage: return templatesManageScroll
         }
     }
 
@@ -7124,7 +7151,8 @@ final class SettingsModalOverlayView: UIView {
         for scroll in [rootScroll, languageScroll, helpScroll,
                        docEditScroll, toolbarScroll, lassoScroll,
                        stylusScroll, sensitivityScroll, hoverPreviewScroll, doubleTapScroll, squeezeScroll,
-                       paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll] {
+                       paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll,
+                       templatesManageScroll] {
             if scroll.transform == .identity {
                 scroll.frame = bounds
             }
@@ -7136,11 +7164,11 @@ final class SettingsModalOverlayView: UIView {
         rootStylusButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
         rootDividerTemplates.frame = CGRect(x: pad, y: 20 + rowH * 2 - 0.5, width: listW, height: 0.6)
         rootManageTemplatesButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH * 2, width: listW, height: rowH))
-        rootDividerCoverTemplates.frame = CGRect(x: pad, y: 20 + rowH * 3 - 0.5, width: listW, height: 0.6)
-        rootManageCoverTemplatesButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH * 3, width: listW, height: rowH))
-        rootDivider2.frame = CGRect(x: pad, y: 20 + rowH * 4 - 0.5, width: listW, height: 0.6)
-        rootLanguageButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH * 4, width: listW, height: rowH))
-        rootOtherSectionLabel.frame = CGRect(x: pad + 12, y: 20 + rowH * 5 + 22, width: max(40, listW - 24), height: 18)
+        rootDividerCoverTemplates.isHidden = true
+        rootManageCoverTemplatesButton.isHidden = true
+        rootDivider2.frame = CGRect(x: pad, y: 20 + rowH * 3 - 0.5, width: listW, height: 0.6)
+        rootLanguageButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH * 3, width: listW, height: rowH))
+        rootOtherSectionLabel.frame = CGRect(x: pad + 12, y: 20 + rowH * 4 + 22, width: max(40, listW - 24), height: 18)
         let helpY = rootOtherSectionLabel.frame.maxY + 8
         rootHelpButton.setRestingFrame(CGRect(x: pad, y: helpY, width: listW, height: rowH))
         rootScroll.contentSize = CGSize(width: w, height: max(h + 1, helpY + rowH + 24))
@@ -7148,6 +7176,12 @@ final class SettingsModalOverlayView: UIView {
         // Sprache
         languageGermanButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
         languageScroll.contentSize = CGSize(width: w, height: max(h + 1, 20 + rowH + 24))
+
+        // V200 (#9): "Vorlagen verwalten" sub-menu (Papier / Umschlag).
+        templatesPaperButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
+        templatesCoverDivider.frame = CGRect(x: pad, y: 20 + rowH - 0.5, width: listW, height: 0.6)
+        templatesCoverButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
+        templatesManageScroll.contentSize = CGSize(width: w, height: max(h + 1, 20 + rowH * 2 + 24))
 
         // Hilfe
         helpResetButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
@@ -7343,7 +7377,7 @@ final class SettingsModalOverlayView: UIView {
             label.frame = CGRect(x: pad + 12, y: hvY, width: headerMaxW, height: hh)
             hvY += hh + 8
         }
-        hvHeader(hoverVisCategoryLabel)
+        // V200 (#9): the master switch card leads directly (no "SICHTBARKEIT" header).
         stylusHoverPreviewCard.frame = CGRect(x: pad, y: hvY, width: listW, height: switchRowH)
         let hoverTextW = max(80, listW - 17 - switchW - 28)
         stylusHoverPreviewLabel.frame = CGRect(x: 17, y: 0, width: hoverTextW, height: switchRowH)
@@ -7353,15 +7387,14 @@ final class SettingsModalOverlayView: UIView {
         hvY += switchRowH + 22
 
         hvHeader(hoverDelayCategoryLabel)
-        let hoverDelayBlockH: CGFloat = 118
+        // V200 (#9): value TOP LEFT (V199 had it centered below), no duplicate title row.
+        let hoverDelayBlockH: CGFloat = 92
         stylusHoverDelayCard.frame = CGRect(x: pad, y: hvY, width: listW, height: hoverDelayBlockH)
         stylusHoverDelayGroup.frame = CGRect(x: 0, y: 0, width: listW, height: hoverDelayBlockH)
-        stylusHoverDelayTitle.frame = CGRect(x: 17, y: 0, width: listW - 34, height: 28)
-        stylusHoverDelaySlider.frame = CGRect(x: 17, y: 26, width: listW - 34, height: 32)
-        stylusHoverDelayTicks.frame = CGRect(x: 17, y: 56, width: listW - 34, height: 9)
-        // V199 (#7d): the value sits UNDEN MITTIG below the ticks (was perceived top-left).
-        stylusHoverDelayValueLabel.frame = CGRect(x: 17, y: 82, width: listW - 34, height: 30)
-        stylusHoverDelayValueLabel.textAlignment = .center
+        stylusHoverDelayValueLabel.frame = CGRect(x: 17, y: 8, width: listW - 34, height: 18)
+        stylusHoverDelayValueLabel.textAlignment = .left
+        stylusHoverDelaySlider.frame = CGRect(x: 17, y: 30, width: listW - 34, height: 32)
+        stylusHoverDelayTicks.frame = CGRect(x: 17, y: 60, width: listW - 34, height: 9)
         hvY += hoverDelayBlockH + 22
 
         hvHeader(hoverLookCategoryLabel)
@@ -7604,6 +7637,11 @@ final class SettingsModalOverlayView: UIView {
         navigate(to: .lasso, forward: true)
     }
 
+    @objc private func openTemplatesManageSubpage() {
+        onInteraction?(rootManageTemplatesButton, rootManageTemplatesButton.wasPressedByPencil)
+        navigate(to: .templatesManage, forward: true)
+    }
+
     @objc private func openHoverPreviewSubpage() {
         onInteraction?(stylusHoverPreviewButton, stylusHoverPreviewButton.wasPressedByPencil)
         navigate(to: .hoverPreview, forward: true)
@@ -7722,8 +7760,9 @@ final class SettingsModalOverlayView: UIView {
     ]
 
     @objc private func stylusHoverDelayChanged(_ sender: UISlider) {
-        let idx = Int(sender.value.rounded())
-        sender.value = Float(idx)
+        // V200 (#9): the knob GLIDES with the finger — no snapping mid-drag ("der Slider
+        // soll gleiten und nicht springen"). Only the stored mode rounds to the step.
+        let idx = min(Self.hoverDelayCaptions.count - 1, max(0, Int(sender.value.rounded())))
         let caption = Self.hoverDelayCaptions[idx]
         // V199 (#7c): haptic tick on every step + soft ELASTIC value swap (no springy jump).
         if stylusHoverDelayValueLabel.text != caption {
@@ -7739,6 +7778,12 @@ final class SettingsModalOverlayView: UIView {
         }
         AppSettingsStore.shared.pencilHoverRevealDelayIndex = idx
         onInteraction?(sender, false)
+    }
+
+    /// V200 (#9): on release the knob settles smoothly onto the nearest step.
+    @objc private func stylusHoverDelayReleased(_ sender: UISlider) {
+        let idx = Float(min(Self.hoverDelayCaptions.count - 1, max(0, Int(sender.value.rounded()))))
+        sender.setValue(idx, animated: true)
     }
 
     @objc private func stylusHoverTranslucentChanged(_ sender: PencilSwitch) {

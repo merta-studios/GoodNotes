@@ -601,11 +601,19 @@ final class PageTemplateImageCache {
     }
 
     func store(_ image: UIImage, for id: UUID, persistToDisk: Bool = false) {
-        lock.lock()
-        variants[id, default: [:]][VariantClass.full.rawValue] = image
-        touchLocked(id, .full)
-        evictLRUIfNeededLocked()
-        lock.unlock()
+        // V200 (#1): giant FULL originals must NEVER stay in RAM — a 6144-px imported PDF
+        // page decodes to ~108 MB and a whole-document import piled them up until the app
+        // was killed (memory pressure, seconds after the loading overlay closed). Small
+        // images stay cached; anything bigger is persisted to disk and re-decoded on
+        // demand (`image(for:)` falls back to the disk decode for export).
+        let maxSide = max(image.size.width, image.size.height) * image.scale
+        if maxSide <= 2048 {
+            lock.lock()
+            variants[id, default: [:]][VariantClass.full.rawValue] = image
+            touchLocked(id, .full)
+            evictLRUIfNeededLocked()
+            lock.unlock()
+        }
         if persistToDisk, let dir = customDirURL, let data = image.pngData() {
             let url = dir.appendingPathComponent("\(id.uuidString).png")
             try? data.write(to: url, options: .atomic)
@@ -808,6 +816,35 @@ final class PageTemplateImageCache {
         if let full = variants[id]?[VariantClass.full.rawValue] { return full }
         if let screen = variants[id]?[VariantClass.screen.rawValue] { return screen }
         return variants[id]?[VariantClass.thumb.rawValue]
+    }
+
+    /// V200 (#1): prefetch the small variants (.thumb + .screen) of an asset into the cache so
+    /// scrolling/refreshing imported pages NEVER waits for a decode. Called right after an
+    /// import persisted the original to disk. Runs on the cache's decode queue.
+    func prefetchVariants(for id: UUID) {
+        for cls in [VariantClass.thumb, VariantClass.screen] {
+            let k = keyLocked(id, cls)
+            lock.lock()
+            if variants[id]?[cls.rawValue] != nil || inFlight[k] != nil {
+                lock.unlock()
+                continue
+            }
+            inFlight[k] = []
+            lock.unlock()
+            decodeQueue.async { [weak self] in
+                guard let self else { return }
+                let decoded = self.decodeVariant(id: id, cls: cls, requestPixel: cls.decodePixel)
+                self.lock.lock()
+                if let decoded {
+                    self.insertLocked(decoded, for: id, cls)
+                }
+                let waiters = self.inFlight.removeValue(forKey: k) ?? []
+                self.lock.unlock()
+                DispatchQueue.main.async {
+                    for waiter in waiters { waiter(decoded) }
+                }
+            }
+        }
     }
 
     /// ASYNC right-sized decode with SINGLE-FLIGHT per (id, class): concurrent requests for
@@ -1929,6 +1966,14 @@ final class PageTemplateBackgroundView: UIView {
                 // immediately so the old page's image/grid never flashes during async redraw.
                 layer.contents = nil
                 if template.isImported {
+                    // V200 (#1): when the page's background ASSET changes, drop the old
+                    // page's bitmap immediately — the V199 "never blank" rule kept the
+                    // previously focused page's background visible while the new one
+                    // decoded ("Seiten flackern mit alten, fokussierten Hintergründen").
+                    if oldValue.importedImageID != template.importedImageID {
+                        importedImageView.image = nil
+                        importedLoadedPixelWidth = 0
+                    }
                     importedImageView.frame = bounds
                     importedImageView.isHidden = false
                     refreshImportedImage()
