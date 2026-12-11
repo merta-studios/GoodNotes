@@ -240,6 +240,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         settingsButton.accessibilityLabel = "Einstellungen"
         settingsButton.addTarget(self, action: #selector(settingsTapped), for: .touchUpInside)
         settingsPillContainer.addSubview(settingsButton)
+        settingsButton.pressScaleView = settingsPillContainer
         addSubview(settingsPillContainer)
 
         // Normal lower toolbar host ("Dokumente" + horizontally scrollable pills).
@@ -276,6 +277,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         searchCompactButton.isHidden = true
         searchCompactButton.addTarget(self, action: #selector(searchCompactTapped), for: .touchUpInside)
         searchPillContainer.addSubview(searchCompactButton)
+        searchCompactButton.pressScaleView = searchPillContainer
         toolbarScrollView.addSubview(searchPillContainer)
 
         // Functional `Auswählen` pill.
@@ -283,18 +285,21 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         selectButton.accessibilityLabel = "Auswählen"
         selectButton.addTarget(self, action: #selector(enterSelectionModeTapped), for: .touchUpInside)
         selectPillContainer.addSubview(selectButton)
+        selectButton.pressScaleView = selectPillContainer
         toolbarScrollView.addSubview(selectPillContainer)
 
         configureGlassPill(container: filterPillContainer, storage: &filterGlassView, cornerRadius: 21)
         filterButton.accessibilityLabel = "Filter: \(selectedFilter.rawValue)"
         filterButton.addTarget(self, action: #selector(filterTapped), for: .touchUpInside)
         filterPillContainer.addSubview(filterButton)
+        filterButton.pressScaleView = filterPillContainer
         toolbarScrollView.addSubview(filterPillContainer)
 
         configureGlassPill(container: newPillContainer, storage: &newGlassView, cornerRadius: 21)
         newButton.accessibilityLabel = "Neu"
         newButton.addTarget(self, action: #selector(newTapped), for: .touchUpInside)
         newPillContainer.addSubview(newButton)
+        newButton.pressScaleView = newPillContainer
         toolbarScrollView.addSubview(newPillContainer)
 
         // V191 (#12): Selection mode toolbar (crossfades cleanly over normalToolbarHost).
@@ -308,6 +313,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         selectAllButton.accessibilityLabel = "Alle auswählen"
         selectAllButton.addTarget(self, action: #selector(toggleSelectAllTapped), for: .touchUpInside)
         selectAllPillContainer.addSubview(selectAllButton)
+        selectAllButton.pressScaleView = selectAllPillContainer
         selectionToolbarHost.addSubview(selectAllPillContainer)
 
         selectionCountLabel.font = AppTheme.futuraDemi(14.5)
@@ -325,18 +331,21 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         selCopyButton.accessibilityLabel = "Auswahl kopieren"
         selCopyButton.addTarget(self, action: #selector(copySelectionTapped), for: .touchUpInside)
         selCopyPillContainer.addSubview(selCopyButton)
+        selCopyButton.pressScaleView = selCopyPillContainer
         selectionActionsScroll.addSubview(selCopyPillContainer)
 
         configureGlassPill(container: selMovePillContainer, storage: &selMoveGlassView, cornerRadius: 21)
         selMoveButton.accessibilityLabel = "Auswahl bewegen"
         selMoveButton.addTarget(self, action: #selector(moveSelectionTapped), for: .touchUpInside)
         selMovePillContainer.addSubview(selMoveButton)
+        selMoveButton.pressScaleView = selMovePillContainer
         selectionActionsScroll.addSubview(selMovePillContainer)
 
         configureGlassPill(container: selDeletePillContainer, storage: &selDeleteGlassView, cornerRadius: 21)
         selDeleteButton.accessibilityLabel = "In den Papierkorb"
         selDeleteButton.addTarget(self, action: #selector(deleteSelectionTapped), for: .touchUpInside)
         selDeletePillContainer.addSubview(selDeleteButton)
+        selDeleteButton.pressScaleView = selDeletePillContainer
         selectionActionsScroll.addSubview(selDeletePillContainer)
 
         configureGlassPill(container: selDonePillContainer, storage: &selDoneGlassView, cornerRadius: 21)
@@ -344,6 +353,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         selDoneButton.accessibilityLabel = "Auswahl beenden"
         selDoneButton.addTarget(self, action: #selector(exitSelectionModeTapped), for: .touchUpInside)
         selDonePillContainer.addSubview(selDoneButton)
+        selDoneButton.pressScaleView = selDonePillContainer
         selectionToolbarHost.addSubview(selDonePillContainer)
 
         // Folder stage (horizontally clipped only inside generous bounds so GlassBackButton shadow is never cut off!).
@@ -514,8 +524,11 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         let pillBg = dark
             ? UIColor(red: 0.155, green: 0.162, blue: 0.174, alpha: 0.84)
             : UIColor(red: 0.955, green: 0.962, blue: 0.960, alpha: 0.88)
+        // V202 (#3c): the option pills' backgrounds must be RECOGNIZABLE again
+        // ("die Hintergründe der verschiedenen Optionen sind nicht mehr zu erkennen") —
+        // the V201 glass tint was nearly invisible over the white sheet.
         let pillBorder = (dark ? UIColor.white : UIColor.black)
-            .withAlphaComponent(dark ? 0.17 : 0.08).cgColor
+            .withAlphaComponent(dark ? 0.24 : 0.15).cgColor
         let allGlass: [UIVisualEffectView] = [
             settingsGlassView, searchGlassView, selectGlassView, filterGlassView, newGlassView,
             selectAllGlassView, selCopyGlassView, selMoveGlassView, selDeleteGlassView, selDoneGlassView,
@@ -524,9 +537,11 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
             gv.overrideUserInterfaceStyle = style
             gv.effect = makeAdaptiveGlassEffect()
             if #available(iOS 26.0, *) {
+                // V202 (#3c): stronger tint so the Liquid-Glass pill is a clearly visible
+                // rounded surface, not an invisible wash over the sheet.
                 gv.backgroundColor = dark
-                    ? UIColor(white: 0.14, alpha: 0.52)
-                    : UIColor(white: 0.98, alpha: 0.46)
+                    ? UIColor(white: 0.14, alpha: 0.82)
+                    : UIColor(white: 0.98, alpha: 0.88)
             } else {
                 gv.backgroundColor = pillBg
             }
@@ -1618,53 +1633,9 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         toolbarScrollView.alwaysBounceHorizontal = totalStripW > stripAvailW + 1
         toolbarScrollView.clipsToBounds = totalStripW > stripAvailW + 1
 
-        // V191 (#12): Selection mode toolbar layout (left select-all, center count + actions scroll, far right green ✓).
-        let compactSel = w < 690
-        selectAllButton.isIconOnly = w < 450
-        let allW: CGFloat = selectAllButton.isIconOnly ? pillH : selectAllButton.fullPreferredWidth
-        selectAllPillContainer.frame = CGRect(x: sidePad, y: 0, width: allW, height: pillH)
-        selectAllGlassView?.frame = selectAllPillContainer.bounds
-        selectAllButton.frame = selectAllPillContainer.bounds
-
-        selDonePillContainer.frame = CGRect(x: w - sidePad - pillH, y: 0, width: pillH, height: pillH)
-        selDoneGlassView?.frame = selDonePillContainer.bounds
-        selDoneButton.frame = selDonePillContainer.bounds
-
-        let showCountText = w >= 540
-        selectionCountLabel.isHidden = !showCountText
-        let countX = selectAllPillContainer.frame.maxX + 12
-        let countFitW = showCountText
-            ? min(136, ceil(selectionCountLabel.sizeThatFits(CGSize(width: 160, height: pillH)).width) + 4)
-            : 0
-        selectionCountLabel.frame = CGRect(x: countX, y: 0, width: countFitW, height: pillH)
-
-        selCopyButton.isIconOnly = compactSel
-        selMoveButton.isIconOnly = compactSel
-        selDeleteButton.isIconOnly = compactSel
-        let sCopyW: CGFloat = compactSel ? pillH : selCopyButton.fullPreferredWidth
-        let sMoveW: CGFloat = compactSel ? pillH : selMoveButton.fullPreferredWidth
-        let sDelW: CGFloat = compactSel ? pillH : selDeleteButton.fullPreferredWidth
-        let selActTotalW = sCopyW + pillGap + sMoveW + pillGap + sDelW
-
-        let selActX = (showCountText ? selectionCountLabel.frame.maxX : selectAllPillContainer.frame.maxX) + 10
-        let selActAvailW = max(44, selDonePillContainer.frame.minX - 10 - selActX)
-        selectionActionsScroll.frame = CGRect(x: selActX, y: 0, width: selActAvailW, height: pillH)
-        var sx = max(0, selActAvailW - selActTotalW)
-        selCopyPillContainer.frame = CGRect(x: sx, y: 0, width: sCopyW, height: pillH)
-        selCopyGlassView?.frame = selCopyPillContainer.bounds
-        selCopyButton.frame = selCopyPillContainer.bounds
-        sx += sCopyW + pillGap
-        selMovePillContainer.frame = CGRect(x: sx, y: 0, width: sMoveW, height: pillH)
-        selMoveGlassView?.frame = selMovePillContainer.bounds
-        selMoveButton.frame = selMovePillContainer.bounds
-        sx += sMoveW + pillGap
-        selDeletePillContainer.frame = CGRect(x: sx, y: 0, width: sDelW, height: pillH)
-        selDeleteGlassView?.frame = selDeletePillContainer.bounds
-        selDeleteButton.frame = selDeletePillContainer.bounds
-        selectionActionsScroll.contentSize = CGSize(width: max(selActAvailW, selActTotalW), height: pillH)
-        selectionActionsScroll.isScrollEnabled = selActTotalW > selActAvailW + 1
-        selectionActionsScroll.alwaysBounceHorizontal = selActTotalW > selActAvailW + 1
-        selectionActionsScroll.clipsToBounds = selActTotalW > selActAvailW + 1
+        // V202 (#3b): the selection toolbar lays itself out in its OWN method so selection
+        // changes animate only the pills (never the whole Home screen).
+        layoutSelectionToolbarContent()
 
         // Folder clip & stage below toolbar (extra top buffer keeps `GlassBackButton` & its shadow 100% unclipped!).
         let stageTop = toolbarY + pillH + 2
@@ -1769,6 +1740,65 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
 
     // MARK: - V191 (#12 & #14): Selection Mode (`Auswählen`), Multi-Drag Batch & Square Tree "Bewegen"
 
+    /// V202 (#3b): selection toolbar layout as its own unit. Running the FULL-screen
+    /// `layoutIfNeeded` on every selection change animated the whole Home ("Auswahlen
+    /// flackert beim Öffnen") — only these pills ever move when the count text changes.
+    private func layoutSelectionToolbarContent() {
+        let w = selectionToolbarHost.bounds.width
+        let pillH = selectionToolbarHost.bounds.height
+        guard w > 1, pillH > 1 else { return }
+        let pillGap: CGFloat = 9
+        let sidePad: CGFloat = w >= 900 ? 44 : (w >= 660 ? 30 : 18)
+
+        // V191 (#12): Selection mode toolbar layout (left select-all, center count + actions scroll, far right green ✓).
+        let compactSel = w < 690
+        selectAllButton.isIconOnly = w < 450
+        let allW: CGFloat = selectAllButton.isIconOnly ? pillH : selectAllButton.fullPreferredWidth
+        selectAllPillContainer.frame = CGRect(x: sidePad, y: 0, width: allW, height: pillH)
+        selectAllGlassView?.frame = selectAllPillContainer.bounds
+        selectAllButton.frame = selectAllPillContainer.bounds
+
+        selDonePillContainer.frame = CGRect(x: w - sidePad - pillH, y: 0, width: pillH, height: pillH)
+        selDoneGlassView?.frame = selDonePillContainer.bounds
+        selDoneButton.frame = selDonePillContainer.bounds
+
+        let showCountText = w >= 540
+        selectionCountLabel.isHidden = !showCountText
+        let countX = selectAllPillContainer.frame.maxX + 12
+        let countFitW = showCountText
+            ? min(136, ceil(selectionCountLabel.sizeThatFits(CGSize(width: 160, height: pillH)).width) + 4)
+            : 0
+        selectionCountLabel.frame = CGRect(x: countX, y: 0, width: countFitW, height: pillH)
+
+        selCopyButton.isIconOnly = compactSel
+        selMoveButton.isIconOnly = compactSel
+        selDeleteButton.isIconOnly = compactSel
+        let sCopyW: CGFloat = compactSel ? pillH : selCopyButton.fullPreferredWidth
+        let sMoveW: CGFloat = compactSel ? pillH : selMoveButton.fullPreferredWidth
+        let sDelW: CGFloat = compactSel ? pillH : selDeleteButton.fullPreferredWidth
+        let selActTotalW = sCopyW + pillGap + sMoveW + pillGap + sDelW
+
+        let selActX = (showCountText ? selectionCountLabel.frame.maxX : selectAllPillContainer.frame.maxX) + 10
+        let selActAvailW = max(44, selDonePillContainer.frame.minX - 10 - selActX)
+        selectionActionsScroll.frame = CGRect(x: selActX, y: 0, width: selActAvailW, height: pillH)
+        var sx = max(0, selActAvailW - selActTotalW)
+        selCopyPillContainer.frame = CGRect(x: sx, y: 0, width: sCopyW, height: pillH)
+        selCopyGlassView?.frame = selCopyPillContainer.bounds
+        selCopyButton.frame = selCopyPillContainer.bounds
+        sx += sCopyW + pillGap
+        selMovePillContainer.frame = CGRect(x: sx, y: 0, width: sMoveW, height: pillH)
+        selMoveGlassView?.frame = selMovePillContainer.bounds
+        selMoveButton.frame = selMovePillContainer.bounds
+        sx += sMoveW + pillGap
+        selDeletePillContainer.frame = CGRect(x: sx, y: 0, width: sDelW, height: pillH)
+        selDeleteGlassView?.frame = selDeletePillContainer.bounds
+        selDeleteButton.frame = selDeletePillContainer.bounds
+        selectionActionsScroll.contentSize = CGSize(width: max(selActAvailW, selActTotalW), height: pillH)
+        selectionActionsScroll.isScrollEnabled = selActTotalW > selActAvailW + 1
+        selectionActionsScroll.alwaysBounceHorizontal = selActTotalW > selActAvailW + 1
+        selectionActionsScroll.clipsToBounds = selActTotalW > selActAvailW + 1
+    }
+
     private func setSelectionMode(_ enabled: Bool, animated: Bool) {
         guard isSelectionMode != enabled else { return }
         dismissPopovers(animated: false)
@@ -1785,7 +1815,9 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
             cell.isSelectionMode = enabled
             cell.isMultiSelected = false
         }
-        updateSelectionToolbarState()
+        // V202 (#3b): lay the toolbar out NOW (not animated) — the old code ran a spring
+        // relayout and then the crossfade (two competing animations = the entry flicker).
+        updateSelectionToolbarState(animated: false)
         setNeedsLayout()
 
         if enabled {
@@ -1844,7 +1876,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         updateSelectionToolbarState()
     }
 
-    private func updateSelectionToolbarState() {
+    private func updateSelectionToolbarState(animated: Bool = true) {
         let visibleFolderIDs = Set(cellByID.keys)
         let visibleDocIDs = Set(docCellByID.keys)
         selectedFolderIDs.formIntersection(visibleFolderIDs)
@@ -1876,11 +1908,17 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
             btn.isEnabled = hasAny
             container.alpha = hasAny ? 1.0 : 0.40
         }
-        UIView.animate(withDuration: 0.22, delay: 0,
-                       usingSpringWithDamping: 0.84, initialSpringVelocity: 0.1,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.setNeedsLayout()
-            self.layoutIfNeeded()
+        // V202 (#3b): animate ONLY the selection pills' own layout — the old full-screen
+        // `layoutIfNeeded` made the entire Home shimmer on every selection change
+        // ("Auswahlen flackert").
+        if animated {
+            UIView.animate(withDuration: 0.26, delay: 0,
+                           usingSpringWithDamping: 0.82, initialSpringVelocity: 0.12,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutSelectionToolbarContent()
+            }
+        } else {
+            layoutSelectionToolbarContent()
         }
     }
 
@@ -2566,9 +2604,11 @@ private final class HomeLabeledIconButton: UIControl {
         updateState(animated: false)
     }
 
-        /// V201 (#3d): grey press background AND the button's own size animation — exactly
-        /// the V199 behaviour ("sie werden grau und machen eine Größen-Animation, GENAU
-        /// SO"), restoring the V200 icon-only squeeze.
+        /// V202 (#3d): grey press background AND the WHOLE PILL's size animation — the V201
+        /// code shrank only the inner button with a bare ease-out ("keine Größenänderungs-
+        /// Animation, nur richtig hässliche normale Animation"). Now the entire pill
+        /// (container + glass + shadow) springs smaller on press and bounces back.
+    var pressScaleView: UIView?
     private func updateState(animated: Bool) {
         let dark = traitCollection.userInterfaceStyle == .dark
         let bg: UIColor
@@ -2580,15 +2620,18 @@ private final class HomeLabeledIconButton: UIControl {
         } else {
             bg = .clear
         }
-        let sc: CGFloat = isHighlighted ? 0.96 : 1.0
+        let sc: CGFloat = isHighlighted ? 0.93 : 1.0
+        let target = pressScaleView ?? self
         let apply = {
             self.highlightLayer.backgroundColor = bg
-            self.transform = CGAffineTransform(scaleX: sc, y: sc)
+            target.transform = CGAffineTransform(scaleX: sc, y: sc)
             self.iconView.transform = .identity
         }
         if animated {
-            UIView.animate(withDuration: isHighlighted ? 0.10 : 0.16, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut],
+            UIView.animate(withDuration: 0.34, delay: 0,
+                           usingSpringWithDamping: isHighlighted ? 0.60 : 0.66,
+                           initialSpringVelocity: isHighlighted ? 0.55 : 0.75,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
                            animations: apply)
         } else {
             apply()
@@ -2623,6 +2666,8 @@ private final class HomeSquareIconButton: UIControl {
     private let iconView = UIImageView()
     private let highlightLayer = UIView()
     private var isHovered = false
+    /// V202 (#3d): the visual PILL (container + glass) that scales on press.
+    var pressScaleView: UIView?
 
     init(assetName: String,
          tintWithInk: Bool,
@@ -2696,17 +2741,20 @@ private final class HomeSquareIconButton: UIControl {
         } else {
             bg = .clear
         }
-        // V201 (#3d): grey press background + the BUTTON's own tiny size animation
-        // (V199 #5f) — "sie werden grau und machen eine Größen-Animation, GENAU SO".
-        let sc: CGFloat = isHighlighted ? 0.95 : 1.0
+        // V202 (#3d): the WHOLE pill (container + glass + shadow) springs on press —
+        // not just the inner icon button ("immer noch keine Größenänderungs-Animation").
+        let sc: CGFloat = isHighlighted ? 0.92 : 1.0
+        let target = pressScaleView ?? self
         let apply = {
             self.highlightLayer.backgroundColor = bg
-            self.transform = CGAffineTransform(scaleX: sc, y: sc)
+            target.transform = CGAffineTransform(scaleX: sc, y: sc)
             self.iconView.transform = .identity
         }
         if animated {
-            UIView.animate(withDuration: isHighlighted ? 0.10 : 0.16, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut],
+            UIView.animate(withDuration: 0.34, delay: 0,
+                           usingSpringWithDamping: isHighlighted ? 0.58 : 0.66,
+                           initialSpringVelocity: isHighlighted ? 0.55 : 0.75,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
                            animations: apply)
         } else {
             apply()

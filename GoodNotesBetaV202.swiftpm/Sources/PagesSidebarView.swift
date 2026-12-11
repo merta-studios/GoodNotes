@@ -137,6 +137,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let strokes: [InkStroke]
         let isBookmarked: Bool
         let outlineTitle: String?
+        /// V202 (#1b): lazy stub — content not loaded yet (blank white page). Its thumbnail
+        /// is never rendered (it would be white and flood the render queue); the sidebar
+        /// instead asks the host to load the page content via `onPageContentNeeded`.
+        let isUnloaded: Bool
     }
 
     private struct ThumbCacheKey: Hashable {
@@ -148,6 +152,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
 
     // Data & Thumbnail Cache
     private var pageSummaries: [PageSummary] = []
+    private var unloadedPageIDs: Set<UUID> = []
     private var displayedModelIndices: [Int] = []
     private var unbookmarkedWhileFiltered: Set<UUID> = []
     private var activePageIndex: Int = 0
@@ -159,7 +164,13 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     private var inFlightKeys: Set<ThumbCacheKey> = []
     private let renderQueue = DispatchQueue(
         label: "de.mertastudios.goodnotes.sidebarthumbs.v109",
-        qos: .userInitiated)
+        // V202 (#1b): thumbnails must NEVER compete with the live canvas pipeline — the
+        // .userInitiated queue was saturating CPU/Metal while pages were still loading
+        // ("der Wechsel zu weißen Seiten dauert 10 Sekunden").
+        qos: .utility)
+    /// V202 (#1b): called with model indices whose content is still unloaded and on screen —
+    /// the host loads them so the white stub thumbs can fill in.
+    var onPageContentNeeded: (([Int]) -> Void)?
 
     // Header (Normal Mode)
     private let titleLabel = UILabel()
@@ -424,7 +435,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         centerPageCard(at: mostVisiblePageIndex, animated: false)
     }
 
-    func update(pages: [NotebookPage], revisions: [UInt64], activeIndex: Int, scrollToActive: Bool = false) {
+    func update(pages: [NotebookPage], revisions: [UInt64], activeIndex: Int,
+                unloadedPageIDs: Set<UUID> = [], scrollToActive: Bool = false) {
         let clampedActive = pages.isEmpty ? 0 : max(0, min(pages.count - 1, activeIndex))
         var nextSummaries: [PageSummary] = []
         nextSummaries.reserveCapacity(pages.count)
@@ -437,8 +449,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 template: pages[i].template,
                 strokes: pages[i].strokes,
                 isBookmarked: pages[i].isBookmarked,
-                outlineTitle: pages[i].outlineTitle))
+                outlineTitle: pages[i].outlineTitle,
+                isUnloaded: unloadedPageIDs.contains(pages[i].id)))
         }
+        self.unloadedPageIDs = unloadedPageIDs
         let oldIDs = cardViews.compactMap { card -> UUID? in
             card.accessibilityIdentifier.flatMap(UUID.init(uuidString:))
         }
@@ -506,7 +520,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     /// lookup, so this is safe to run after every refresh; uncached pages render
     /// sequentially on the dedicated thumb queue and land in `thumbCache`.
     func warmAllThumbnails() {
-        for summary in pageSummaries {
+        for summary in pageSummaries where !summary.isUnloaded {
             loadThumbnail(for: summary, into: nil)
         }
     }
@@ -832,7 +846,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             template: s.template,
             strokes: s.strokes,
             isBookmarked: nextState,
-            outlineTitle: s.outlineTitle
+            outlineTitle: s.outlineTitle,
+            isUnloaded: s.isUnloaded
         )
         if let card = cardViews.first(where: { $0.pageIndex == modelIdx }) {
             card.isBookmarked = nextState
@@ -905,6 +920,13 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             for row in outlineRowViews where row.pageID == summary.id && row.pageRevision == summary.revision {
                 row.setThumbnailImage(cached, aspectRatio: aspect)
             }
+            return
+        }
+        // V202 (#1b): never render (and never cache!) the blank white stub of a lazily
+        // unloaded page — ask the host for the real content instead. When it arrives, the
+        // revision bump re-runs `loadThumbnail` and renders the filled page.
+        if summary.isUnloaded {
+            onPageContentNeeded?([summary.index])
             return
         }
         let targetID = summary.id

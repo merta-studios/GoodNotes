@@ -2825,6 +2825,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard let self else { return }
             self.scrollbarDragBaseOffsetY = self.fingerScrollView.contentOffset.y
             self.flashDocumentScrollIndicators(immediate: true)
+            // V202 (#2b): the ACTUAL Apple indicator thickens while held/dragged —
+            // no fake capsule overlay ("es soll die Apple-Scrollbar sein die beim
+            // Gedrückt-Halten dicker wird").
+            self.setNativeScrollbarIndicatorThickened(true)
         }
         scrollbarGrabStrip.onDragDelta = { [weak self] dy in
             guard let self else { return }
@@ -2845,6 +2849,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.flashDocumentScrollIndicators()
         }
         scrollbarGrabStrip.onDragEnd = { [weak self] in
+            self?.setNativeScrollbarIndicatorThickened(false)
             self?.flashDocumentScrollIndicators()
         }
         insertSubview(scrollbarGrabStrip, aboveSubview: fingerScrollView)
@@ -12715,10 +12720,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func refreshPagesSidebar(scrollToActive: Bool = false) {
         guard isSidebarOpen || !pagesSidebar.isHidden else { return }
         pagesSidebar.hostViewController = window?.rootViewController
+        // V202 (#1b): the sidebar asks for CONTENT of the stub pages it displays; without
+        // this the thumbs of lazily unloaded pages stay white forever.
+        pagesSidebar.onPageContentNeeded = { [weak self] indices in
+            self?.ensurePagesLoaded(indices: indices)
+        }
         pagesSidebar.update(
             pages: pages,
             revisions: pageRevisions,
             activeIndex: activePageIndex,
+            unloadedPageIDs: unloadedPageIDs,
             scrollToActive: scrollToActive)
     }
 
@@ -17335,6 +17346,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // V199 (#2): the right-edge scrollbar grab strip owns its touches completely —
         // no canvas recognizer (pan/pinch/tap/drag) may ever eat a scrollbar drag.
+        // V202 (#2a): the legacy indicator recognizer used to react ANYWHERE along the right
+        // edge ("man kann auch immer noch überall am rechten Rand ziehen"). It is now bound
+        // to the actual thumb band (the grab strip frame) — the scrollbar's real position.
+        if gestureRecognizer === indicatorPan {
+            let bandPt = touch.location(in: self)
+            return scrollbarGrabStrip.frame.insetBy(dx: -4, dy: -10).contains(bandPt)
+        }
         if gestureRecognizer !== indicatorPan {
             let stripPt = touch.location(in: self)
             if stripPt.x >= bounds.maxX - 24 && canvasRect.contains(stripPt) {
@@ -17444,7 +17462,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard zoomAreaGestureRect == nil && !fingerScrollView.shouldBlockFingerNavigation &&
                 !externalDropActive else { return false }
             let pt = gestureRecognizer.location(in: self)
-            guard pt.x >= fingerScrollView.frame.maxX - 26 else { return false }
+            // V202 (#2a): only the real thumb band drags like the scrollbar — not the whole
+            // right edge. `scrollbarGrabStrip` tracks the system thumb (see
+            // `updateScrollbarGrabStripFrame`), so its frame IS the scrollbar's position.
+            guard scrollbarGrabStrip.frame.insetBy(dx: -4, dy: -10).contains(pt) else { return false }
             let scaledH = documentLayout.contentSize.height * fingerScrollView.zoomScale
             return scaledH > fingerScrollView.bounds.height + 2
         }
@@ -20797,6 +20818,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updateScrollbarGrabStripFrame()
     }
 
+    /// V202 (#2b): the REAL system scrollbar indicator (the `_UIScrollViewScrollIndicator`
+    /// subview) gets thicker while the thumb band is held/dragged and returns to its exact
+    /// original shape afterwards. The V201 fake capsule overlay is gone — the user wants the
+    /// Apple scrollbar itself to thicken ("es soll die Apple-Scrollbar sein").
+    private func setNativeScrollbarIndicatorThickened(_ thick: Bool) {
+        for sub in fingerScrollView.subviews {
+            let cls = String(describing: type(of: sub))
+            guard cls.contains("ScrollIndicator") else { continue }
+            // Only the vertical indicator thickens horizontally (width grows).
+            guard sub.bounds.height >= sub.bounds.width else { continue }
+            let target: CGAffineTransform = thick
+                ? CGAffineTransform(scaleX: 2.3, y: 1.0)
+                : .identity
+            guard sub.transform != target else { continue }
+            UIView.animate(
+                withDuration: thick ? 0.22 : 0.30, delay: 0,
+                usingSpringWithDamping: thick ? 0.72 : 0.82,
+                initialSpringVelocity: 0.25,
+                options: [.beginFromCurrentState, .allowUserInteraction]) {
+                sub.transform = target
+            }
+        }
+    }
+
     private func applyOwnedFrame(offset: CGPoint, zoom scale: CGFloat) {
         guard offset.x.isFinite, offset.y.isFinite, scale.isFinite, scale > 0 else { return }
         ownedApplyingFrame = true
@@ -20923,6 +20968,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ownedRebasePan()
             indicatorDragBaseOffsetY = fingerScrollView.contentOffset.y
             flashDocumentScrollIndicators()
+            setNativeScrollbarIndicatorThickened(true)
         case .changed:
             guard ownedNavigationActive else { return }
             let z = fingerScrollView.zoomScale
@@ -20940,6 +20986,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             applyOwnedFrame(offset: clamped, zoom: z)
             flashDocumentScrollIndicators()
         case .ended, .cancelled, .failed:
+            setNativeScrollbarIndicatorThickened(false)
             guard ownedNavigationActive else { return }
             ownedVelocity = .zero
             startOwnedMotion()
@@ -21422,6 +21469,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         guard scrollView === fingerScrollView, !ownedApplyingFrame,
               !syncingFingerScrollView else { return }
+        // V202 (#1a): keep imported-background decode demand in step with live zoom.
+        syncZoomPixelDemand()
         // V197 (#5): the system thumb length is `visible / total` — flash it on every zoom change.
         flashDocumentScrollIndicators()
         if ownedNavigationActive || ownedMotionLink != nil || ownedGlideLink != nil { return }
@@ -21606,6 +21655,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                  atScale scale: CGFloat) {
         guard scrollView === fingerScrollView, !ownedApplyingFrame,
               !syncingFingerScrollView, !ownedNavigationActive else { return }
+        // V202 (#1a): final zoom settled — demand the matching decode now.
+        syncZoomPixelDemand()
         // V137: both over-zoom and over-pan release are native CA motion.
         // Follow the actual presentation rectangle until it lands; never
         // mirror a guessed animation and never write the destination model.
@@ -21965,6 +22016,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     /// Atomic model commit after the visible motion has landed.
+    /// V202 (#1c): "manchmal wenn ich ein Dokument öffne, ist alles grau und erst wenn ich ein
+    /// bisschen die Seite verschiebe, sehe ich die Seite wieder" — the paper-motion finish
+    /// (`onFinish` -> `finishPaperMotionIfNeeded`) EARLY-RETURNS while `nativePaperMotionActive`
+    /// is set, and `renderMetalCanvases` skips every frame while `paperMotionOwnsConsumers`
+    /// is set. When a completion races, both flags go stale and the canvas never repaints
+    /// until a scroll gesture happens to clear them. This settle pass detects the stale
+    /// state (nothing is actually animating), lands the model and repaints everything.
+    private func settleCanvasAfterNavigation() {
+        if nativePaperMotionActive, metalPresTrackDisplayLink == nil, !paperMotion.isAnimating {
+            finishNativePaperMotion()
+            return // finishNativePaperMotion already adopts + re-renders everything
+        }
+        if paperMotionOwnsConsumers, !paperMotion.isAnimating, metalPresTrackDisplayLink == nil {
+            paperMotionOwnsConsumers = false
+            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
+        }
+        updateVisiblePassivePages(forceRefresh: true)
+        ensureVisiblePagesLoaded()
+        if isMetalEngineActive {
+            invalidateInk(bounds)
+            renderMetalCanvases(syncWithTransaction: true)
+        }
+        syncZoomPixelDemand()
+    }
+
     private func finishPaperMotionIfNeeded() {
         guard paperMotionOwnsConsumers, !nativePaperMotionActive else { return }
         paperMotionOwnsConsumers = false
@@ -23241,6 +23317,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func renderMetalCanvases(syncWithTransaction: Bool) {
         guard isMetalEngineActive else { return }
+        // V202 (#1c): a STALE motion flag must never keep the canvas grey — if nothing is
+        // actually animating/tracking any more, drop the flag and render normally.
+        if paperMotionOwnsConsumers, !paperMotion.isAnimating, metalPresTrackDisplayLink == nil {
+            paperMotionOwnsConsumers = false
+        }
         if paperMotionOwnsConsumers || metalPresTrackDisplayLink != nil { return }
         // V133: a scene-driven redraw must not drop the compositing transform
         // while the finger still owns the canvas — that would make the ink jump
@@ -30196,78 +30277,35 @@ private final class ScrollbarGrabStripView: UIView {
     var onDragDelta: ((CGFloat) -> Void)?
     var onDragEnd: (() -> Void)?
     private var lastY: CGFloat = 0
-    /// V201 (#2): the Apple-style THICK indicator capsule shown while the strip is held —
-    /// the native 3-px indicator stays visible underneath, so holding reads as
-    /// "die Scrollbar wird dicker" and can never blink away mid-drag.
-    private let holdCapsule = UIView()
-    private var holdFadeWork: DispatchWorkItem?
+    /// V202 (#2b): NO fake capsule any more ("die dickere Fake-Scrollbar soll keine sein").
+    /// While the strip is held/dragged, the REAL Apple indicator thickens via
+    /// `setNativeScrollbarIndicatorThickened` on the host (see `onDragStart`/`onDragEnd`).
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        holdCapsule.backgroundColor = UIColor.label.withAlphaComponent(0.45)
-        holdCapsule.layer.cornerRadius = 5
-        holdCapsule.layer.cornerCurve = .continuous
-        holdCapsule.isUserInteractionEnabled = false
-        holdCapsule.alpha = 0
-        addSubview(holdCapsule)
+        backgroundColor = .clear
     }
 
     required init?(coder: NSCoder) { fatalError("init(frame:)") }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if holdCapsule.alpha > 0.01 {
-            holdCapsule.frame = CGRect(x: bounds.width - 12, y: holdCapsule.frame.minY,
-                                       width: 10, height: holdCapsule.frame.height)
-        }
-    }
-
-    private func showHoldCapsule(at y: CGFloat) {
-        holdFadeWork?.cancel()
-        holdFadeWork = nil
-        let thumbH = max(48, bounds.height * 0.28)
-        let clamped = max(0, min(bounds.height - thumbH, y - thumbH * 0.5))
-        holdCapsule.frame = CGRect(x: bounds.width - 12, y: clamped, width: 10, height: thumbH)
-        if holdCapsule.alpha < 0.01 {
-            UIView.animate(withDuration: 0.12, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.holdCapsule.alpha = 1
-            }
-        }
-    }
-
-    private func hideHoldCapsule() {
-        let work = DispatchWorkItem { [weak self] in
-            UIView.animate(withDuration: 0.32, delay: 0, options: [.beginFromCurrentState]) {
-                self?.holdCapsule.alpha = 0
-            }
-        }
-        holdFadeWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
-    }
-
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = touches.first else { return }
         lastY = touch.location(in: self).y
-        showHoldCapsule(at: lastY)
         onDragStart?()
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = touches.first else { return }
         let y = touch.location(in: self).y
-        showHoldCapsule(at: y)
         onDragDelta?(y - lastY)
         lastY = y
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        hideHoldCapsule()
         onDragEnd?()
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        hideHoldCapsule()
         onDragEnd?()
     }
 }
@@ -36969,6 +37007,37 @@ extension NotebookView: UITextViewDelegate {
         }
     }
 
+    /// V202 (#1b): the PAGES SIDEBAR drives content loading for pages it displays. Without
+    /// this, lazy stub pages (blank white thumbs) are only filled near the canvas viewport
+    /// and the sidebar never fills in ("danach laden keine Seiten mehr, alle bleiben weiß").
+    private func ensurePagesLoaded(indices: [Int]) {
+        warmTemplateImageVariants()
+        guard !unloadedPageIDs.isEmpty, let docID = activeDocumentID else { return }
+        for idx in indices {
+            guard pages.indices.contains(idx) else { continue }
+            let pid = pages[idx].id
+            guard unloadedPageIDs.contains(pid),
+                  !lazyPageLoadsInFlight.contains(pid) else { continue }
+            lazyPageLoadsInFlight.insert(pid)
+            DocumentLibraryStore.shared.loadSinglePage(documentID: docID, pageID: pid) { [weak self] loaded in
+                guard let self else { return }
+                self.lazyPageLoadsInFlight.remove(pid)
+                guard let loaded else { return }
+                self.adoptLazilyLoadedPage(loaded)
+            }
+        }
+    }
+
+    /// V202 (#1a): push the live pinch-zoom into every imported-background decode so the
+    /// bitmap matches what is ON SCREEN at the current zoom ("bei Zoom noch leicht pixelig").
+    private func syncZoomPixelDemand() {
+        let z = max(1, fingerScrollView.zoomScale)
+        activePaperTemplateView.noteZoomDemand(z)
+        for slot in passivePageSlots.values {
+            slot.templateView.noteZoomDemand(z)
+        }
+    }
+
     /// V199 (#1): keep imported template bitmaps hot exactly like live stroke layer caches —
     /// sidebar thumbs (640 px class) and neighbor-page screen variants (2048 px class) are
     /// decoded ONCE, single-flight, and stay resident. Wiping/rotation-safe: cached variants
@@ -37038,6 +37107,9 @@ extension NotebookView: UITextViewDelegate {
         if !local.isEmpty {
             scheduleAutoSave(dirtyPageIDs: [loaded.id], structural: false)
         }
+        // V202 (#1b): a lazily filled page's sidebar thumb (white stub) must re-render once
+        // the content lands — the revision bump changes the thumb cache key.
+        refreshPagesSidebar()
     }
 
     /// V190 (#13): Opens a notebook from the Home screen.
@@ -37262,6 +37334,15 @@ extension NotebookView: UITextViewDelegate {
                 UIView.performWithoutAnimation {
                     hideTabSwitchBlocker()
                 }
+            }
+            // V202 (#1c): after every document open/switch, run the canvas settle pass once
+            // the opening sequence has landed (next runloop + a short grace for the paper
+            // motion to finish on its own).
+            DispatchQueue.main.async { [weak self] in
+                self?.settleCanvasAfterNavigation()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                self?.settleCanvasAfterNavigation()
             }
         }
     }
