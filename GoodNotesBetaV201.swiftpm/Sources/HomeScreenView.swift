@@ -2922,6 +2922,12 @@ private final class HomeFilterRowButton: UIControl {
 // • Refined, smooth spring appear & gentle fade-scale disappear animations + Pencil Pro hover/haptics.
 
 private final class HomeNewItemPopoverOverlay: UIView {
+    /// V201 (#3a): the overlay's REAL backdrop dim factor (0 when the backdrop is clear),
+    /// used for adaptive star chrome behind the overlay.
+    var backdropDimAlpha: CGFloat {
+        backdrop.backgroundColor?.cgColor.alpha ?? 0
+    }
+
     var onSelectNotebook: (() -> Void)?
     var onSelectFolder: (() -> Void)?
     var onDismiss: (() -> Void)?
@@ -3195,11 +3201,6 @@ final class ImportModalOverlayView: UIView {
     private let titleLabel = UILabel()
     private let closeButton = GlassCloseButton(frame: .zero)
     private let headerDivider = UIView()
-
-    /// V201 (#3a): the REAL backdrop dim factor (for adaptive star chrome behind the overlay).
-    var backdropDimAlpha: CGFloat {
-        backdropView.backgroundColor?.cgColor.alpha ?? 0
-    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)

@@ -1009,6 +1009,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lastSyncedTemplateVersion: UInt64 = 0
     private var passivePageSlots: [Int: PassivePageSlotView] = [:]
     private var recycledPassiveSlots: [PassivePageSlotView] = []
+    /// V201 (#1): thumb-class imported templates already warmed for this document
+    /// (see `warmTemplateImageVariants`).
+    private var warmedThumbTemplateIDs = Set<UUID>()
     private let pageRenderCache = PageRenderCache(maxEntries: 18)
     /// V197 (#5): lazy page loading — IDs of pages whose CONTENT (background + strokes) is not
     /// in memory yet. Their sizes are always known upfront (manifest skeleton), so layout and
@@ -36993,8 +36996,7 @@ extension NotebookView: UITextViewDelegate {
             }
         }
     }
-    /// V201 (#1): thumb-class templates already warmed for this document (see above).
-    private var warmedThumbTemplateIDs = Set<UUID>()
+
 
     /// V197 (#5): swaps a freshly loaded page's content in. Ink the user drew on the stub before
     /// it arrived stays ON TOP of the loaded content, and such merges are re-marked dirty so the
