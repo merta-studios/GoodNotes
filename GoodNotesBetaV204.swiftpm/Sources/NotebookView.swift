@@ -12586,7 +12586,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // V204 (#7a/#7c): ein angewandter Umschlag wird IMMER die ERSTE SEITE des
                 // Dokuments („Nach dem Erstellen taucht der Umschlag nicht als erste
                 // Seite auf, ist aber im Menü da") — genau wie im Erstellen-Fenster.
-                self.insertNewPages([NotebookPage(strokes: [], template: descriptor)], at: 0)
+                self.insertNewPages([NotebookPage(strokes: [], template: descriptor)], at: .firstPage)
             } else {
                 self.insertNewPages([NotebookPage(strokes: [], template: descriptor)], at: insertPosition)
             }
@@ -19304,6 +19304,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             : 0
         let insertIndex: Int
         switch position {
+        case .firstPage: insertIndex = 0
         case .beforeCurrent: insertIndex = activePageIndex
         case .afterCurrent: insertIndex = min(pages.count, activePageIndex + 1)
         case .lastPage: insertIndex = pages.count

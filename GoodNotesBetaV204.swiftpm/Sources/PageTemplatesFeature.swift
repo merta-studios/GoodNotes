@@ -931,17 +931,22 @@ enum PageInsertPosition: Int, CaseIterable {
     case beforeCurrent = 0
     case afterCurrent = 1
     case lastPage = 2
+    /// V204 (#7c): immer als ERSTE SEITE (Umschlag-System).
+    case firstPage = 3
 
     var title: String {
         switch self {
         case .beforeCurrent: return "Vor dieser"
         case .afterCurrent: return "Nach dieser"
         case .lastPage: return "Letzte Seite"
+        case .firstPage: return "Erste Seite"
         }
     }
 
     func insertionIndex(activePageIndex: Int, pageCount: Int) -> Int {
         switch self {
+        case .firstPage:
+            return 0
         case .beforeCurrent:
             return max(0, min(pageCount, activePageIndex))
         case .afterCurrent:
