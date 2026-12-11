@@ -2235,10 +2235,19 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         }
         pop.onSelectSort = { [weak self, weak pop] sort in
             guard let self else { return }
-            // V189 (#22): Persist selection immediately, do NOT re-sort live!
-            // The chosen sort order takes effect the next time the Home Screen is opened.
+            // V200 (#5f): the chosen sort takes effect IMMEDIATELY. The old code only persisted
+            // the selection ("do NOT re-sort live") and the cached `displayedOrderByParent`
+            // order even survived Home re-opens — "sortieren nach funktioniert nicht".
             self.selectedSort = sort
             HomeDocumentSort.persisted = sort
+            self.displayedOrderByParent.removeAll()
+            self.syncFolderCells(animated: true)
+            self.setNeedsLayout()
+            UIView.animate(withDuration: 0.34, delay: 0,
+                           usingSpringWithDamping: 0.72, initialSpringVelocity: 0.25,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutIfNeeded()
+            }
             if self.activeFilterPopover === pop { self.activeFilterPopover = nil }
             pop?.dismissAnimated()
         }
@@ -2525,10 +2534,9 @@ private final class HomeLabeledIconButton: UIControl {
         updateState(animated: false)
     }
 
-    /// V191 (#12) / V199 (#5f): calm, app-fitting feedback. The V198 version scaled the
-    /// SUPERVIEW (the whole row shifted, the label vanished — "sie verrutschen, Text weg"),
-    /// floated the icon and ran a shimmer sweep ("zu hektisch, hässlich"). Now: a quick subtle
-    /// grey background + a tiny scale of the BUTTON ITSELF only. No shimmer, no float, no spring.
+        /// V200 (#5b): the BUTTON stays exactly the same size ("Sie bleiben alle gleich groß")
+        /// — the click animation lives on the ICON (clearly visible squeeze) plus the grey
+        /// press background. Springy enough to SEE, calm enough for the app.
     private func updateState(animated: Bool) {
         let dark = traitCollection.userInterfaceStyle == .dark
         let bg: UIColor
@@ -2540,14 +2548,17 @@ private final class HomeLabeledIconButton: UIControl {
         } else {
             bg = .clear
         }
-        let sc: CGFloat = isHighlighted ? 0.96 : 1.0
+        let sc: CGFloat = isHighlighted ? 0.82 : 1.0
         let apply = {
             self.highlightLayer.backgroundColor = bg
-            self.transform = CGAffineTransform(scaleX: sc, y: sc)
+            self.transform = .identity
+            self.iconView.transform = CGAffineTransform(scaleX: sc, y: sc)
         }
         if animated {
-            UIView.animate(withDuration: isHighlighted ? 0.10 : 0.16, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut],
+            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.24, delay: 0,
+                           usingSpringWithDamping: isHighlighted ? 0.55 : 0.6,
+                           initialSpringVelocity: 0.35,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
                            animations: apply)
         } else {
             apply()
@@ -2655,16 +2666,19 @@ private final class HomeSquareIconButton: UIControl {
         } else {
             bg = .clear
         }
-        // V199 (#5f): calm feedback — tiny scale of the BUTTON itself (never the superview:
-        // scaling the row made everything shift), no springy overshoot.
-        let sc: CGFloat = isHighlighted ? 0.95 : 1.0
+        // V200 (#5b): BUTTON size never changes ("Sie bleiben alle gleich groß") — the click
+        // animation squeezes the ICON visibly with a short spring + grey press background.
+        let sc: CGFloat = isHighlighted ? 0.82 : 1.0
         let apply = {
             self.highlightLayer.backgroundColor = bg
-            self.transform = CGAffineTransform(scaleX: sc, y: sc)
+            self.transform = .identity
+            self.iconView.transform = CGAffineTransform(scaleX: sc, y: sc)
         }
         if animated {
-            UIView.animate(withDuration: isHighlighted ? 0.10 : 0.16, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut],
+            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.24, delay: 0,
+                           usingSpringWithDamping: isHighlighted ? 0.55 : 0.6,
+                           initialSpringVelocity: 0.35,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
                            animations: apply)
         } else {
             apply()

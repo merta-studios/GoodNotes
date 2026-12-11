@@ -1656,6 +1656,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// their strokes used to start at an arbitrary roll. Subsequent roll DELTAS are now applied
     /// relative to this baseline — the standard upright orientation stays the fallback.
     private var rollBaselineAtStrokeStart: CGFloat? = nil
+    // V200 (#4): the rotation baseline lives for ONE HOVER-SESSION, not one stroke. Drawing,
+    // lifting while STILL hovering, and drawing again continues with the SAME rotation; only a
+    // genuinely NEW hover (the Pencil left tracking → hover .ended) resets to the standard
+    // rotation fallback ("sie sollten NUR in die Standard-Rotation fallen wenn man neu hovert").
+    private var hoverSessionResetPending = true
     // V198 (#3): Was the hover stroke preview visible at the moment the Pencil touched down?
     // The V197 (#33) baseline fallback may ONLY apply when it was NOT (see rotationAdjustedRoll).
     private var strokeHadHoverPreview = false
@@ -2816,7 +2821,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         scrollbarGrabStrip.onDragStart = { [weak self] in
             guard let self else { return }
             self.scrollbarDragBaseOffsetY = self.fingerScrollView.contentOffset.y
-            self.flashDocumentScrollIndicators()
+            self.flashDocumentScrollIndicators(immediate: true)
         }
         scrollbarGrabStrip.onDragDelta = { [weak self] dy in
             guard let self else { return }
@@ -13209,7 +13214,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 let descriptor = PageTemplateDescriptor.importedPDFPage(mediaBoxPoints: box.size, image: rendered)
                 if let aid = descriptor.importedImageID {
-                    DocumentLibraryStore.shared.persistAssetAsync(rendered, id: aid)
+                    // V200 (#1): persist SYNCHRONOUSLY (original quality) BEFORE the page is
+                    // handed to the document — the old fire-and-forget `persistAssetAsync`
+                    // queued hundreds of MB of full-image encodes that landed right after the
+                    // loading overlay closed and crashed the app (memory pressure). The cache
+                    // now holds only small variants; the FULL image lives on disk.
+                    DocumentLibraryStore.shared.persistAssetAndWait(rendered, id: aid)
+                    // Warm the .thumb + .screen variants so scrolling to the new pages never
+                    // waits for a decode ("Seiten erscheinen verspätet oder erst bei Klick").
+                    _ = PageTemplateImageCache.shared.imageForDrawing(for: aid, maxPixel: 256)
+                    _ = PageTemplateImageCache.shared.imageForDrawing(for: aid, maxPixel: 2048)
                 }
                 result.append(NotebookPage(strokes: [], template: descriptor))
             }
@@ -15120,6 +15134,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             self.rotateActivePage(by: .clockwise90)
         }
+        // V200 (#7a): "Bewegen" opens the move window — the row existed but was never
+        // wired, so nothing happened when tapped ("kann nicht aufgerufen werden").
+        panel.onMovePage = { [weak self] in
+            guard let self, self.pages.indices.contains(index) else { return }
+            self.presentMovePagesModal(indices: [index])
+        }
         panel.onAddToOutline = { [weak self, weak cardView] in
             self?.promptAddToOutline(forPageAt: index, from: cardView)
         }
@@ -16445,15 +16465,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func rotatePages(at indices: [Int], by direction: PageRotationDirection) {
         let valid = indices.filter { pages.indices.contains($0) }.sorted()
         guard !valid.isEmpty else { return }
-        let originalActive = activePageIndex
-        for idx in valid {
-            if idx != activePageIndex {
-                switchActivePage(to: idx, scrollToVisible: false)
+        // V200 (#1d): shield with the generic long-task overlay — rotating many pages with
+        // much selected content re-renders per page and can take a moment ("Seite drehen wenn
+        // man viel ausgewählt hat" is one example of LONG generic tasks).
+        performLongTask { [weak self] in
+            guard let self else { return }
+            let originalActive = self.activePageIndex
+            for idx in valid {
+                if idx != self.activePageIndex {
+                    self.switchActivePage(to: idx, scrollToVisible: false)
+                }
+                self.rotateActivePage(by: direction)
             }
-            rotateActivePage(by: direction)
-        }
-        if pages.indices.contains(originalActive), originalActive != activePageIndex {
-            switchActivePage(to: originalActive, scrollToVisible: false)
+            if self.pages.indices.contains(originalActive), originalActive != self.activePageIndex {
+                self.switchActivePage(to: originalActive, scrollToVisible: false)
+            }
         }
     }
 
@@ -16723,6 +16749,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             historyBar.isUserInteractionEnabled = showHistoryAfter
         }
 
+        // V200 (#6): Bar 3 must always render BEHIND Bar 1/2 during the slide.
+        if floatingBar.superview === self {
+            insertSubview(floatingBar, belowSubview: barContainer)
+        }
+        if compactStickyBar3.superview === self {
+            insertSubview(compactStickyBar3, belowSubview: barContainer)
+        }
         let apply = {
             self.revealTopBarButton.alpha = hidden ? 1 : 0
             if closedDockedSidebar {
@@ -16734,6 +16767,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.historyBar.transform = showHistoryAfter
                     ? .identity
                     : CGAffineTransform(translationX: 0, y: -16)
+            }
+            // V200 (#6): Bar 3 leaves TOGETHER with Bar 1/2 and always BEHIND them — the old
+            // animation never moved Bar 3 (wide tool docks like Formen visibly slid/glossed
+            // OVER Bar 1/2). Top-docked Bar 3 slides up behind the stack, other docks fade,
+            // compact sticky Bar 3 translates with the stack.
+            let bar3Drop: CGFloat = hidden
+                ? -(self.upperGreenBaseHeight + self.secondBarHeight + self.resolvedStatusInset()
+                    + self.barCornerRadius + 8)
+                : 0
+            if self.compactStickyActive {
+                self.compactStickyBar3.transform = CGAffineTransform(translationX: 0, y: bar3Drop)
+                self.compactStickyBar3.alpha = hidden ? 0 : (self.isReadOnlyMode ? 0 : 1)
+                self.compactStickyBar3.isUserInteractionEnabled = !hidden && !self.isReadOnlyMode
+            } else if !self.floatingHidden {
+                if self.floatingDock == .top {
+                    let c = self.dockCenter(.top)
+                    self.floatingBar.center = CGPoint(x: c.x, y: c.y + bar3Drop)
+                }
+                self.floatingBar.alpha = hidden ? 0 : 1
+                self.floatingBar.isUserInteractionEnabled = !hidden
             }
             self.setNeedsLayout()
             self.layoutIfNeeded()
@@ -17559,7 +17612,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let topBarY: CGFloat = isTopBarsHidden ? -(toolbarHeight + radius + 8) : 0
         barContainer.frame = CGRect(x: 0, y: topBarY, width: bounds.width,
                                     height: toolbarHeight + radius)
-        barContainer.alpha = isTopBarsHidden ? 0 : 1
+        // V200 (#6): the container stays OPAQUE while sliding (position-only hide) — the old
+        // alpha fade made Bar 3 shine/rush "over" Bar 1/2 during the animation
+        // ("rutscht nicht hinter Bar 2 und 1 sondern darüber").
+        barContainer.alpha = 1
         barContainer.isUserInteractionEnabled = !isTopBarsHidden
         upperBar.frame = CGRect(x: 0, y: 0, width: bounds.width,
                                 height: upperHeight + radius)
@@ -19540,7 +19596,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let invZoom = 1 / max(0.01, zoom)
         let visMinY = (canvasRect.minY - doc.minY) * invZoom
         let visMaxY = (canvasRect.maxY - doc.minY) * invZoom
-        let directVisibleRange = documentLayout.visiblePageRange(minY: visMinY, maxY: visMaxY, prefetch: 0)
+        // V200 (#2): full-resolution ink renders extend 2 pages beyond the viewport so
+        // scrollbar drags / fast scrolls never show half-loaded pages ("lädt Seiten zu
+        // langsam nach" when dragging the Scrollbalken).
+        let directVisibleRange = documentLayout.visiblePageRange(minY: visMinY, maxY: visMaxY, prefetch: 2)
         let visibleRange = documentLayout.visiblePageRange(minY: visMinY, maxY: visMaxY, prefetch: 3)
         syncPageShadowBackdrops(visibleRange: visibleRange)
 
@@ -20633,10 +20692,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         scrollbarGrabStrip.isUserInteractionEnabled = scaledH > fingerScrollView.bounds.height + 2
     }
 
-    private func flashDocumentScrollIndicators() {
+    /// V200 (#2): the old code called `flashScrollIndicators()` on EVERY drag delta — dozens of
+    /// times per second. Each call restarts Apple's fade timer, so the indicator stuttered and
+    /// vanished while the scrollbar was HELD ("beim gedrückt halten verschwindet diese"). The
+    /// flash is now throttled to one gentle refresh every 0.4 s during a hold (indicator stays
+    /// visible the whole time, no flicker) and start/end events flash immediately.
+    private var lastScrollIndicatorFlashAt: CFTimeInterval = 0
+    private func flashDocumentScrollIndicators(immediate: Bool = false) {
         guard fingerScrollView.showsVerticalScrollIndicator,
               fingerScrollView.contentSize.height * fingerScrollView.zoomScale >
                 fingerScrollView.bounds.height + 2 else { return }
+        let now = CACurrentMediaTime()
+        if !immediate, now - lastScrollIndicatorFlashAt < 0.4 { return }
+        lastScrollIndicatorFlashAt = now
         fingerScrollView.flashScrollIndicators()
     }
 
@@ -27428,8 +27496,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // V198 (#3) / V199 (#3): Capture hover-preview presence BEFORE wiping it below.
                 // A 0.45 s window covers the hover pause + fade-out after the previous lift,
                 // so a preview the user SAW just before contact always counts as "da".
-                strokeHadHoverPreview = previewTargetVisible || previewOverlay.alpha > 0.001 ||
+                let hoverPreviewSeen = previewTargetVisible || previewOverlay.alpha > 0.001 ||
                     (CACurrentMediaTime() - lastHoverPreviewShownTime) < 0.45
+                // V200 (#4): per HOVER-SESSION, not per stroke. Within one hover session
+                // (draw → lift → still hovering → draw) the stroke CONTINUES with the same
+                // rotation; only a genuinely new hover session starts a fresh standard
+                // rotation fallback.
+                if hoverSessionResetPending {
+                    strokeHadHoverPreview = hoverPreviewSeen
+                    rollBaselineAtStrokeStart = nil // V197 (#33): fresh baseline per hover session
+                    hoverSessionResetPending = false
+                } else {
+                    strokeHadHoverPreview = strokeHadHoverPreview || hoverPreviewSeen
+                }
                 if tool != .eraser {
                     previewOverlay.layer.removeAllAnimations()
                     previewOverlay.alpha = 0
@@ -27441,7 +27520,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 hoverGrainSequence &+= 1
                 updateHistoryButtons()
                 strokeStart = touch.timestamp
-                rollBaselineAtStrokeStart = nil // V197 (#33): fresh baseline per stroke
+                // V200 (#4): baseline reset moved up — it now only happens on a NEW hover
+                // session (hoverSessionResetPending), never mid-session.
                 angleSnapDirection = nil
                 lastEraserPoint = nil
                 eraserDirtyRegion = .null
@@ -28531,6 +28611,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             hoverActive = false
             // V198 (#7): the Pencil left tracking range — counts as "gone" for mode 6.
             hoverSeenGoneSinceLift = true
+            // V200 (#4): the Pencil left hover → the NEXT stroke begins a new hover session
+            // and gets the standard-rotation fallback baseline again.
+            hoverSessionResetPending = true
             pencilOnAccessory = false
             // A contact ending is not a fresh airborne hover pose. The next
             // .began/.changed hover event explicitly clears suppression.
@@ -30831,15 +30914,21 @@ extension NotebookView: PHPickerViewControllerDelegate,
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 var importedPages: [NotebookPage] = []
                 for entry in copiedInputs {
-                    if entry.isPDF {
-                        let pdfPages = Self.renderAllPDFPages(fromData: entry.data)
-                        importedPages.append(contentsOf: pdfPages)
-                    } else if let img = UIImage(data: entry.data) {
-                        let desc = PageTemplateDescriptor.importedImage(from: img)
-                        if let aid = desc.importedImageID {
-                            DocumentLibraryStore.shared.persistAssetAsync(img, id: aid)
+                    autoreleasepool {
+                        if entry.isPDF {
+                            let pdfPages = Self.renderAllPDFPages(fromData: entry.data)
+                            importedPages.append(contentsOf: pdfPages)
+                        } else if let img = UIImage(data: entry.data) {
+                            let desc = PageTemplateDescriptor.importedImage(from: img)
+                            if let aid = desc.importedImageID {
+                                // V200 (#1): synchronous original-quality persist + warm
+                                // small variants (see renderPDFDocumentPages).
+                                DocumentLibraryStore.shared.persistAssetAndWait(img, id: aid)
+                                _ = PageTemplateImageCache.shared.imageForDrawing(for: aid, maxPixel: 256)
+                                _ = PageTemplateImageCache.shared.imageForDrawing(for: aid, maxPixel: 2048)
+                            }
+                            importedPages.append(NotebookPage(strokes: [], template: desc))
                         }
-                        importedPages.append(NotebookPage(strokes: [], template: desc))
                     }
                 }
                 DispatchQueue.main.async {
@@ -30849,8 +30938,13 @@ extension NotebookView: PHPickerViewControllerDelegate,
                     } else {
                         self.showNotice("Datei konnte nicht importiert werden")
                     }
-                    DispatchQueue.main.async {
-                        self.endGlobalLoadingOverlay()
+                    // V200 (#1): the loading overlay only closes when EVERYTHING is loaded
+                    // AND saved ("während dem Laden in Ruhe alles geladen und gespeichert").
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        DocumentLibraryStore.shared.flushSynchronously()
+                        DispatchQueue.main.async {
+                            self.endGlobalLoadingOverlay()
+                        }
                     }
                 }
             }
@@ -36701,8 +36795,23 @@ extension NotebookView: UITextViewDelegate {
     private func ensureVisiblePagesLoaded() {
         warmTemplateImageVariants()
         guard !unloadedPageIDs.isEmpty, let docID = activeDocumentID else { return }
-        let lo = max(0, activePageIndex - 2)
-        let hi = min(pages.count - 1, activePageIndex + 2)
+        var lo = max(0, activePageIndex - 2)
+        var hi = min(pages.count - 1, activePageIndex + 2)
+        // V200 (#2): scrollbar drags move the viewport long before the active page switches —
+        // also load everything actually on screen (plus 2 pages lookahead) so pages never pop
+        // in blank/late during a drag.
+        if pageSize.width > 0, canvasRect.width > 0 {
+            let zoom = max(0.01, fingerScrollView.zoomScale)
+            let doc = documentFrame
+            let invZoom = 1 / zoom
+            let visMinY = (canvasRect.minY - doc.minY) * invZoom
+            let visMaxY = (canvasRect.maxY - doc.minY) * invZoom
+            let vis = documentLayout.visiblePageRange(minY: visMinY, maxY: visMaxY, prefetch: 2)
+            if !vis.isEmpty {
+                lo = min(lo, vis.lowerBound)
+                hi = max(hi, min(pages.count - 1, vis.upperBound))
+            }
+        }
         guard lo <= hi else { return }
         for idx in lo...hi {
             let pid = pages[idx].id
@@ -37006,6 +37115,26 @@ extension NotebookView: UITextViewDelegate {
                 UIView.performWithoutAnimation {
                     hideTabSwitchBlocker()
                 }
+            }
+        }
+    }
+
+    // MARK: - V200 (#1d): Generic long-task guard (dimmed screen + spinner)
+    //
+    // Any task that can take noticeably long with much content selected ("zum Beispiel das
+    // Seiten drehen wenn man viel ausgewählt hat — NUR EIN BEISPIEL") is shielded with the
+    // shared loading overlay so the app never looks frozen/unstable mid-action. The work
+    // still runs on the main actor (UIKit state), but the dim + spinner are on screen and
+    // committed BEFORE it starts and stay until it finishes.
+    func performLongTask(_ work: @escaping () -> Void,
+                         completion: (() -> Void)? = nil) {
+        beginGlobalLoadingOverlay()
+        CATransaction.flush()
+        DispatchQueue.main.async {
+            work()
+            DispatchQueue.main.async {
+                self.endGlobalLoadingOverlay()
+                completion?()
             }
         }
     }

@@ -199,6 +199,11 @@ final class HomeMoveModalOverlay: UIView {
 
         treeScroll.backgroundColor = AppTheme.surface
         treeScroll.showsHorizontalScrollIndicator = false
+        // V200 (#7c): rows must react instantly across the FULL row width — the default
+        // delayed/cancellable touches made quick taps (especially on the right side) miss
+        // entirely ("manchmal nur links oder in der Mitte klickbar").
+        treeScroll.delaysContentTouches = false
+        treeScroll.canCancelContentTouches = false
         treeScroll.alwaysBounceVertical = true
         panel.addSubview(treeScroll)
 
@@ -344,9 +349,10 @@ final class HomeMoveModalOverlay: UIView {
 
     private func appendChildren(of parentID: UUID?, depth: Int, includeDocs: Bool, into nodes: inout [TreeNode]) {
         let childFolders = HomeFolderStore.shared.folders(in: parentID, sortedBy: .alphabet)
+        // V200 (#7f): documents sorted by LAST MODIFIED (newest first).
         let childDocs = includeDocs
             ? DocumentLibraryStore.shared.activeDocuments(in: parentID)
-                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+                .sorted { $0.updatedAt > $1.updatedAt }
             : []
 
         for folder in childFolders {
@@ -489,10 +495,18 @@ final class HomeMoveModalOverlay: UIView {
             return
         }
 
+        // V200 (#7b): remember where the kept rows currently sit. The old code laid them
+        // straight into their FINAL positions before animating — so COLLAPSING a folder
+        // snapped shut without animation (only opening animated).
+        var oldFrames: [ObjectIdentifier: CGRect] = [:]
+        for row in rowControls { oldFrames[ObjectIdentifier(row)] = row.frame }
         for row in insertedRows { row.alpha = 0 }
         // Start state: inserted rows collapse to zero height at their final slot (rows below
         // keep their old y — the collapsed rows contribute NO height and NO gap).
         layoutTreeRows(collapsed: Set(insertedRows.map { ObjectIdentifier($0) }))
+        for row in rowControls {
+            if let old = oldFrames[ObjectIdentifier(row)] { row.frame = old }
+        }
         // V199 (#6a): rows GLIDE smaller (height collapse carries the animation, rows below
         // slide up in the same motion) — the old version faded alpha to 0 ("einfach ausgeblendet").
         UIView.animate(withDuration: 0.32, delay: 0,
@@ -716,10 +730,15 @@ final class MoveTreeRowControl: UIControl {
 
     func configureRoot(title: String, fits: Bool, selected: Bool) {
         depth = 0
-        showsIcon = false
+        // V200 (#7e): the root "Dokumente" row carries the Blattwerk file icon.
+        showsIcon = true
+        isFolderIcon = false
         hasChevron = false
         folderIcon.isHidden = true
-        docThumbWrap.isHidden = true
+        docThumbWrap.isHidden = false
+        docThumbView.contentMode = .scaleAspectFit
+        docThumbView.image = UIImage(named: "B01NotizbuchColor", in: .module,
+                                     compatibleWith: nil)?.withRenderingMode(.alwaysOriginal)
         chevronView.isHidden = true
         nameLabel.text = title
         nameLabel.font = AppTheme.futuraDemi(15.5)
@@ -758,6 +777,7 @@ final class MoveTreeRowControl: UIControl {
         hasChevron = false
         folderIcon.isHidden = true
         docThumbWrap.isHidden = false
+        docThumbView.contentMode = .scaleAspectFill
         chevronView.isHidden = true
         nameLabel.text = doc.name
         nameLabel.font = selected ? AppTheme.futuraDemi(15) : AppTheme.futuraMedium(15)
@@ -805,9 +825,14 @@ final class MoveTreeRowControl: UIControl {
 
     override var isHighlighted: Bool {
         didSet {
-            // V199 (#6d): instant grey press on EVERY row — visible even during quick taps.
+            // V200 (#7d): SMOOTH grey press on EVERY row (was instant on/instant off = the
+            // 1 ms flicker). The press shows on normal clicks too (delaysContentTouches off).
             guard !isSelectedRow else { return }
-            backgroundColor = isHighlighted ? AppTheme.ink.withAlphaComponent(0.11) : .clear
+            let target: UIColor = isHighlighted ? AppTheme.ink.withAlphaComponent(0.11) : .clear
+            UIView.animate(withDuration: isHighlighted ? 0.10 : 0.18, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.backgroundColor = target
+            }
         }
     }
 

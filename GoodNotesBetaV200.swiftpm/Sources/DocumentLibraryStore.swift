@@ -1595,6 +1595,17 @@ final class DocumentLibraryStore: @unchecked Sendable {
         }
     }
 
+    /// V200 (#1): SYNCHRONOUS original-quality persist used by the PDF import pipeline —
+    /// the import overlay only closes when every page is safely on disk ("während dem Laden
+    /// in Ruhe alles geladen und gespeichert"). Runs on the CALLER's queue (use a background
+    /// queue); `onComplete` fires after the write finished.
+    func persistAssetAndWait(_ image: UIImage, id: UUID, onComplete: (() -> Void)? = nil) {
+        if !assetExistsOnDisk(id) {
+            writeAssetIfMissing(image, id: id)
+        }
+        onComplete?()
+    }
+
     private func writeAssetIfMissing(_ image: UIImage, id: UUID) {
         guard !assetExistsOnDisk(id) else { return }
         autoreleasepool {
