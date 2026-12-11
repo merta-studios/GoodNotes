@@ -22,6 +22,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V190 (#13): Stable per-window identity so cross-window live sync ignores self-originated events.
     let windowInstanceID = UUID()
 
+    /// V203 (#1): debounced sidebar refresh during lazy-load bursts (stored in the class
+    /// body — extensions must not contain stored properties).
+    private var pagesSidebarRefreshPending = false
+
     /// V99 (#7) / V103 (#15) / V105 (#22) / V109 (#11, #12): Active in-view full-screen modal overlay.
     private var activeModalOverlay: UIView? {
         if let v = settingsModalOverlay, v.superview != nil { return v }
@@ -37146,7 +37150,6 @@ extension NotebookView: UITextViewDelegate {
     /// V203 (#1): coalesce the per-page sidebar refreshes that lazy loading fires. Without
     /// this, N loaded pages produced N full `update()` passes in one burst (thumb warm walks,
     /// card refreshes, relayouts) and the sidebar visibly glitched while scrolling.
-    private var pagesSidebarRefreshPending = false
     private func schedulePagesSidebarRefresh() {
         guard !pagesSidebarRefreshPending else { return }
         pagesSidebarRefreshPending = true

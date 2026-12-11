@@ -668,11 +668,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private var currentDescriptor: PageTemplateDescriptor {
         // V203 (#7): an applied "Umschlag" becomes a normal page template.
-        if coverModeActive && mode == .browse, let cover = selectedCoverItem, !cover.isNoCover {
-            let img = CoverTemplateRenderer.renderNotebookCoverImage(for: cover)
-            if img.size.width > 1, img.size.height > 1 {
-                return .importedImage(from: img)
-            }
+        if coverModeActive && mode == .browse, let cover = selectedCoverItem, !cover.isNoCover,
+           let img = CoverTemplateRenderer.renderNotebookCoverImage(for: cover),
+           img.size.width > 1, img.size.height > 1 {
+            return .importedImage(from: img)
         }
         return selectedItem.descriptor(
             size: selectedSize,
