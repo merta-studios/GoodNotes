@@ -162,12 +162,38 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     private var thumbCache: [ThumbCacheKey: UIImage] = [:]
     private var thumbCacheOrder: [ThumbCacheKey] = []
     private var inFlightKeys: Set<ThumbCacheKey> = []
-    private let renderQueue = DispatchQueue(
-        label: "de.mertastudios.goodnotes.sidebarthumbs.v109",
-        // V202 (#1b): thumbnails must NEVER compete with the live canvas pipeline — the
-        // .userInitiated queue was saturating CPU/Metal while pages were still loading
-        // ("der Wechsel zu weißen Seiten dauert 10 Sekunden").
-        qos: .utility)
+    // V203 (#1b): THREE render workers. The single serial queue rendered one sidebar
+    // thumbnail at a time ("die Seitenleiste lädt Seite für Seite zu langsam") — with
+    // hundreds of pages the white stubs below the fold never caught up. Still .utility
+    // so the live canvas pipeline keeps priority (V202 #1b), just parallel now.
+    private let renderQueues: [DispatchQueue] = [
+        DispatchQueue(label: "de.mertastudios.goodnotes.sidebarthumbs.v203a", qos: .utility),
+        DispatchQueue(label: "de.mertastudios.goodnotes.sidebarthumbs.v203b", qos: .utility),
+        DispatchQueue(label: "de.mertastudios.goodnotes.sidebarthumbs.v203c", qos: .utility),
+    ]
+    private var renderQueueRR = 0
+    private var renderQueue: DispatchQueue {
+        renderQueueRR = (renderQueueRR + 1) % renderQueues.count
+        return renderQueues[renderQueueRR]
+    }
+    // V203 (#1b): content loads are batched — one `onPageContentNeeded` call per main-loop
+    // turn with ALL missing page indices instead of one call per white card.
+    private var pendingContentRequestIndices: Set<Int> = []
+    private var contentRequestFlushScheduled = false
+    private func requestPageContent(_ index: Int) {
+        pendingContentRequestIndices.insert(index)
+        guard !contentRequestFlushScheduled else { return }
+        contentRequestFlushScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.contentRequestFlushScheduled = false
+            let batch = self.pendingContentRequestIndices.sorted()
+            self.pendingContentRequestIndices.removeAll()
+            if !batch.isEmpty {
+                self.onPageContentNeeded?(batch)
+            }
+        }
+    }
     /// V202 (#1b): called with model indices whose content is still unloaded and on screen —
     /// the host loads them so the white stub thumbs can fill in.
     var onPageContentNeeded: (([Int]) -> Void)?
@@ -366,6 +392,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         gridScrollView.showsVerticalScrollIndicator = true
         gridScrollView.delaysContentTouches = true
         gridScrollView.canCancelContentTouches = true
+        // V203 (#6): dragging from ANY card control (the selection badges cover the whole
+        // card in selection mode) must scroll — taps still fire when the finger does not move.
+        gridScrollView.alwaysCancelsControlTracking = true
         gridScrollView.delegate = self
         pagesBodyContainer.addSubview(gridScrollView)
 
@@ -486,7 +515,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             }
             updateModeVisibility()
             updateSelectAllButtonTitle()
-            if !(structureChanged && shouldAnimateStructure && previousVisibleCount > 0) {
+            // V203 (#1): only a STRUCTURAL change moves frames. Re-laying out on every
+            // lazy-load revision bump snapped cards out of their in-flight spring and made
+            // the list look cut short ("alle Seiten blieben weiß und plötzlich ist die
+            // [Seitenleiste] abgekürzt").
+            if structureChanged && !(shouldAnimateStructure && previousVisibleCount > 0) {
                 setNeedsLayout()
             }
             if let centerIdx = pendingCenterPageIndex {
@@ -926,7 +959,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         // unloaded page — ask the host for the real content instead. When it arrives, the
         // revision bump re-runs `loadThumbnail` and renders the filled page.
         if summary.isUnloaded {
-            onPageContentNeeded?([summary.index])
+            requestPageContent(summary.index) // V203 (#1b): batched, not one-by-one.
             return
         }
         let targetID = summary.id

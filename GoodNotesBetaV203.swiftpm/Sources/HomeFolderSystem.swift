@@ -1505,7 +1505,11 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     var onDropDocument: ((UUID, UUID) -> Void)?
     /// V191 (#12): Selection mode state, toggle callback, and batch drag/drop hooks.
     var isSelectionMode: Bool = false {
-        didSet { updateSelectionBadge(animated: true) }
+        // V203 (#3b): entering/leaving selection mode shows every badge at once — the
+        // per-cell spring bounce made the whole grid flicker ("Beim Öffnen flackert die
+        // Auswahl noch immer ... sie soll bleiben"). Toggling a single selection keeps
+        // its bounce via `isMultiSelected`.
+        didSet { updateSelectionBadge(animated: false) }
     }
     var isMultiSelected: Bool = false {
         didSet { updateSelectionBadge(animated: true) }
@@ -1683,7 +1687,10 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
             var white: CGFloat = 0
             if base.getWhite(&white, alpha: &la) { lr = white; lg = white; lb = white }
         }
-        var lum = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
+        // V203 (#5e): the star adapts to the HOME BACKGROUND (the theme), NOT the folder
+        // cover ("den Ordnerstern an den Hintergrund statt an den Ordner anpassen").
+        _ = lr; _ = lg; _ = lb
+        var lum = traitCollection.userInterfaceStyle == .dark ? 0.1 : 0.9
         if menuOverlayDimmed {
             lum *= max(0, 1 - menuOverlayDimAlpha)
         }
@@ -2448,7 +2455,11 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
     var onToggleFavorite: ((HomeDocumentItem) -> Void)?
     /// V191 (#12): Selection mode state, toggle callback, and batch drag hooks.
     var isSelectionMode: Bool = false {
-        didSet { updateSelectionBadge(animated: true) }
+        // V203 (#3b): entering/leaving selection mode shows every badge at once — the
+        // per-cell spring bounce made the whole grid flicker ("Beim Öffnen flackert die
+        // Auswahl noch immer ... sie soll bleiben"). Toggling a single selection keeps
+        // its bounce via `isMultiSelected`.
+        didSet { updateSelectionBadge(animated: false) }
     }
     var isMultiSelected: Bool = false {
         didSet { updateSelectionBadge(animated: true) }
@@ -3109,6 +3120,8 @@ extension HomeNotebookCellView: UIGestureRecognizerDelegate {
 /// (never over the name): Inline Name, Exportieren, Kopieren, Einfügen, In den Papierkorb.
 final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
     var onLiveRename: ((String) -> Void)?
+    /// V203 (#5d): "In neuem Fenster öffnen" — real iPadOS multi-window.
+    var onOpenInNewWindow: (() -> Void)?
     var onExport: (() -> Void)?
     var onMove: (() -> Void)?
     var onCopy: (() -> Void)?
@@ -3120,6 +3133,7 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
     private let backdropButton = UIControl()
     private let bubble = AccessoryBubble(frame: .zero)
     private let titleField = UITextField()
+    private let newWindowButton = RoundedActionButton(frame: .zero)
     private let exportButton = RoundedActionButton(frame: .zero)
     private let g1Divider = UIView()
     private let moveButton = RoundedActionButton(frame: .zero)
@@ -3168,9 +3182,16 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         // V197 (#6): "Dokument anpassen" was removed — the title is edited directly in the text
         // field at the top of this menu ("mach den Titel richtig den man in der Textbox bearbeiten
         // kann. Mach es wie bei Ordnern"), so the extra window duplicated nothing but confusion.
+        // V203 (#5d): "In neuem Fenster öffnen" — top row of the first group.
+        let nwIcon = BlattwerkArtwork.fixed("B01OpenInNewWindowGreen", traits: traitCollection)
+            ?? UIImage(systemName: "macwindow.badge.plus", withConfiguration: symCfg)?
+                .withTintColor(green, renderingMode: .alwaysOriginal)
+        configureRow(newWindowButton, title: "In neuem Fenster öffnen", icon: nwIcon,
+                     corners: [.layerMinXMinYCorner, .layerMaxXMinYCorner], radius: 13)
+        newWindowButton.addTarget(self, action: #selector(newWindowTapped), for: .touchUpInside)
+        bubble.contentView.addSubview(newWindowButton)
         configureRow(exportButton, title: "Exportieren", icon: expIcon,
-                     corners: [.layerMinXMinYCorner, .layerMaxXMinYCorner,
-                               .layerMinXMaxYCorner, .layerMaxXMaxYCorner], radius: 13)
+                     corners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner], radius: 13)
         exportButton.addTarget(self, action: #selector(exportTapped), for: .touchUpInside)
         bubble.contentView.addSubview(exportButton)
         bubble.contentView.addSubview(g1Divider)
@@ -3246,7 +3267,7 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         titleField.backgroundColor = rowBg
         titleField.textColor = AppTheme.ink.resolvedColor(with: traitCollection)
         titleField.tintColor = AppTheme.penSelection
-        for btn in [exportButton, moveButton, copyButton, pasteButton, deleteButton] {
+        for btn in [newWindowButton, exportButton, moveButton, copyButton, pasteButton, deleteButton] {
             btn.restingColor = rowBg
             btn.backgroundColor = rowBg
         }
@@ -3266,8 +3287,8 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         let groupGap: CGFloat = 10
         let fieldH: CGFloat = 38
         let g1Y: CGFloat = 12 + fieldH + 10
-        // V197 (#6): group 1 is one row shorter ("Dokument anpassen" removed).
-        let g2Y: CGFloat = g1Y + rowH + groupGap
+        // V203 (#5d): group 1 = "In neuem Fenster öffnen" + "Exportieren".
+        let g2Y: CGFloat = g1Y + rowH * 2 + groupGap
         let g3Y: CGFloat = g2Y + rowH * 3 + groupGap
         let bodyH: CGFloat = g3Y + rowH + 12
         let arrowH: CGFloat = 12
@@ -3289,9 +3310,10 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         bubble.contentView.contentSize = CGSize(width: popW, height: bodyH)
 
         titleField.frame = CGRect(x: pad, y: 12, width: listW, height: fieldH)
-        exportButton.setRestingFrame(CGRect(x: pad, y: g1Y, width: listW, height: rowH))
+        newWindowButton.setRestingFrame(CGRect(x: pad, y: g1Y, width: listW, height: rowH))
+        exportButton.setRestingFrame(CGRect(x: pad, y: g1Y + rowH, width: listW, height: rowH))
         // V191 (#11): Full-width edge-to-edge menu separators.
-        g1Divider.frame = CGRect(x: pad, y: g1Y + rowH - 0.35, width: listW, height: 0.7)
+        g1Divider.frame = CGRect(x: pad, y: g1Y + rowH * 2 - 0.35, width: listW, height: 0.7)
 
         moveButton.setRestingFrame(CGRect(x: pad, y: g2Y, width: listW, height: rowH))
         g2MoveDivider.frame = CGRect(x: pad, y: g2Y + rowH - 0.35, width: listW, height: 0.7)
@@ -3349,6 +3371,9 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         onDismiss?()
         return true
     }
+
+    // V203 (#5d): open this notebook in a real, smaller iPadOS app window.
+    @objc private func newWindowTapped() { HomePencilHaptics.tap(in: newWindowButton); onOpenInNewWindow?() }
 
     @objc private func exportTapped() { HomePencilHaptics.tap(in: exportButton); onExport?() }
     @objc private func moveTapped() { HomePencilHaptics.tap(in: moveButton); onMove?() }

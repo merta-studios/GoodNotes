@@ -71,7 +71,13 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
             borderless: true,
             lineWidthMultiplier: 1.0
         )
-        self.selectedCover = CoverTemplateStore.shared.lastUsedCover
+        // V203 (#8): the cover is MANDATORY ("Umschlag-Auswahl ist Pflicht, ohne geht nicht")
+        // and the default is a green, app-matching cover.
+        let lastCover = CoverTemplateStore.shared.lastUsedCover
+        self.selectedCover = lastCover.isNoCover
+            ? CoverTemplateDescriptor(title: "Grün", kind: .editorialMinimal,
+                                      colorHex1: "2E7D32", colorHex2: "66BB6A", colorHex3: "F2F5EE")
+            : lastCover
         super.init(frame: .zero)
         buildUI()
         refreshCardPreviews()
@@ -163,22 +169,20 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
         let scale = max(2.0, traitCollection.displayScale)
         let coverImg = CoverTemplateRenderer.previewImage(
             for: selectedCover,
-            boundingBox: CGSize(width: 220, height: 280),
+            boundingBox: CGSize(width: 170, height: 220),
             scale: scale
         )
-        let coverSub = selectedCover.isNoCover
-            ? "Ohne Umschlag"
-            : "\(selectedCover.title) · \(selectedCover.paperSize.title)"
+        // V203 (#8b): just the chosen name under the card ("unter Papier steht Leer").
+        let coverSub = selectedCover.isNoCover ? "Ohne Umschlag" : selectedCover.title
         coverChoiceCard.update(image: coverImg, subtitle: coverSub)
 
         let paperImg = PageTemplateRenderer.previewImage(
             for: selectedPaperTemplate,
-            boundingBox: CGSize(width: 220, height: 280),
+            boundingBox: CGSize(width: 170, height: 220),
             scale: scale
         )
         let paperName = selectedPaperTemplate.customTitle ?? selectedPaperTemplate.pattern.title
-        let paperSub = "\(paperName) · \(selectedPaperTemplate.paperSize.title)"
-        paperChoiceCard.update(image: paperImg, subtitle: paperSub)
+        paperChoiceCard.update(image: paperImg, subtitle: paperName)
     }
 
     // MARK: - Embedded Pickers (Slide inside `panelClip`!)
@@ -231,7 +235,8 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
         picker.isEmbeddedInModal = true
         picker.onEmbeddedBack = { [weak self, weak picker] chosen in
             guard let self, let picker else { return }
-            self.selectedCover = chosen
+            // V203 (#8): a cover is Pflicht — "Kein Umschlag" can never be chosen.
+            self.selectedCover = chosen.isNoCover ? self.selectedCover : chosen
             self.refreshCardPreviews()
             self.popSubOverlay(picker) {
                 if self.activeCoverOverlay === picker { self.activeCoverOverlay = nil }
@@ -342,27 +347,26 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
 
     // MARK: - Present / Dismiss / Confirm
 
+    /// V203 (#8d): THE unified centered window animation — pure opacity fade, no scale
+    /// ("Öffnen/Schließen animiert falsch → wie alle anderen Fenster").
     func presentAnimated() {
         layoutIfNeeded()
         backdropView.alpha = 0
         panelShadow.alpha = 0
-        panelShadow.transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
-        UIView.animate(withDuration: 0.28, delay: 0,
-                       usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+        panelShadow.transform = .identity
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             self.backdropView.alpha = 1
             self.panelShadow.alpha = 1
-            self.panelShadow.transform = .identity
         }
     }
 
     func dismissAnimated(completion: @escaping () -> Void) {
         endEditing(true)
-        UIView.animate(withDuration: 0.17, delay: 0,
+        UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseIn]) {
             self.backdropView.alpha = 0
             self.panelShadow.alpha = 0
-            self.panelShadow.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
         } completion: { _ in
             self.removeFromSuperview()
             completion()
@@ -375,6 +379,8 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
     }
 
     @objc private func confirmTapped() {
+        // V203 (#8): cover selection is Pflicht ("ohne geht nicht").
+        guard !selectedCover.isNoCover else { return }
         HomePencilHaptics.confirmImpact(in: confirmButton)
         let rawName = (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = rawName.isEmpty ? "Unbenanntes Notizbuch" : rawName
@@ -429,18 +435,22 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
 
         let pad: CGFloat = min(28, max(16, panelW * 0.045))
         let innerW = panelW - pad * 2
-        let nameY = headerH + 24
-        let nameH: CGFloat = 54
+        // V203 (#8a): the name textbox sits LOWER and is THINNER ("Name-Textbox tiefer und dünner").
+        let nameY = headerH + 74
+        let nameH: CGFloat = 42
         nameCard.frame = CGRect(x: pad, y: nameY, width: innerW, height: nameH)
         nameCaption.frame = CGRect(x: 18, y: 0, width: 72, height: nameH)
-        nameField.frame = CGRect(x: 92, y: 0, width: max(80, innerW - 108), height: nameH)
+        nameField.frame = CGRect(x: 92, y: 2, width: max(80, innerW - 108), height: nameH - 4)
 
-        let gap: CGFloat = min(24, max(14, panelW * 0.035))
-        let cardsTop = nameCard.frame.maxY + 24
-        let cardsH = max(210, panelH - cardsTop - 28)
-        let cardW = floor((innerW - gap) * 0.5)
-        coverChoiceCard.frame = CGRect(x: pad, y: cardsTop, width: cardW, height: cardsH)
-        paperChoiceCard.frame = CGRect(x: pad + cardW + gap, y: cardsTop, width: cardW, height: cardsH)
+        // V203 (#8b): cover/paper options are SMALL preview cards exactly like in the paper
+        // window (label above, thumbnail with shadow, chosen name below) — "viel kleiner …
+        // nicht als Button-Design, sondern wie im Papier-Fenster".
+        let cardsTop = nameCard.frame.maxY + 36
+        let cardW: CGFloat = 148
+        let cardH: CGFloat = 198
+        let gap: CGFloat = 28
+        coverChoiceCard.frame = CGRect(x: pad, y: cardsTop, width: cardW, height: cardH)
+        paperChoiceCard.frame = CGRect(x: pad + cardW + gap, y: cardsTop, width: cardW, height: cardH)
 
         if let p = activePaperOverlay, p.superview === panelClip {
             p.frame = panelClip.bounds
@@ -461,11 +471,9 @@ private final class NotebookChoiceCard: UIControl {
 
     init(title: String) {
         super.init(frame: .zero)
-        bgCard.backgroundColor = AppTheme.modeRest
-        bgCard.layer.cornerRadius = 22
-        bgCard.layer.cornerCurve = .continuous
-        bgCard.layer.borderWidth = 0.8
-        bgCard.layer.borderColor = AppTheme.border.cgColor
+        // V203 (#8b): NO button chrome — just a transparent hit area, exactly like the
+        // paper window's template cards ("nicht als Button-Design").
+        bgCard.backgroundColor = .clear
         bgCard.isUserInteractionEnabled = false
         addSubview(bgCard)
 
@@ -485,25 +493,21 @@ private final class NotebookChoiceCard: UIControl {
         previewShadow.addSubview(previewImage)
 
         titleLabel.text = title
-        titleLabel.font = AppTheme.futuraDemi(17.5)
+        titleLabel.font = AppTheme.futuraDemi(13.5)
         titleLabel.textColor = AppTheme.ink
         titleLabel.textAlignment = .center
         titleLabel.isUserInteractionEnabled = false
         addSubview(titleLabel)
 
-        subtitleLabel.font = AppTheme.futuraMedium(13)
+        subtitleLabel.font = AppTheme.futuraMedium(12)
         subtitleLabel.textColor = .secondaryLabel
         subtitleLabel.textAlignment = .center
         subtitleLabel.lineBreakMode = .byTruncatingTail
         subtitleLabel.isUserInteractionEnabled = false
         addSubview(subtitleLabel)
 
-        chevronView.image = UIImage(systemName: "chevron.right.circle.fill",
-                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .medium))
-        chevronView.tintColor = AppTheme.penSelection.withAlphaComponent(0.85)
-        chevronView.contentMode = .scaleAspectFit
-        chevronView.isUserInteractionEnabled = false
-        addSubview(chevronView)
+        // V203 (#8b): no chevron — the paper window's cards have none.
+        chevronView.isHidden = true
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(title:)") }
@@ -532,8 +536,13 @@ private final class NotebookChoiceCard: UIControl {
         bgCard.frame = bounds
         let w = bounds.width
         let h = bounds.height
-        let footerH: CGFloat = 68
-        let area = CGRect(x: 24, y: 24, width: max(40, w - 48), height: max(60, h - footerH - 32))
+        // V203 (#8b): paper-window card layout — label ABOVE, preview with soft shadow,
+        // chosen name BELOW ("über Papier steht Papier und unter Papier steht Leer").
+        titleLabel.frame = CGRect(x: 4, y: 0, width: max(20, w - 8), height: 18)
+        let previewTop: CGFloat = 24
+        let subH: CGFloat = 17
+        let area = CGRect(x: 6, y: previewTop, width: max(24, w - 12),
+                          height: max(30, h - previewTop - subH - 8))
         if let sz = previewImage.image?.size, sz.width > 0, sz.height > 0 {
             let ratio = sz.width / sz.height
             var fw = area.width
@@ -551,14 +560,7 @@ private final class NotebookChoiceCard: UIControl {
             previewShadow.frame = area
         }
         previewImage.frame = previewShadow.bounds
-        previewShadow.layer.shadowPath = UIBezierPath(roundedRect: previewShadow.bounds, cornerRadius: 10).cgPath
-
-        let ty = h - footerH + 6
-        let fitW = ceil(titleLabel.sizeThatFits(CGSize(width: w - 48, height: 24)).width)
-        let groupW = fitW + 6 + 20
-        let gx = round((w - groupW) * 0.5)
-        titleLabel.frame = CGRect(x: gx, y: ty, width: fitW, height: 24)
-        chevronView.frame = CGRect(x: titleLabel.frame.maxX + 6, y: ty + 2, width: 20, height: 20)
-        subtitleLabel.frame = CGRect(x: 16, y: titleLabel.frame.maxY + 4, width: w - 32, height: 18)
+        previewShadow.layer.shadowPath = UIBezierPath(roundedRect: previewShadow.bounds, cornerRadius: 8).cgPath
+        subtitleLabel.frame = CGRect(x: 4, y: h - subH - 1, width: max(20, w - 8), height: subH)
     }
 }

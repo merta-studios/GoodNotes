@@ -580,30 +580,27 @@ final class HomeMoveModalOverlay: UIView {
 
     // MARK: - Animations & Actions
 
-    /// V198 (#6a): plain transparency fade IN — no own scale/spring animation.
+    /// V203 (#5a): THE unified centered window animation — pure opacity fade, no scale
+    /// transform (exactly like "Mehr Vorlagen"/Create-Windows: "falsche Ein-/Ausblend-
+    /// Animation → die gleiche wie alle anderen Fenster").
     func presentAnimated() {
         layoutIfNeeded()
         backdropView.alpha = 0
         panel.alpha = 0
-        // V201 (#5c): the "perfekte Größen-Animation" like the editors — the panel grows
-        // from 0.90 with a calm spring instead of a bare transparency fade.
-        panel.transform = CGAffineTransform(scaleX: 0.90, y: 0.90)
-        UIView.animate(withDuration: 0.30, delay: 0,
-                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0.22,
-                       options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+        panel.transform = .identity
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             self.backdropView.alpha = 1
             self.panel.alpha = 1
-            self.panel.transform = .identity
         }
     }
 
-    /// V201 (#5c): mirror close — quick shrink + fade.
+    /// V203 (#5a): mirror close — the same unified fade every other window uses.
     func dismissAnimated(completion: @escaping () -> Void) {
-        UIView.animate(withDuration: 0.18, delay: 0,
+        UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseIn]) {
             self.backdropView.alpha = 0
             self.panel.alpha = 0
-            self.panel.transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
         } completion: { _ in
             self.removeFromSuperview()
             completion()

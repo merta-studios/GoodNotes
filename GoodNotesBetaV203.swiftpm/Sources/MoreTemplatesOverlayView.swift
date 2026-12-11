@@ -88,10 +88,12 @@ final class SelectionCircleBadge: UIControl {
                     self.circleView.backgroundColor = dark
                         ? UIColor(white: 0.18, alpha: 0.88)
                         : UIColor(white: 0.96, alpha: 0.94)
-                    self.circleView.layer.borderWidth = 1.7
+                    // V203 (#5b): unchecked = a THIN ring ("nicht so dick wenn er nicht
+                    // angekreuzt ist") — the checked state keeps the strong 1.6pt ring.
+                    self.circleView.layer.borderWidth = 1.0
                     self.circleView.layer.borderColor = (dark
-                        ? UIColor.white.withAlphaComponent(0.38)
-                        : UIColor.black.withAlphaComponent(0.28)).cgColor
+                        ? UIColor.white.withAlphaComponent(0.32)
+                        : UIColor.black.withAlphaComponent(0.22)).cgColor
                     self.circleView.layer.shadowOpacity = 0
                     self.checkImageView.alpha = 0
                 }
@@ -448,6 +450,16 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private var selectedBorderless: Bool
     private var selectedLineWidthMultiplier: Double
     private var selectedItem: TemplateLibraryItem
+    // V203 (#7): "Papier"/"Umschlag" segmented selector with sliding pill above the hero
+    // ("Papier und Einstellungen leicht runtergeschoben und darüber die seitliche Auswahl
+    // Papier/Umschlag mit Rutsch-Animation zwischen beiden Seiten"). An Umschlag is a
+    // completely normal page template — applying one bakes the cover artwork into the page.
+    private var coverModeActive = false
+    private var selectedCoverItem: CoverTemplateDescriptor?
+    private let paperCoverSegment = UIView()
+    private let paperCoverSlider = UIView()
+    private let segPapierButton = UIButton(type: .custom)
+    private let segUmschlagButton = UIButton(type: .custom)
 
     // Edit-mode multi-selection state
     private var selectedEditCategoryIDs: Set<String> = []
@@ -655,7 +667,13 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     private var currentDescriptor: PageTemplateDescriptor {
-        selectedItem.descriptor(
+        // V203 (#7): an applied "Umschlag" becomes a normal page template.
+        if coverModeActive && mode == .browse, let cover = selectedCoverItem, !cover.isNoCover,
+           let img = CoverTemplateRenderer.renderNotebookCoverImage(for: cover),
+           img.size.width > 1, img.size.height > 1 {
+            return .importedImage(from: img)
+        }
+        return selectedItem.descriptor(
             size: selectedSize,
             orientation: selectedOrientation,
             paperColor: selectedColor,
@@ -777,6 +795,31 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
         // --- Upper Gray Section (Browse mode only) ---
         heroGraySection.backgroundColor = heroGrayColor
+        // V203 (#7): segmented "Papier" | "Umschlag" selector (sliding pill).
+        paperCoverSegment.backgroundColor = AppTheme.modeRest.withAlphaComponent(0.9)
+        paperCoverSegment.layer.cornerRadius = 19
+        paperCoverSegment.layer.cornerCurve = .continuous
+        paperCoverSegment.layer.borderWidth = 0.7
+        paperCoverSegment.layer.borderColor = AppTheme.border.cgColor
+        paperCoverSlider.backgroundColor = AppTheme.surface
+        paperCoverSlider.layer.cornerRadius = 16
+        paperCoverSlider.layer.cornerCurve = .continuous
+        paperCoverSlider.layer.shadowColor = UIColor.black.cgColor
+        paperCoverSlider.layer.shadowOpacity = 0.14
+        paperCoverSlider.layer.shadowRadius = 5
+        paperCoverSlider.layer.shadowOffset = CGSize(width: 0, height: 2)
+        paperCoverSegment.addSubview(paperCoverSlider)
+        segPapierButton.setTitle("Papier", for: .normal)
+        segPapierButton.titleLabel?.font = AppTheme.futuraDemi(14)
+        segPapierButton.addTarget(self, action: #selector(segPapierTapped), for: .touchUpInside)
+        segUmschlagButton.setTitle("Umschlag", for: .normal)
+        segUmschlagButton.titleLabel?.font = AppTheme.futuraDemi(14)
+        segUmschlagButton.addTarget(self, action: #selector(segUmschlagTapped), for: .touchUpInside)
+        paperCoverSegment.addSubview(segPapierButton)
+        paperCoverSegment.addSubview(segUmschlagButton)
+        segPapierButton.isSelected = true
+        updateSegmentChrome()
+        bodyScrollView.addSubview(paperCoverSegment)
         bodyScrollView.addSubview(heroGraySection)
 
         heroTopCaptionLabel.text = "Papier"
@@ -1783,7 +1826,124 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     // MARK: - Refresh Browse Hero & Settings
 
+    // MARK: - V203 (#7) Papier / Umschlag segmented selector
+
+    private func updateSegmentChrome() {
+        let sel = AppTheme.ink
+        let unsel = AppTheme.muted
+        segPapierButton.setTitleColor(coverModeActive ? unsel : sel, for: .normal)
+        segUmschlagButton.setTitleColor(coverModeActive ? sel : unsel, for: .normal)
+    }
+
+    @objc private func segPapierTapped() { setCoverMode(false, animated: true) }
+    @objc private func segUmschlagTapped() { setCoverMode(true, animated: true) }
+
+    /// Slides between the "Papier" and "Umschlag" pages (hero + catalog slide horizontally)
+    /// while the segmented pill itself glides to its new slot.
+    private func setCoverMode(_ cover: Bool, animated: Bool) {
+        guard cover != coverModeActive else { return }
+        guard mode == .browse else { return }
+        coverModeActive = cover
+        updateSegmentChrome()
+        let dir: CGFloat = cover ? 1 : -1
+        if animated {
+            UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseIn]) {
+                self.setNeedsLayout()
+                self.layoutIfNeeded() // slides the segmented pill ("Rutsch-Animation")
+                self.templatesLightSection.transform = CGAffineTransform(translationX: -46 * dir, y: 0)
+                self.templatesLightSection.alpha = 0
+                self.heroGraySection.transform = CGAffineTransform(translationX: -22 * dir, y: 0)
+                self.heroGraySection.alpha = 0.25
+            } completion: { _ in
+                self.rebuildCategorySections()
+                self.refreshHeroAndSettings(animated: false)
+                self.setNeedsLayout()
+                self.layoutIfNeeded()
+                self.templatesLightSection.transform = CGAffineTransform(translationX: 46 * dir, y: 0)
+                self.heroGraySection.transform = CGAffineTransform(translationX: 22 * dir, y: 0)
+                UIView.animate(withDuration: 0.30, delay: 0,
+                               usingSpringWithDamping: 0.86, initialSpringVelocity: 0.18,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.templatesLightSection.transform = .identity
+                    self.templatesLightSection.alpha = 1
+                    self.heroGraySection.transform = .identity
+                    self.heroGraySection.alpha = 1
+                }
+            }
+        } else {
+            rebuildCategorySections()
+            refreshHeroAndSettings(animated: false)
+            setNeedsLayout()
+        }
+    }
+
+    private func refreshCoverHero() {
+        showsNoSettingsState = true
+        heroTopCaptionLabel.text = "Umschlag"
+        if let cover = selectedCoverItem {
+            heroPreviewImageView.image = CoverTemplateRenderer.previewImage(
+                for: cover,
+                boundingBox: CGSize(width: 176, height: 214),
+                scale: max(2.0, traitCollection.displayScale))
+            heroBottomTypeLabel.text = cover.title
+        } else {
+            heroPreviewImageView.image = nil
+            heroBottomTypeLabel.text = "Umschlag wählen"
+        }
+        setNeedsLayout()
+    }
+
+    private func rebuildCoverCategorySections() {
+        let scale = UIScreen.main.scale
+        let entry = CategorySectionEntry(categoryID: "__covers__")
+        entry.containerView.backgroundColor = .clear
+        categoriesContainer.addSubview(entry.containerView)
+        entry.selectCircle.isHidden = true
+        entry.titleLabel.text = "Umschläge"
+        entry.titleLabel.font = AppTheme.futuraDemi(15.5)
+        entry.titleLabel.textColor = AppTheme.ink
+        entry.headerView.addSubview(entry.titleLabel)
+        entry.renameButton.isHidden = true
+        entry.dragHandleButton.isHidden = true
+        entry.headerView.addSubview(entry.renameButton)
+        entry.headerView.addSubview(entry.dragHandleButton)
+        entry.cardsScroll.showsHorizontalScrollIndicator = false
+        entry.cardsScroll.showsVerticalScrollIndicator = false
+        entry.cardsScroll.alwaysBounceHorizontal = true
+        entry.cardsScroll.delaysContentTouches = true
+        entry.cardsScroll.canCancelContentTouches = true
+        entry.cardsScroll.alwaysCancelsControlTracking = true
+        entry.containerView.addSubview(entry.cardsScroll)
+        for cat in CoverTemplateStore.shared.categories {
+            for cover in cat.items where !cover.isNoCover {
+                let preview = CoverTemplateRenderer.previewImage(
+                    for: cover, boundingBox: CGSize(width: 96, height: 120), scale: scale)
+                let card = TemplateCardButton(
+                    title: cover.title,
+                    subtitle: nil,
+                    preview: preview,
+                    highlighted: selectedCoverItem?.id == cover.id)
+                card.categoryID = cat.id
+                card.itemID = cover.id.uuidString
+                card.isEditingCard = false
+                card.addAction(UIAction { [weak self] _ in
+                    guard let self else { return }
+                    self.selectedCoverItem = cover
+                    self.rebuildCategorySections()
+                    self.refreshHeroAndSettings()
+                }, for: .touchUpInside)
+                entry.cardsScroll.addSubview(card)
+                entry.cards.append(card)
+            }
+        }
+        categoryEntries.append(entry)
+    }
+
     private func refreshHeroAndSettings(animated: Bool = true) {
+        if coverModeActive && mode == .browse {
+            refreshCoverHero()
+            return
+        }
         let desc = currentDescriptor
         let scale = UIScreen.main.scale
         heroPreviewImageView.image = PageTemplateRenderer.previewImage(
@@ -1994,6 +2154,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             entry.containerView.removeFromSuperview()
         }
         categoryEntries.removeAll()
+        if coverModeActive && mode == .browse {
+            rebuildCoverCategorySections()
+            return
+        }
 
         let editing = (mode == .edit)
         let categories = PageTemplateStore.shared.categories
@@ -2773,9 +2937,28 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         var cursorY: CGFloat = 0
         let sidePad: CGFloat = 22
 
+        // V203 (#7): the segmented "Papier"/"Umschlag" selector ABOVE the hero — the
+        // "Papier und Einstellungen" block is pushed down a bit for it ("leicht
+        // runtergeschoben und darüber die seitliche Auswahl").
+        let segVisible = (mode == .browse)
+        paperCoverSegment.isHidden = !segVisible
+        let heroShift: CGFloat = segVisible ? 62 : 0
+        if segVisible {
+            let segW: CGFloat = min(320, panelW - sidePad * 2)
+            let segRowH: CGFloat = 38
+            paperCoverSegment.frame = CGRect(
+                x: round((panelW - segW) * 0.5), y: 12, width: segW, height: segRowH)
+            segPapierButton.frame = CGRect(x: 0, y: 0, width: segW / 2, height: segRowH)
+            segUmschlagButton.frame = CGRect(x: segW / 2, y: 0, width: segW / 2, height: segRowH)
+            paperCoverSlider.frame = CGRect(
+                x: (coverModeActive ? segW / 2 : 0) + 3, y: 3,
+                width: segW / 2 - 6, height: segRowH - 6)
+        }
+
         // --- Upper Gray Section (Browse Mode Only) ---
         if mode == .browse {
-            let isCustomItem = showsNoSettingsState
+            // V203 (#7): covers have no paper settings — "Keine Einstellungen verfügbar."
+            let isCustomItem = showsNoSettingsState || coverModeActive
             let showBorderless = !isCustomItem && showsBorderlessSetting
             let showThickness = !isCustomItem && showsLineThicknessSetting
             let showSlider = showThickness && isLineThicknessSliderExpanded
@@ -2798,7 +2981,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             if isCompact {
                 // V110 (#6): Constant gray hero height — never jumps when settings appear/disappear!
                 let grayH: CGFloat = 564
-                heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: grayH)
+                heroGraySection.frame = CGRect(x: 0, y: heroShift, width: panelW, height: grayH)
 
                 let topCapY: CGFloat = 16
                 heroTopCaptionLabel.frame = CGRect(x: sidePad, y: topCapY, width: panelW - sidePad * 2, height: 18)
@@ -2826,7 +3009,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                                     showThickness: showThickness,
                                     showSlider: showSlider,
                                     showCustomSize: showCustomSize)
-                cursorY = grayH
+                cursorY = grayH + heroShift
             } else {
                 let leftColW = min(244, round(panelW * 0.36))
                 let rightX = sidePad + leftColW + 18
@@ -2834,7 +3017,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 // V110 (#6): Generous constant gray hero height so the rear gray area NEVER
                 // resizes regardless of which template options or inline slider are visible!
                 let grayH: CGFloat = 382
-                heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: grayH)
+                heroGraySection.frame = CGRect(x: 0, y: heroShift, width: panelW, height: grayH)
 
                 // Left: "Papier" above, large preview centered, template type below
                 let previewBoxW = min(176, leftColW - 24)
@@ -2869,7 +3052,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                                     showSlider: showSlider,
                                     showCustomSize: showCustomSize)
 
-                cursorY = grayH
+                cursorY = grayH + heroShift
             }
             hasCompletedInitialHeroLayout = true
         }
