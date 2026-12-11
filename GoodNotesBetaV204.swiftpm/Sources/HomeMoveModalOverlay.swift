@@ -36,6 +36,9 @@ final class HomeMoveModalOverlay: UIView {
     private let previewImageView = UIImageView()
     private let previewFolderGraphic = HomeFolderGraphicView()
     private let summaryTitleLabel = UILabel()
+    /// V204 (#3c): bei GENAU EINER Auswahl zeigt die Kopfzeile Art + grauen Namen
+    /// (z. B. „Seite" + grau „Seite 5" bzw. „Notizbuch" + grau „Unbenanntes Notizbuch").
+    var singleItemName: String?
     private let summaryDivider = UIView()
 
     // Collapsible tree list
@@ -237,7 +240,11 @@ final class HomeMoveModalOverlay: UIView {
     private func configureSummary() {
         switch mode {
         case .pages(_, let count, let previewImage):
-            summaryTitleLabel.text = count == 1 ? "1 Seite" : "\(count) Seiten"
+            if count == 1, let name = singleItemName {
+                summaryTitleLabel.attributedText = Self.singleSelectionCaption(kind: "Seite", name: name)
+            } else {
+                summaryTitleLabel.text = count == 1 ? "1 Seite" : "\(count) Seiten"
+            }
             previewFolderGraphic.isHidden = true
             previewCard.isHidden = false
             previewImageView.image = previewImage
@@ -249,9 +256,17 @@ final class HomeMoveModalOverlay: UIView {
             let dc = dIDs.count
             let total = fc + dc
             if fc > 0 && dc == 0 {
-                summaryTitleLabel.text = fc == 1 ? "1 Ordner" : "\(fc) Ordner"
+                if fc == 1, let name = singleItemName {
+                    summaryTitleLabel.attributedText = Self.singleSelectionCaption(kind: "Ordner", name: name)
+                } else {
+                    summaryTitleLabel.text = fc == 1 ? "1 Ordner" : "\(fc) Ordner"
+                }
             } else if dc > 0 && fc == 0 {
-                summaryTitleLabel.text = dc == 1 ? "1 Notizbuch" : "\(dc) Notizbücher"
+                if dc == 1, let name = singleItemName {
+                    summaryTitleLabel.attributedText = Self.singleSelectionCaption(kind: "Notizbuch", name: name)
+                } else {
+                    summaryTitleLabel.text = dc == 1 ? "1 Notizbuch" : "\(dc) Notizbücher"
+                }
             } else {
                 summaryTitleLabel.text = "\(total) Elemente"
             }
@@ -494,6 +509,19 @@ final class HomeMoveModalOverlay: UIView {
         }
     }
 
+    /// V204 (#3c): Art links (dunkel) + grauer Name rechts daneben – nur bei Einzelauswahl.
+    private static func singleSelectionCaption(kind: String, name: String) -> NSAttributedString {
+        let result = NSMutableAttributedString(string: kind, attributes: [
+            .font: AppTheme.futuraDemi(16),
+            .foregroundColor: AppTheme.ink
+        ])
+        result.append(NSAttributedString(string: "   " + name, attributes: [
+            .font: AppTheme.futuraMedium(15),
+            .foregroundColor: UIColor.secondaryLabel
+        ]))
+        return result
+    }
+
     private func rebuildTreeRows(animated: Bool) {
         let nodes = buildFlattenedNodes()
         let oldByKey = Dictionary(uniqueKeysWithValues: rowControls.map { ($0.rowKey, $0) })
@@ -528,11 +556,16 @@ final class HomeMoveModalOverlay: UIView {
         // snapped shut without animation (only opening animated).
         var oldFrames: [ObjectIdentifier: CGRect] = [:]
         for row in rowControls { oldFrames[ObjectIdentifier(row)] = row.frame }
+        // V204 (#3b): die alte Scroll-Höhe überdauert die ganze Animation — ohne sie clamped
+        // UIScrollView den Offset beim Einklappen sofort nach oben („Inhalte springen nach
+        // oben und gleiten dann zu"). Das Aufklappen hatte den Sprung nie, deshalb ist das
+        // Einklappen jetzt EXAKT rückwärts: nur Höhen-/Positions-Glide, Abschluss danach.
+        let oldContentHeight = treeScroll.contentSize.height
         let insertedSet = Set(insertedRows.map { ObjectIdentifier($0) })
         for row in insertedRows { row.alpha = 0 }
         // Start state: inserted rows collapse to zero height at their final slot (rows below
         // keep their old y — the collapsed rows contribute NO height and NO gap).
-        layoutTreeRows(collapsed: insertedSet)
+        layoutTreeRows(collapsed: insertedSet, keepContentHeight: oldContentHeight)
         for row in rowControls {
             // V202 (#5c): an INSERTED row must start collapsed (h=0) at its FINAL slot so the
             // size animation unfolds it in place — restoring its pre-create .zero frame made
@@ -554,7 +587,7 @@ final class HomeMoveModalOverlay: UIView {
                 f.size.height = 0
                 row.frame = f
             }
-            self.layoutTreeRows(collapsed: [])
+            self.layoutTreeRows(collapsed: [], keepContentHeight: oldContentHeight)
         } completion: { _ in
             removedRows.forEach { $0.removeFromSuperview() }
             self.layoutTreeRows(collapsed: [])
@@ -675,7 +708,7 @@ final class HomeMoveModalOverlay: UIView {
         layoutTreeRows(collapsed: [])
     }
 
-    private func layoutTreeRows(collapsed: Set<ObjectIdentifier>) {
+    private func layoutTreeRows(collapsed: Set<ObjectIdentifier>, keepContentHeight: CGFloat? = nil) {
         let w = treeScroll.bounds.width
         let rowH: CGFloat = 46
         var y: CGFloat = 8
@@ -688,10 +721,18 @@ final class HomeMoveModalOverlay: UIView {
                 y += rowH + 2
             }
         }
-        treeScroll.contentSize = CGSize(width: w, height: y + 8)
+        let contentH = y + 8
+        if let keepContentHeight {
+            // V204 (#3b): während EINER Animation bleibt die Scroll-Höhe auf dem alten Wert
+            // stehen (kein Offset-Clamp = kein „Inhalte springen nach oben"). Erst nach der
+            // Animation wird finalisiert (genau rückwärts zum Aufklappen).
+            treeScroll.contentSize = CGSize(width: w, height: max(contentH, keepContentHeight))
+            return
+        }
+        treeScroll.contentSize = CGSize(width: w, height: contentH)
         // V202 (#5a): after collapsing, the offset must never stay beyond the content.
         let maxOffsetY = max(-treeScroll.adjustedContentInset.top,
-            y + 8 - treeScroll.bounds.height + treeScroll.adjustedContentInset.bottom)
+            contentH - treeScroll.bounds.height + treeScroll.adjustedContentInset.bottom)
         if treeScroll.contentOffset.y > maxOffsetY + 0.5 {
             treeScroll.contentOffset = CGPoint(x: treeScroll.contentOffset.x, y: maxOffsetY)
         }
@@ -726,6 +767,9 @@ final class MoveTreeRowControl: UIControl {
         super.init(frame: frame)
         layer.cornerRadius = 13
         layer.cornerCurve = .continuous
+        // V204 (#3a): die Zeilen dürfen NUR rechts abgerundet sein („haben links abgerundete
+        // Ecken … sollen aber nur rechts abgerundete Ecken haben").
+        layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         clipsToBounds = true // V198 (#6f): rows collapse via height animation
         addTarget(self, action: #selector(rowTapped), for: .touchUpInside)
 

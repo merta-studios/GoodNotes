@@ -2040,7 +2040,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         floatingBar.addGestureRecognizer(dockHold)
         dockHold.delegate = self
         dockHoldRecognizer = dockHold
-        // The green bars cover the dock as it exits/enters the top edge.
+        // ⚠️⚠️⚠️ WARNUNG – NICHT ENTFERNEN / NICHT "VERBESSERN" ⚠️⚠️⚠️
+        // V204 (#5): Bar 3 (floatingBar) MUSS IMMER unter `barContainer` (Bar 1 + Bar 2)
+        // liegen. Bar-2-Container überlagert und CLIPPT Bar 3 am oberen Rand ("unter Bar 2
+        // geclipt"). Dieser Bug wurde 5+ mal wieder eingebaut, weil Agenten
+        // `bringSubviewToFront(floatingBar)` o.ä. gesetzt haben → "Bar 3 geht über Bar 2".
+        // REGEL: NIEMALS `bringSubviewToFront(floatingBar)` / `addSubview(floatingBar)`
+        // ohne `belowSubview: barContainer`. Einzige erlaubte Platzierung:
+        //   insertSubview(floatingBar, belowSubview: barContainer)
+        // ⚠️⚠️⚠️ ENDE WARNUNG ⚠️⚠️⚠️
         insertSubview(floatingBar, belowSubview: barContainer)
         // V102 (#15): Unified white sticky top bar matching Bar 2's outward-curved edge
         // used when narrow multitasking widths would make Bar 3 touch the Undo/Redo bar.
@@ -9109,9 +9117,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     shape.end = updatedVerts.last ?? shape.end
                 } else {
                     let isEnd = (handle == grips.count - 1 && handle > 0)
+                    // V204 (#6): Snap-Radius 14 pt -> 7 pt („Einraststärke reduzieren").
                     let snapPt = DynamicCurveGeometry.snapEndpoint(
                         for: point, excluding: original.id, in: page.strokes,
-                        paperWidth: pageFrame.width, screenTolerance: 14)
+                        paperWidth: pageFrame.width, screenTolerance: 7)
                     let dest = snapPt ?? point
                     let updatedVerts = DynamicCurveGeometry.moveElbowEndpoint(
                         corners: shape.vertices, isEnd: isEnd, to: dest)
@@ -12548,7 +12557,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // inside the overlay — the user asked to simply DUPLICATE what is
         // already nearby instead of re-hosting them in the pen bubble. The
         // V158 hosted-panel wiring is gone; no closures to keep in sync.
-        overlay.onConfirm = { [weak self] descriptor in
+        overlay.onConfirm = { [weak self, weak overlay] descriptor in
             guard let self else { return }
             self.moreTemplatesOverlay = nil
             PageTemplateStore.shared.recordUsed(descriptor)
@@ -12573,6 +12582,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 } else {
                     self.applyTemplateToActivePage(descriptor, scaleExistingContent: sizeChanged)
                 }
+            } else if overlay?.confirmIsCover == true {
+                // V204 (#7a/#7c): ein angewandter Umschlag wird IMMER die ERSTE SEITE des
+                // Dokuments („Nach dem Erstellen taucht der Umschlag nicht als erste
+                // Seite auf, ist aber im Menü da") — genau wie im Erstellen-Fenster.
+                self.insertNewPages([NotebookPage(strokes: [], template: descriptor)], at: .firstPage)
             } else {
                 self.insertNewPages([NotebookPage(strokes: [], template: descriptor)], at: insertPosition)
             }
@@ -16532,6 +16546,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard !valid.isEmpty, let srcDocID = activeDocumentID else { return }
         let preview = PageTemplateRenderer.previewImage(for: pages[valid[0]].template, boundingBox: CGSize(width: 80, height: 104))
         let modal = HomeMoveModalOverlay(mode: .pages(sourceDocumentID: srcDocID, pageCount: valid.count, previewImage: preview))
+        // V204 (#3c): nur bei GENAU EINER Auswahl Art + grauer Name („Seite" + grau „Seite 5").
+        if valid.count == 1 {
+            modal.singleItemName = "Seite \(valid[0] + 1)"
+        }
         modal.frame = bounds
         modal.onConfirmMovePages = { [weak self, weak modal] targetDocID in
             guard let self else { return }
@@ -19286,6 +19304,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             : 0
         let insertIndex: Int
         switch position {
+        case .firstPage: insertIndex = 0
         case .beforeCurrent: insertIndex = activePageIndex
         case .afterCurrent: insertIndex = min(pages.count, activePageIndex + 1)
         case .lastPage: insertIndex = pages.count
@@ -20880,8 +20899,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// so this scans recursively by class name AND falls back to the geometry of a thin,
     /// tall bar glued to the trailing edge of the viewport.
     private func nativeVerticalScrollIndicatorViews() -> [UIView] {
+        // V204 (#1): the old GEOMETRY fallback (thin vertical sliver at the right edge)
+        // matched random container views and the transform writes corrupted them. CLASS
+        // matching ONLY — if nothing matches, thickening is a safe no-op.
         var byClass: [UIView] = []
-        var byGeometry: [UIView] = []
         var stack: [UIView] = fingerScrollView.subviews
         while let v = stack.popLast() {
             stack.append(contentsOf: v.subviews)
@@ -20889,17 +20910,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard v.bounds.height > v.bounds.width, v.bounds.height >= 24 else { continue }
             if cls.contains("ScrollIndicator") {
                 byClass.append(v)
-                continue
-            }
-            // Geometry fallback: a thin vertical sliver hugging the right viewport edge.
-            if v.bounds.width <= 14, v.bounds.height >= 40 {
-                let f = v.convert(v.bounds, to: self)
-                if f.maxX >= canvasRect.maxX - 34, f.width < 40 {
-                    byGeometry.append(v)
-                }
             }
         }
-        return byClass.isEmpty ? byGeometry : byClass
+        return byClass
     }
 
     private func setNativeScrollbarIndicatorThickened(_ thick: Bool) {
@@ -33394,6 +33407,14 @@ extension NotebookView: UITextViewDelegate {
     }
 
     private func enforceCanvasOverlayZOrder() {
+        // ⚠️ V204 (#5): Z-ORdnungs-Selbstheilung für Bar 3. Solange floatingBar ein direktes
+        // Subview von `self` ist, muss es UNTER `barContainer` liegen (Bar 2 clippt Bar 3).
+        // Dieser Check heilt jeden fremden `bringSubviewToFront(floatingBar)` automatisch.
+        if floatingBar.superview === self, barContainer.superview === self,
+           let fi = subviews.firstIndex(of: floatingBar),
+           let bi = subviews.firstIndex(of: barContainer), fi > bi {
+            insertSubview(floatingBar, belowSubview: barContainer)
+        }
         // Canonical stacking from canvas upward:
         // fingerScrollView < metalClipView < selectionOverlay < laserOverlay <
         // rulerOverlay < zoomOverviewOverlay < zoomViewPanel < selectionBar <
@@ -36342,7 +36363,10 @@ extension NotebookView: UITextViewDelegate {
         }
 
         bringSubviewToFront(selectionBar)
-        if !floatingBar.isHidden { bringSubviewToFront(floatingBar) }
+        // V204 (#5) ⚠️ Bar 3 bleibt UNTER Bar 2 (siehe Warnung bei der Platzierung von
+        // floatingBar): niemals bringSubviewToFront(floatingBar) — das legt Bar 3 über
+        // Bar 2 ("bei manchen Tools geht die Bar 3 wieder über die Bar 2").
+        if !floatingBar.isHidden { insertSubview(floatingBar, belowSubview: barContainer) }
         bringSubviewToFront(barContainer)
         // V186 (#4): Keep open Lasso Bar popovers above top bars so they can overlap cleanly.
         if penPanel != nil { bringSubviewToFront(penBubble) }

@@ -130,29 +130,29 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
         headerDivider.backgroundColor = AppTheme.border
         headerBar.addSubview(headerDivider)
 
-        // Item 1: Name
-        nameCard.backgroundColor = AppTheme.modeRest
-        nameCard.layer.cornerRadius = 18
-        nameCard.layer.cornerCurve = .continuous
-        nameCard.layer.borderWidth = 0.8
-        nameCard.layer.borderColor = AppTheme.border.cgColor
+        // Item 1: Name — V204 (#7g): DÜNNERE Textbox, EXAKT wie im „Ordner erstellen"-Dialog
+        // (zentriert, corner 13, Rahmen 1.0, kein Caption-Kasten drumherum).
+        nameCard.backgroundColor = .clear
+        nameCard.layer.borderWidth = 0
         summaryContainer.addSubview(nameCard)
 
-        nameCaption.text = "Name"
-        nameCaption.font = AppTheme.futuraDemi(15)
-        nameCaption.textColor = AppTheme.ink
-        nameCard.addSubview(nameCaption)
+        nameCaption.isHidden = true
 
         nameField.delegate = self
-        nameField.font = AppTheme.futuraMedium(16)
+        nameField.font = AppTheme.futuraDemi(16)
+        nameField.backgroundColor = AppTheme.modeRest
+        nameField.layer.cornerRadius = 13
+        nameField.layer.cornerCurve = .continuous
+        nameField.layer.borderWidth = 1.0
+        nameField.layer.borderColor = AppTheme.border.cgColor
         nameField.textColor = AppTheme.ink
         nameField.tintColor = AppTheme.penSelection
-        nameField.textAlignment = .right
+        nameField.textAlignment = .center
         nameField.returnKeyType = .done
         nameField.clearButtonMode = .whileEditing
         nameField.attributedPlaceholder = NSAttributedString(
             string: "Unbenanntes Notizbuch",
-            attributes: [.foregroundColor: UIColor.tertiaryLabel, .font: AppTheme.futuraMedium(15.5)]
+            attributes: [.foregroundColor: UIColor.tertiaryLabel, .font: AppTheme.futuraDemi(15.5)]
         )
         nameCard.addSubview(nameField)
 
@@ -251,23 +251,25 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
 
     private func pushSubOverlay(_ overlay: UIView) {
         let b = panelClip.bounds
+        // V204 (#7b): ECHTE Rechts-nach-links-Rutsch-Animation — alles rutscht nach links
+        // hinaus, von rechts kommt der neue Inhalt hinterher (kein Fade/24%-Versatz).
+        summaryContainer.layer.removeAllAnimations()
         overlay.frame = b.offsetBy(dx: b.width, dy: 0)
         panelClip.addSubview(overlay)
         overlay.layoutIfNeeded()
-        UIView.animate(withDuration: 0.30, delay: 0,
-                       usingSpringWithDamping: 0.90, initialSpringVelocity: 0.2,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+        UIView.animate(withDuration: 0.32, delay: 0,
+                       options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
             overlay.frame = b
-            self.summaryContainer.transform = CGAffineTransform(translationX: -b.width * 0.24, y: 0)
-            self.summaryContainer.alpha = 0.65
+            self.summaryContainer.transform = CGAffineTransform(translationX: -b.width, y: 0)
         }
     }
 
     private func popSubOverlay(_ overlay: UIView, completion: @escaping () -> Void) {
         let b = panelClip.bounds
-        UIView.animate(withDuration: 0.26, delay: 0,
-                       usingSpringWithDamping: 0.90, initialSpringVelocity: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+        // V204 (#7b): Rückwärts derselbe Rutsch — Picker fährt nach rechts hinaus, die
+        // Übersicht kommt von links zurück.
+        UIView.animate(withDuration: 0.30, delay: 0,
+                       options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
             overlay.frame = b.offsetBy(dx: b.width, dy: 0)
             self.summaryContainer.transform = .identity
             self.summaryContainer.alpha = 1.0
@@ -435,22 +437,23 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
 
         let pad: CGFloat = min(28, max(16, panelW * 0.045))
         let innerW = panelW - pad * 2
-        // V203 (#8a): the name textbox sits LOWER and is THINNER ("Name-Textbox tiefer und dünner").
-        let nameY = headerH + 74
-        let nameH: CGFloat = 42
+        // V204 (#7g): alles etwas TIEFER, Textbox DÜNNER — exakt wie „Ordner erstellen".
+        let nameY = headerH + 92
+        let nameH: CGFloat = 38
+        let fieldW = min(innerW, 380)
         nameCard.frame = CGRect(x: pad, y: nameY, width: innerW, height: nameH)
-        nameCaption.frame = CGRect(x: 18, y: 0, width: 72, height: nameH)
-        nameField.frame = CGRect(x: 92, y: 2, width: max(80, innerW - 108), height: nameH - 4)
+        nameField.frame = CGRect(x: round((innerW - fieldW) * 0.5), y: 0, width: fieldW, height: nameH)
 
-        // V203 (#8b): cover/paper options are SMALL preview cards exactly like in the paper
-        // window (label above, thumbnail with shadow, chosen name below) — "viel kleiner …
-        // nicht als Button-Design, sondern wie im Papier-Fenster".
-        let cardsTop = nameCard.frame.maxY + 36
-        let cardW: CGFloat = 148
-        let cardH: CGFloat = 198
+        // V204 (#7h): die Papier-/Umschlag-Kacheln WIRKLICH exakt mittig + Design wie im
+        // Vorlagen-Fenster (Schrift kleiner als bisher, Kacheln größer).
+        let cardsTop = nameCard.frame.maxY + 42
+        let cardW: CGFloat = 160
+        let cardH: CGFloat = 216
         let gap: CGFloat = 28
-        coverChoiceCard.frame = CGRect(x: pad, y: cardsTop, width: cardW, height: cardH)
-        paperChoiceCard.frame = CGRect(x: pad + cardW + gap, y: cardsTop, width: cardW, height: cardH)
+        let cardsTotalW = cardW * 2 + gap
+        let cardsX = round((panelW - cardsTotalW) * 0.5)
+        coverChoiceCard.frame = CGRect(x: cardsX, y: cardsTop, width: cardW, height: cardH)
+        paperChoiceCard.frame = CGRect(x: cardsX + cardW + gap, y: cardsTop, width: cardW, height: cardH)
 
         if let p = activePaperOverlay, p.superview === panelClip {
             p.frame = panelClip.bounds
@@ -485,21 +488,26 @@ private final class NotebookChoiceCard: UIControl {
         addSubview(previewShadow)
 
         previewImage.contentMode = .scaleToFill
-        previewImage.layer.cornerRadius = 10
+        // V204 (#7h/#7i): Vorlagen-Fenster-Design (Preview corner 6) — UND alle Ecken
+        // abgerundet, ausdrücklich AUCH links („nicht links abgerundet … was eigentlich
+        // sein sollte").
+        previewImage.layer.cornerRadius = 6
         previewImage.layer.cornerCurve = .continuous
+        previewImage.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                            .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         previewImage.clipsToBounds = true
         previewImage.layer.borderWidth = 0.6
         previewImage.layer.borderColor = UIColor.black.withAlphaComponent(0.10).cgColor
         previewShadow.addSubview(previewImage)
 
         titleLabel.text = title
-        titleLabel.font = AppTheme.futuraDemi(13.5)
+        titleLabel.font = AppTheme.futuraDemi(11.5)
         titleLabel.textColor = AppTheme.ink
         titleLabel.textAlignment = .center
         titleLabel.isUserInteractionEnabled = false
         addSubview(titleLabel)
 
-        subtitleLabel.font = AppTheme.futuraMedium(12)
+        subtitleLabel.font = AppTheme.futuraMedium(10.5)
         subtitleLabel.textColor = .secondaryLabel
         subtitleLabel.textAlignment = .center
         subtitleLabel.lineBreakMode = .byTruncatingTail

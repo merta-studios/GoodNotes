@@ -1541,6 +1541,9 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     private var isIconPressed = false
     private var isMetaHovered = false
     private var isMetaPressed = false
+    /// V204 (#2a): die Meta-Markierung (Pfeil+Name) bleibt nach dem Tippen sichtbar —
+    /// bei Finger UND Apple Pencil — und geht erst beim Wegtippen (Menü zu) weg.
+    private var metaMarkPinned = false
     private var isDropTargetActive = false
     // V199 (#5a): ONE clear grey press background over the whole item — instant on touch-down
     // ("SOFORT bei allem"), gone the moment the action fires ("nicht bis das Dokument offen ist").
@@ -1925,7 +1928,12 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         pressFadeWork?.cancel()
         isIconPressed = false
         isMetaPressed = false
+        metaMarkPinned = false
         cellPressOverlay.alpha = 0
+        // V204 (#2a): OHNE diesen Refresh blieb der gedrückte Meta-Hintergrund sichtbar,
+        // obwohl die Flags schon false waren („sobald man wegklickt, geht die Markierung
+        // nicht weg").
+        refreshUnifiedAppearance(animated: true)
     }
 
     /// V200 (#5b/d): the press background STAYS visible through a normal tap and then fades
@@ -1938,10 +1946,12 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
             guard let self else { return }
             self.isIconPressed = false
             self.isMetaPressed = false
+            self.metaMarkPinned = false
             UIView.animate(withDuration: 0.16, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.cellPressOverlay.alpha = 0
             }
+            self.refreshUnifiedAppearance(animated: true)
         }
         pressFadeWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -1999,19 +2009,25 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     }
 
     @objc private func metaTouchUp() {
+        // V204 (#2a): eine gepinnte Markierung (Menü offen) überlebt touchUp/Cancel —
+        // auch bei Apple Pencil („Mit Apple Pencil geht der Hintergrund sofort weg").
+        guard !metaMarkPinned else { return }
         isMetaPressed = false
         refreshUnifiedAppearance(animated: true)
     }
 
     @objc private func metaTapped() {
-        // V202 (#3a): the name row opens the ACTION MENU (no navigation) — the press grey
-        // must fade out on release, exactly like the notebook cells (0.22 s).
-        schedulePressFade(after: 0.22)
+        // V204 (#2a): die Markierung BLEIBT nach dem Tippen sichtbar (Finger UND Pencil)
+        // und geht erst beim Wegtippen weg (Menü-Schluss -> clearPressedState).
         HomePencilHaptics.tap(in: metaControl)
         if isSelectionMode {
+            schedulePressFade(after: 0.22)
             onToggleSelect?(folder)
             return
         }
+        metaMarkPinned = true
+        isMetaPressed = true
+        refreshUnifiedAppearance(animated: true)
         // V190 (#15): Anchor action menu to the ENTIRE card (`self`) so it appears cleanly
         // ABOVE or BELOW the whole item — never overlapping the folder's name!
         onTapMenu?(folder, self)
@@ -2494,6 +2510,9 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
     private let cellPressOverlay = UIView()
     private var isMetaHovered = false
     private var isMetaPressed = false
+    /// V204 (#2a): die Meta-Markierung (Pfeil+Name) bleibt nach dem Tippen sichtbar —
+    /// bei Finger UND Apple Pencil — und geht erst beim Wegtippen (Menü zu) weg.
+    private var metaMarkPinned = false
     private var loadedRevision: UInt64 = 0
     private var loadedHasCover: Bool = false
 
@@ -2971,7 +2990,10 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         pressFadeWork?.cancel()
         isPreviewPressed = false
         isMetaPressed = false
+        metaMarkPinned = false
         cellPressOverlay.alpha = 0
+        // V204 (#2a): Refresh nicht vergessen — sonst bleibt der Meta-Hintergrund stehen.
+        refreshUnifiedAppearance(animated: true)
     }
 
     /// V200 (#5c): the press background STAYS until the document is open (smooth fade after
@@ -2983,10 +3005,12 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
             guard let self else { return }
             self.isPreviewPressed = false
             self.isMetaPressed = false
+            self.metaMarkPinned = false
             UIView.animate(withDuration: 0.16, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.cellPressOverlay.alpha = 0
             }
+            self.refreshUnifiedAppearance(animated: true)
         }
         pressFadeWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -3034,17 +3058,22 @@ final class HomeNotebookCellView: UIView, UIDragInteractionDelegate {
         refreshUnifiedAppearance(animated: false)
     }
     @objc private func metaTouchUp() {
+        // V204 (#2a): gepinnte Markierung überlebt touchUp/Cancel (auch Apple Pencil).
+        guard !metaMarkPinned else { return }
         isMetaPressed = false
         refreshUnifiedAppearance(animated: true)
     }
     @objc private func metaTapped() {
-        // V200 (#5d): visible click press with smooth fade-out (menu opens above it).
-        schedulePressFade(after: 0.22)
+        // V204 (#2a): Markierung bleibt nach dem Tippen sichtbar — erst Wegtippen löscht.
         HomePencilHaptics.tap(in: metaControl)
         if isSelectionMode {
+            schedulePressFade(after: 0.22)
             onToggleSelect?(document)
             return
         }
+        metaMarkPinned = true
+        isMetaPressed = true
+        refreshUnifiedAppearance(animated: true)
         // V190 (#15): Anchor to ENTIRE cell so menu sits ABOVE or BELOW, never over the name!
         onTapMenu?(document, self)
     }

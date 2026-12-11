@@ -1,4 +1,5 @@
 import UIKit
+import ImageIO
 
 // MARK: - V185–V189 (#2, #10, #16–#19, #22): Home Screen ("GoodNotes Advanced") + Persistent Folder System
 
@@ -1110,6 +1111,16 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
     /// Hauptmenü geöffnet ist") and (b) drops stale grey click backgrounds the moment no
     /// menu is open any more ("Der Klick-Hintergrund geht weg, sobald das Menü geschlossen
     /// wird").
+    /// V204 (#2b): Pill-Container IMMER über bounds/center platzieren. `frame =` ist bei
+    /// nicht-identity `transform` (Press-Puls klein/groß) undefiniert und hat die
+    /// Größenänderungs-Animation zerschossen („immer noch keine schöne Größenänderungs-
+    /// Animation"). Kinder (Buttons/Glass) dürfen weiter `frame` nutzen — sie liegen im
+    /// untransformierten Koordinatenraum des Containers.
+    fileprivate func placePill(_ view: UIView, _ rect: CGRect) {
+        view.bounds = CGRect(origin: .zero, size: rect.size)
+        view.center = CGPoint(x: rect.midX, y: rect.midY)
+    }
+
     private func homeOverlaysChanged() {
         let anyMenuOpen = activeNewPopover != nil || activeFolderMenu != nil ||
             activeNotebookMenu != nil || activeFilterPopover != nil ||
@@ -1552,12 +1563,12 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
 
         // V191 (#12): Larger standalone `Einstellungen` button pinned to very top right of Home.
         let settingsSide: CGFloat = 50
-        settingsPillContainer.frame = CGRect(
+        placePill(settingsPillContainer, CGRect(
             x: w - max(16, sidePad - 6) - settingsSide,
             y: topSafe + 12,
             width: settingsSide,
             height: settingsSide
-        )
+        ))
         settingsGlassView?.frame = settingsPillContainer.bounds
         settingsButton.frame = settingsPillContainer.bounds
 
@@ -1621,24 +1632,24 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         toolbarScrollView.frame = CGRect(x: stripX, y: 0, width: stripAvailW, height: pillH)
         let startOffsetX = max(0, stripAvailW - totalStripW)
         var cx = startOffsetX
-        searchPillContainer.frame = CGRect(x: cx, y: 0, width: searchW, height: pillH)
+        placePill(searchPillContainer, CGRect(x: cx, y: 0, width: searchW, height: pillH))
         searchGlassView?.frame = searchPillContainer.bounds
         searchIconView.frame = CGRect(x: 13, y: round((pillH - 17) * 0.5), width: 17, height: 17)
         searchField.frame = CGRect(x: 36, y: 0, width: max(20, searchW - 44), height: pillH)
         searchCompactButton.frame = searchPillContainer.bounds
         cx += searchW + pillGap
 
-        selectPillContainer.frame = CGRect(x: cx, y: 0, width: selW, height: pillH)
+        placePill(selectPillContainer, CGRect(x: cx, y: 0, width: selW, height: pillH))
         selectGlassView?.frame = selectPillContainer.bounds
         selectButton.frame = selectPillContainer.bounds
         cx += selW + pillGap
 
-        filterPillContainer.frame = CGRect(x: cx, y: 0, width: filW, height: pillH)
+        placePill(filterPillContainer, CGRect(x: cx, y: 0, width: filW, height: pillH))
         filterGlassView?.frame = filterPillContainer.bounds
         filterButton.frame = filterPillContainer.bounds
         cx += filW + pillGap
 
-        newPillContainer.frame = CGRect(x: cx, y: 0, width: newW, height: pillH)
+        placePill(newPillContainer, CGRect(x: cx, y: 0, width: newW, height: pillH))
         newGlassView?.frame = newPillContainer.bounds
         newButton.frame = newPillContainer.bounds
 
@@ -1768,11 +1779,11 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         let compactSel = w < 690
         selectAllButton.isIconOnly = w < 450
         let allW: CGFloat = selectAllButton.isIconOnly ? pillH : selectAllButton.fullPreferredWidth
-        selectAllPillContainer.frame = CGRect(x: sidePad, y: 0, width: allW, height: pillH)
+        placePill(selectAllPillContainer, CGRect(x: sidePad, y: 0, width: allW, height: pillH))
         selectAllGlassView?.frame = selectAllPillContainer.bounds
         selectAllButton.frame = selectAllPillContainer.bounds
 
-        selDonePillContainer.frame = CGRect(x: w - sidePad - pillH, y: 0, width: pillH, height: pillH)
+        placePill(selDonePillContainer, CGRect(x: w - sidePad - pillH, y: 0, width: pillH, height: pillH))
         selDoneGlassView?.frame = selDonePillContainer.bounds
         selDoneButton.frame = selDonePillContainer.bounds
 
@@ -1796,15 +1807,15 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         let selActAvailW = max(44, selDonePillContainer.frame.minX - 10 - selActX)
         selectionActionsScroll.frame = CGRect(x: selActX, y: 0, width: selActAvailW, height: pillH)
         var sx = max(0, selActAvailW - selActTotalW)
-        selCopyPillContainer.frame = CGRect(x: sx, y: 0, width: sCopyW, height: pillH)
+        placePill(selCopyPillContainer, CGRect(x: sx, y: 0, width: sCopyW, height: pillH))
         selCopyGlassView?.frame = selCopyPillContainer.bounds
         selCopyButton.frame = selCopyPillContainer.bounds
         sx += sCopyW + pillGap
-        selMovePillContainer.frame = CGRect(x: sx, y: 0, width: sMoveW, height: pillH)
+        placePill(selMovePillContainer, CGRect(x: sx, y: 0, width: sMoveW, height: pillH))
         selMoveGlassView?.frame = selMovePillContainer.bounds
         selMoveButton.frame = selMovePillContainer.bounds
         sx += sMoveW + pillGap
-        selDeletePillContainer.frame = CGRect(x: sx, y: 0, width: sDelW, height: pillH)
+        placePill(selDeletePillContainer, CGRect(x: sx, y: 0, width: sDelW, height: pillH))
         selDeleteGlassView?.frame = selDeletePillContainer.bounds
         selDeleteButton.frame = selDeletePillContainer.bounds
         selectionActionsScroll.contentSize = CGSize(width: max(selActAvailW, selActTotalW), height: pillH)
@@ -1996,6 +2007,16 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         dismissPopovers(animated: false)
         activeMoveModal?.removeFromSuperview()
         let modal = HomeMoveModalOverlay(mode: .libraryItems(folderIDs: folderIDs, documentIDs: documentIDs))
+        // V204 (#3c): nur bei GENAU EINER Auswahl zeigt das Fenster Art + grauen Namen.
+        if folderIDs.count + documentIDs.count == 1 {
+            if let did = documentIDs.first {
+                modal.singleItemName = DocumentLibraryStore.shared.document(withID: did)?.name
+                    ?? "Unbenanntes Notizbuch"
+            } else if let fid = folderIDs.first {
+                modal.singleItemName = HomeFolderStore.shared.folder(withID: fid)?.name
+                    ?? "Unbenannter Ordner"
+            }
+        }
         modal.frame = bounds
         modal.onConfirmMoveItems = { [weak self, weak modal] targetFolderID in
             guard let self else { return }
@@ -2645,14 +2666,18 @@ private final class HomeLabeledIconButton: UIControl {
         let dark = traitCollection.userInterfaceStyle == .dark
         let bg: UIColor
         if isHighlighted {
+            // V204 (#2b): deutlicher Helligkeits-Wechsel je Modus — dunkler Modus wird
+            // HELLER, heller Modus DUNKLER („und heller werden oder dunkler").
             bg = (isDestructive ? UIColor.systemRed : (dark ? UIColor.white : UIColor.black))
-                .withAlphaComponent(isDestructive ? 0.22 : (dark ? 0.22 : 0.13))
+                .withAlphaComponent(isDestructive ? 0.26 : (dark ? 0.30 : 0.20))
         } else if isHovered {
             bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.10 : 0.055)
         } else {
             bg = .clear
         }
-        let sc: CGFloat = isHighlighted ? 0.93 : 1.0
+        // V204 (#2b): DEUTLICHER Größen-Puls — beim Drücken klar kleiner (0.84), beim
+        // Loslassen federnd wieder größer (Überschwingen sichtbar).
+        let sc: CGFloat = isHighlighted ? 0.84 : 1.0
         let target = pressScaleView ?? self
         let apply = {
             self.highlightLayer.backgroundColor = bg
@@ -2660,9 +2685,9 @@ private final class HomeLabeledIconButton: UIControl {
             self.iconView.transform = .identity
         }
         if animated {
-            UIView.animate(withDuration: 0.34, delay: 0,
-                           usingSpringWithDamping: isHighlighted ? 0.60 : 0.66,
-                           initialSpringVelocity: isHighlighted ? 0.55 : 0.75,
+            UIView.animate(withDuration: 0.38, delay: 0,
+                           usingSpringWithDamping: isHighlighted ? 0.55 : 0.52,
+                           initialSpringVelocity: isHighlighted ? 0.6 : 0.9,
                            options: [.beginFromCurrentState, .allowUserInteraction],
                            animations: apply)
         } else {
@@ -2767,15 +2792,15 @@ private final class HomeSquareIconButton: UIControl {
         let dark = traitCollection.userInterfaceStyle == .dark
         let bg: UIColor
         if isHighlighted {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.24 : 0.14)
+            // V204 (#2b): dunkler Modus HELLER, heller Modus DUNKLER — deutlich sichtbar.
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.30 : 0.20)
         } else if isHovered {
             bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.12 : 0.065)
         } else {
             bg = .clear
         }
-        // V202 (#3d): the WHOLE pill (container + glass + shadow) springs on press —
-        // not just the inner icon button ("immer noch keine Größenänderungs-Animation").
-        let sc: CGFloat = isHighlighted ? 0.92 : 1.0
+        // V204 (#2b): DEUTLICHER Größen-Puls — 0.84 beim Drücken, federnd zurück.
+        let sc: CGFloat = isHighlighted ? 0.84 : 1.0
         let target = pressScaleView ?? self
         let apply = {
             self.highlightLayer.backgroundColor = bg
@@ -2783,9 +2808,9 @@ private final class HomeSquareIconButton: UIControl {
             self.iconView.transform = .identity
         }
         if animated {
-            UIView.animate(withDuration: 0.34, delay: 0,
-                           usingSpringWithDamping: isHighlighted ? 0.58 : 0.66,
-                           initialSpringVelocity: isHighlighted ? 0.55 : 0.75,
+            UIView.animate(withDuration: 0.38, delay: 0,
+                           usingSpringWithDamping: isHighlighted ? 0.55 : 0.52,
+                           initialSpringVelocity: isHighlighted ? 0.6 : 0.9,
                            options: [.beginFromCurrentState, .allowUserInteraction],
                            animations: apply)
         } else {
@@ -3240,9 +3265,9 @@ private final class HomeNewGridTileButton: UIControl {
             bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.18 : 0.12)
         } else if isHovered {
             bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.11 : 0.065)
-        } else if featured {
-            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.06 : 0.035)
         } else {
+            // V204 (#2c): „Notizbuch" und „Ordner" haben STANDARDMÄSSIG keinen Hintergrund
+            // (nur Hover/Druck zeigt eine Reaktion).
             bg = .clear
         }
         let sc: CGFloat = isHighlighted ? 0.93 : (isHovered ? 1.07 : 1.0)
@@ -3282,18 +3307,24 @@ final class ImportModalOverlayView: UIView {
     private let closeButton = GlassCloseButton(frame: .zero)
     private let headerDivider = UIView()
 
-    // V203 (#9): STEP 1 of the import wizard — type selection like the eraser type picker,
-    // no default selection, circled "1" on the left, divider, and two selectable-looking
-    // options ("Aktuelles Dokument" / "Dokument auswählen") that deliberately trigger
-    // NOTHING yet ("die Auswahl löst noch nichts aus").
+    // V204 (#8): STEP 1 of the import wizard — GENAU ZWEI Typen ("Aktuelles Dokument" /
+    // "Dokument auswählen", KEIN PDF/Bild/Notizbuch), hinter der grünen "1" die Frage
+    // "Welcher Importort?", beim Öffnen Apple-Lade-Spinner + Share-Inhalt-Analyse und bei
+    // Nicht-Erkennung die Fehlermeldung exakt wie im "In Text umwandeln"-Fenster.
+    // Die Auswahl löst weiterhin NICHTS aus (nur Schritt 1).
     private let stepBadge = UIView()
     private let stepBadgeLabel = UILabel()
-    private let typeChoicesStack = UIStackView()
-    private var typeButtons: [ImportTypeChoiceButton] = []
-    private var selectedTypeIndex: Int? = nil // nil = "keine Auswahl" (Standard)
+    private let questionLabel = UILabel()
     private let selectionDivider = UIView()
     private let currentDocButton = ImportSourceOptionRow(title: "Aktuelles Dokument")
     private let pickDocButton = ImportSourceOptionRow(title: "Dokument auswählen")
+    private let activitySpinner = UIActivityIndicatorView(style: .large)
+    // Fehler-Overlay (Design exakt wie HandwritingConvertOverlayView: Card radius 24,
+    // Statuszeile mittig, "Okay"-Knopf).
+    private let failureCard = UIView()
+    private let failureStatusLabel = UILabel()
+    private let okayButton = RoundedActionButton(frame: .zero)
+    private var shareAnalysisDone = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -3349,37 +3380,54 @@ final class ImportModalOverlayView: UIView {
         stepBadgeLabel.isUserInteractionEnabled = false
         stepBadge.addSubview(stepBadgeLabel)
 
-        // V203 (#9): type selection row EXACTLY like the eraser type selection
-        // (icon above, caption below, green fill when chosen) — standard: NO selection.
-        typeChoicesStack.axis = .horizontal
-        typeChoicesStack.alignment = .fill
-        typeChoicesStack.distribution = .fillEqually
-        typeChoicesStack.spacing = 12
-        typeChoicesStack.isUserInteractionEnabled = true
-        panelClip.addSubview(typeChoicesStack)
-        let types: [(String, String)] = [
-            ("PDF", "doc.fill"),
-            ("Bild", "photo.on.rectangle"),
-            ("Notizbuch", "book.closed"),
-        ]
-        for (idx, (title, symbol)) in types.enumerated() {
-            let btn = ImportTypeChoiceButton(title: title, symbolName: symbol)
-            btn.tag = idx
-            btn.addTarget(self, action: #selector(importTypeTapped(_:)), for: .touchUpInside)
-            typeChoicesStack.addArrangedSubview(btn)
-            typeButtons.append(btn)
-        }
+        // V204 (#8b): hinter der grünen "1" die Frage "Welcher Importort?".
+        questionLabel.text = "Welcher Importort?"
+        questionLabel.font = AppTheme.futuraDemi(16)
+        questionLabel.textColor = AppTheme.ink
+        questionLabel.textAlignment = .left
+        questionLabel.isUserInteractionEnabled = false
+        panelClip.addSubview(questionLabel)
 
         selectionDivider.backgroundColor = AppTheme.border
         selectionDivider.isUserInteractionEnabled = false
         panelClip.addSubview(selectionDivider)
 
-        // V203 (#9): two source options with placeholder icons — visually selectable,
-        // but the tap deliberately does nothing yet (step 1 only).
+        // V204 (#8a): GENAU ZWEI Typen — "Aktuelles Dokument" / "Dokument auswählen".
+        // Die Auswahl löst weiterhin nichts aus (nur Schritt 1).
         currentDocButton.isUserInteractionEnabled = true
         panelClip.addSubview(currentDocButton)
         pickDocButton.isUserInteractionEnabled = true
         panelClip.addSubview(pickDocButton)
+
+        // V204 (#8c): Apple-Lade-Spinner mittig während der Share-Inhalt-Analyse.
+        activitySpinner.color = AppTheme.ink
+        activitySpinner.hidesWhenStopped = true
+        panelClip.addSubview(activitySpinner)
+
+        // V204 (#8d): Fehler-Design EXAKT wie im "In Text umwandeln"-Fenster
+        // (HandwritingConvertOverlayView): Card radius 24, Statuszeile, "Okay"-Knopf.
+        failureCard.backgroundColor = AppTheme.surface
+        failureCard.layer.cornerRadius = 24
+        failureCard.layer.cornerCurve = .continuous
+        failureCard.layer.borderWidth = 0.8
+        failureCard.layer.borderColor = AppTheme.border.cgColor
+        failureCard.layer.shadowColor = UIColor.black.cgColor
+        failureCard.layer.shadowOpacity = 0.24
+        failureCard.layer.shadowRadius = 22
+        failureCard.layer.shadowOffset = CGSize(width: 0, height: 10)
+        failureCard.isHidden = true
+        addSubview(failureCard)
+
+        failureStatusLabel.text = "Diese Datei kann nicht importiert werden"
+        failureStatusLabel.font = AppTheme.futuraDemi(15)
+        failureStatusLabel.textColor = AppTheme.ink
+        failureStatusLabel.textAlignment = .center
+        failureStatusLabel.numberOfLines = 0
+        failureCard.addSubview(failureStatusLabel)
+
+        okayButton.setLabel("Okay", destructive: false)
+        okayButton.addTarget(self, action: #selector(okayTapped), for: .touchUpInside)
+        failureCard.addSubview(okayButton)
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.panelClip.backgroundColor = AppTheme.surface
@@ -3390,13 +3438,78 @@ final class ImportModalOverlayView: UIView {
         }
     }
 
-    // V203 (#9): visual selection only — no downstream action yet.
-    @objc private func importTypeTapped(_ sender: ImportTypeChoiceButton) {
-        HomePencilHaptics.tap(in: sender)
-        selectedTypeIndex = (selectedTypeIndex == sender.tag) ? nil : sender.tag
-        for btn in typeButtons {
-            btn.setSelected(btn.tag == selectedTypeIndex)
+    // V204 (#8c): Share-Inhalt analysieren (PDF? mehrere Bilder? Sonderformate? Ordner
+    // mit Bildern?) — währenddessen läuft der Apple-Spinner mittig. Erkennung = Schritt 1
+    // sichtbar, Nicht-Erkennung = Fehlerkarte.
+    func beginShareAnalysis(shareURL: URL?) {
+        guard !shareAnalysisDone else { return }
+        shareAnalysisDone = true
+        guard let shareURL else {
+            showFailureCard()
+            return
         }
+        stepBadge.isHidden = true
+        questionLabel.isHidden = true
+        selectionDivider.isHidden = true
+        currentDocButton.isHidden = true
+        pickDocButton.isHidden = true
+        activitySpinner.startAnimating()
+        setNeedsLayout()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let detected = Self.analyzeSharedContent(at: shareURL)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.activitySpinner.stopAnimating()
+                if detected {
+                    self.stepBadge.isHidden = false
+                    self.questionLabel.isHidden = false
+                    self.selectionDivider.isHidden = false
+                    self.currentDocButton.isHidden = false
+                    self.pickDocButton.isHidden = false
+                    self.setNeedsLayout()
+                } else {
+                    self.showFailureCard()
+                }
+            }
+        }
+    }
+
+    /// Erkennt PDFs (auch mehrseitige), einzelne/mehrere Bilder und Ordner mit Bildern.
+    /// Sonderformate/Nichts-Erkennung = false.
+    private static func analyzeSharedContent(at url: URL) -> Bool {
+        let fm = FileManager.default
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return false }
+        if isDir.boolValue {
+            let imgs = (try? fm.contentsOfDirectory(atPath: url.path))?.filter {
+                ["png", "jpg", "jpeg", "heic", "webp", "tiff", "gif"].contains(
+                    ($0 as NSString).pathExtension.lowercased())
+            } ?? []
+            return !imgs.isEmpty
+        }
+        let ext = url.pathExtension.lowercased()
+        if ext == "pdf" {
+            return CGPDFDocument(url as CFURL) != nil
+        }
+        let imgExts = ["png", "jpg", "jpeg", "heic", "webp", "tiff", "gif", "bmp"]
+        if imgExts.contains(ext) {
+            return CGImageSourceCreateWithURL(url as CFURL, nil) != nil
+        }
+        return false
+    }
+
+    private func showFailureCard() {
+        failureCard.isHidden = false
+        setNeedsLayout()
+        failureCard.alpha = 0
+        UIView.animate(withDuration: 0.22) { self.failureCard.alpha = 1 }
+    }
+
+    @objc private func okayTapped() {
+        HomePencilHaptics.tap(in: okayButton)
+        onDismiss?()
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -3420,23 +3533,22 @@ final class ImportModalOverlayView: UIView {
                                    width: btnSide, height: btnSide)
         titleLabel.frame = CGRect(x: 60, y: 0, width: max(40, side - 120), height: headerH)
 
-        // V203 (#9): step badge (circled "1", left) above the type selection.
+        // V204 (#8b): grüne "1" links, daneben die Frage "Welcher Importort?".
         let sidePad: CGFloat = 26
-        let badgeY = headerH + 26
+        let badgeY = headerH + 34
         stepBadge.frame = CGRect(x: sidePad, y: badgeY, width: 28, height: 28)
         stepBadgeLabel.frame = stepBadge.bounds
+        questionLabel.frame = CGRect(x: sidePad + 28 + 12, y: badgeY - 3,
+                                     width: max(60, side - sidePad * 2 - 40), height: 34)
 
-        // Type selection row (eraser-type-style chips).
-        let typeY = badgeY + 28 + 18
-        let typeH: CGFloat = 96
-        typeChoicesStack.frame = CGRect(x: sidePad, y: typeY,
-                                        width: side - sidePad * 2, height: typeH)
+        // V204 (#8c): Spinner mittig im Panel.
+        activitySpinner.center = CGPoint(x: panelClip.bounds.midX, y: panelClip.bounds.midY)
 
-        // Divider under the selection.
-        selectionDivider.frame = CGRect(x: sidePad, y: typeY + typeH + 20,
+        // Divider über den beiden Optionen.
+        selectionDivider.frame = CGRect(x: sidePad, y: badgeY + 28 + 26,
                                         width: side - sidePad * 2, height: 0.8)
 
-        // Two source options with placeholder icons (no actions yet).
+        // Zwei Importort-Optionen (Auswahl löst weiterhin nichts aus — nur Schritt 1).
         let optY = selectionDivider.frame.maxY + 24
         let optH: CGFloat = 62
         currentDocButton.frame = CGRect(x: sidePad, y: optY,
@@ -3445,6 +3557,18 @@ final class ImportModalOverlayView: UIView {
                                      width: side - sidePad * 2, height: optH)
         headerDivider.frame = CGRect(x: 0, y: headerH, width: side,
                                      height: 1.0 / max(1, traitCollection.displayScale))
+
+        // V204 (#8d): Fehlerkarte mittig (Design wie "In Text umwandeln").
+        let failW = min(360, bounds.width - 64)
+        let failH: CGFloat = 172
+        failureCard.frame = CGRect(x: round((bounds.width - failW) * 0.5),
+                                   y: round((bounds.height - failH) * 0.5),
+                                   width: failW, height: failH)
+        failureCard.layer.shadowPath = UIBezierPath(
+            roundedRect: failureCard.bounds, cornerRadius: 24).cgPath
+        failureStatusLabel.frame = CGRect(x: 22, y: 40, width: failW - 44, height: 52)
+        okayButton.frame = CGRect(x: round((failW - 136) * 0.5), y: failH - 62,
+                                  width: 136, height: 42)
     }
 
     func presentAnimated() {
