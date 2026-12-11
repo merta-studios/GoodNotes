@@ -372,6 +372,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
     var onEmbeddedBack: ((PageTemplateDescriptor) -> Void)?
     var onEmbeddedClose: (() -> Void)?
+    /// V204 (#7a/#7c): die letzte Bestätigung kam aus dem Umschlag-Modus — der Empfänger
+    /// setzt den Umschlag als ERSTE SEITE des Dokuments („Nach dem Erstellen taucht der
+    /// Umschlag nicht als erste Seite auf"). Vor jedem onConfirm/onEmbeddedBack gesetzt.
+    var confirmIsCover: Bool = false
     /// Called when the user requests importing a custom template from Photos or Files.
     /// Parameters: `(source: AddPageImportSource, categoryID: String)`
     var onRequestImportTemplate: ((AddPageImportSource, String) -> Void)?
@@ -801,6 +805,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         paperCoverSegment.layer.cornerCurve = .continuous
         paperCoverSegment.layer.borderWidth = 0.7
         paperCoverSegment.layer.borderColor = AppTheme.border.cgColor
+        // V204 (#7f): die gewählte Pille bleibt Apple-segmented IM Frame (nie außerhalb).
+        paperCoverSegment.clipsToBounds = true
         paperCoverSlider.backgroundColor = AppTheme.surface
         paperCoverSlider.layer.cornerRadius = 16
         paperCoverSlider.layer.cornerCurve = .continuous
@@ -1843,30 +1849,49 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private func setCoverMode(_ cover: Bool, animated: Bool) {
         guard cover != coverModeActive else { return }
         guard mode == .browse else { return }
+        // V204 (#7e): alte Animationen/Transforms NIE liegen lassen — sonst „verrutscht es
+        // bis zur nächsten Interaktion".
+        templatesLightSection.layer.removeAllAnimations()
+        heroGraySection.layer.removeAllAnimations()
+        templatesLightSection.transform = .identity
+        heroGraySection.transform = .identity
+        templatesLightSection.alpha = 1
+        heroGraySection.alpha = 1
         coverModeActive = cover
+        // V204 (#7a): im Umschlag-Modus ist IMMER ein Umschlag ausgewählt — „die Auswahl
+        // erlaubt immer noch keinen Umschlag" entfiel, weil nichts vorselektiert war.
+        if cover, selectedCoverItem == nil {
+            selectedCoverItem = CoverTemplateStore.shared.categories
+                .flatMap(\.items).first(where: { !$0.isNoCover })
+        }
         updateSegmentChrome()
         let dir: CGFloat = cover ? 1 : -1
         if animated {
-            UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseIn]) {
+            // V204 (#7d): ECHTE Rechts-nach-links-Rutsch-Animation — der alte Inhalt fährt
+            // über die volle Breite nach links hinaus, der neue kommt von rechts hinterher.
+            let travel = max(bounds.width, 760)
+            UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseInOut]) {
                 self.setNeedsLayout()
-                self.layoutIfNeeded() // slides the segmented pill ("Rutsch-Animation")
-                self.templatesLightSection.transform = CGAffineTransform(translationX: -46 * dir, y: 0)
-                self.templatesLightSection.alpha = 0
-                self.heroGraySection.transform = CGAffineTransform(translationX: -22 * dir, y: 0)
-                self.heroGraySection.alpha = 0.25
+                self.layoutIfNeeded() // gleitet die Segment-Pille an ihren Platz
+                self.templatesLightSection.transform = CGAffineTransform(translationX: -travel * dir, y: 0)
+                self.heroGraySection.transform = CGAffineTransform(translationX: -travel * dir, y: 0)
             } completion: { _ in
                 self.rebuildCategorySections()
                 self.refreshHeroAndSettings(animated: false)
                 self.setNeedsLayout()
                 self.layoutIfNeeded()
-                self.templatesLightSection.transform = CGAffineTransform(translationX: 46 * dir, y: 0)
-                self.heroGraySection.transform = CGAffineTransform(translationX: 22 * dir, y: 0)
+                self.templatesLightSection.transform = CGAffineTransform(translationX: travel * dir, y: 0)
+                self.heroGraySection.transform = CGAffineTransform(translationX: travel * dir, y: 0)
                 UIView.animate(withDuration: 0.30, delay: 0,
-                               usingSpringWithDamping: 0.86, initialSpringVelocity: 0.18,
+                               usingSpringWithDamping: 0.88, initialSpringVelocity: 0.12,
                                options: [.beginFromCurrentState, .allowUserInteraction]) {
                     self.templatesLightSection.transform = .identity
-                    self.templatesLightSection.alpha = 1
                     self.heroGraySection.transform = .identity
+                } completion: { _ in
+                    // V204 (#7e): Abschluss-Zwangszustand — nie in einem Zwischenstand festsitzen.
+                    self.templatesLightSection.transform = .identity
+                    self.heroGraySection.transform = .identity
+                    self.templatesLightSection.alpha = 1
                     self.heroGraySection.alpha = 1
                 }
             }
@@ -2859,6 +2884,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         dismissSettingsWindow(animated: false)
         let desc = currentDescriptor
         PageTemplateStore.shared.recordUsed(desc)
+        confirmIsCover = coverModeActive
         onEmbeddedBack?(desc)
     }
 
@@ -3408,6 +3434,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         let desc = currentDescriptor
         PageTemplateStore.shared.recordUsed(desc)
         dismissAnimated { [weak self] in
+            self?.confirmIsCover = self?.coverModeActive ?? false
             self?.onConfirm?(desc)
             self?.onDismiss?()
         }

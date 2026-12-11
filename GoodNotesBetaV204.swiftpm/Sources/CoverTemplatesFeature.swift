@@ -1195,6 +1195,8 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
 
         previewImageView.contentMode = .scaleToFill
         previewImageView.layer.cornerRadius = 10
+        previewImageView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                                .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         previewImageView.layer.cornerCurve = .continuous
         previewImageView.clipsToBounds = true
         previewShadowWrap.addSubview(previewImageView)
@@ -2377,6 +2379,10 @@ private final class CoverCardControl: UIControl {
         imageView.contentMode = .scaleToFill
         imageView.layer.cornerRadius = 8
         imageView.layer.cornerCurve = .continuous
+        // V204 (#7i): alle Ecken abgerundet — ausdrücklich AUCH links
+        // („nicht links abgerundet … was eigentlich sein sollte").
+        imageView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                         .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         imageView.clipsToBounds = true
         shadowWrap.addSubview(imageView)
 

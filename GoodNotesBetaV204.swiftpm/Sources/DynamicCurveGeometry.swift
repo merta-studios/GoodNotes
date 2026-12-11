@@ -458,8 +458,11 @@ enum DynamicCurveGeometry {
     /// Moves Start (`isEnd == false`) or End (`isEnd == true`) of a `.dynamicElbow` cleanly
     /// while preserving strict 90° orthogonality of all attached segments, snapping smoothly
     /// onto aligned corner/endpoint axes when within `snapThreshold`.
+    // V204 (#6): Einrast-Stärke DEUTLICH reduziert („rasten viel zu stark ein"). Die alten
+    // 0.015-Seiten-Einheiten (~11 pt) + 0.012-Achsen-Floor zogen jede Linie an fremden
+    // Kanten/Enden magnetisch fest. Jetzt ~0.006 / 0.004 (~5 / ~3 pt).
     static func moveElbowEndpoint(corners: [CGPoint], isEnd: Bool, to target: CGPoint,
-                                  snapThreshold: CGFloat = 0.015) -> [CGPoint] {
+                                  snapThreshold: CGFloat = 0.006) -> [CGPoint] {
         guard corners.count >= 2 else { return corners }
         let aspect = InkGeometry.pageAspect
         var c = corners
@@ -471,7 +474,7 @@ enum DynamicCurveGeometry {
             let perpOffset = wasHorizontal
                 ? abs(end.y - start.y) * aspect
                 : abs(end.x - start.x)
-            if perpOffset < max(0.012, snapThreshold) {
+            if perpOffset < max(0.004, snapThreshold) {
                 return wasHorizontal
                     ? [CGPoint(x: start.x, y: isEnd ? start.y : target.y),
                        CGPoint(x: end.x, y: isEnd ? start.y : target.y)]
@@ -525,7 +528,7 @@ enum DynamicCurveGeometry {
     /// extend/shorten cleanly to stay 90°-connected, snapping to Start/End/parallel segments
     /// within `snapThreshold` (redundant corners/grips are auto-removed on release).
     static func moveElbowSegmentGrip(corners: [CGPoint], segmentIndex: Int, to target: CGPoint,
-                                     snapThreshold: CGFloat = 0.015) -> [CGPoint] {
+                                     snapThreshold: CGFloat = 0.006) -> [CGPoint] {
         guard segmentIndex >= 1, segmentIndex < corners.count - 2 else { return corners }
         let aspect = InkGeometry.pageAspect
         var c = corners

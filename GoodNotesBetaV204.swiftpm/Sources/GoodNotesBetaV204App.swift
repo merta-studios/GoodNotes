@@ -9,7 +9,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV203App: App {
+struct GoodNotesBetaV204App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
@@ -100,9 +100,11 @@ private final class NotebookHostViewController: UIViewController {
             forName: .goodNotesIncomingShareURL,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
+            // V204 (#8c): die geteilte URL mitgeben — das Fenster analysiert den Inhalt.
+            let sharedURL = note.object as? URL
             Task { @MainActor [weak self] in
-                self?.presentShareImportModal()
+                self?.presentShareImportModal(shareURL: sharedURL)
             }
         }
 
@@ -412,7 +414,7 @@ private final class NotebookHostViewController: UIViewController {
 
     /// V186 (#13): Dismisses every other open popover/sheet/modal across both Home and Editor,
     /// then presents the empty "Importieren" modal (closable strictly via its Liquid Glass `×`).
-    private func presentShareImportModal() {
+    private func presentShareImportModal(shareURL: URL?) {
         // 1. Dismiss Home popovers & Settings overlay.
         homeScreenView.dismissPopovers(animated: false)
         homeSettingsOverlay?.removeFromSuperview()
@@ -444,6 +446,8 @@ private final class NotebookHostViewController: UIViewController {
         rootView.bringSubviewToFront(modal)
         importModalOverlay = modal
         modal.presentAnimated()
+        // V204 (#8c): Spinner mittig + Share-Inhalt analysieren (PDF? Bilder? Ordner?).
+        modal.beginShareAnalysis(shareURL: shareURL)
     }
 
     // V181 (#11): Keep side edges deferred for instant Apple Pencil delivery;
