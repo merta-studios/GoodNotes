@@ -39,7 +39,10 @@ final class HomeMoveModalOverlay: UIView {
     private let summaryDivider = UIView()
 
     // Collapsible tree list
-    private let treeScroll = UIScrollView()
+    // V202 (#5a): a plain UIScrollView never cancels UIControl tracking, so every drag on a
+    /// row turned into a tap instead of scrolling ("Scrollbewegung wird als Klick
+    /// interpretiert"). This subclass hands drags back to the scroll view for row controls.
+    private let treeScroll = MoveTreeScrollView()
     private var rowControls: [MoveTreeRowControl] = []
 
     // Bottom green "Bewegen" button
@@ -786,13 +789,6 @@ final class MoveTreeRowControl: UIControl {
         isUserInteractionEnabled = !ghosted
     }
 
-    /// V202 (#5a): a UIControl keeps its touch when the scroll view asks to cancel it
-    /// ("Scrollbewegung wird als Klick interpretiert") — this row ALWAYS hands drags back
-    /// to the tree scroll view so scrolling works everywhere on the row.
-    override func touchesShouldCancel(in view: UIView) -> Bool {
-        return true
-    }
-
     private var trackingStart: CGPoint = .zero
     private var dragDidCancelTap = false
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
@@ -958,6 +954,15 @@ final class MoveTreeRowControl: UIControl {
             rightX = checkView.frame.minX - 6
         }
         nameLabel.frame = CGRect(x: x, y: 0, width: max(40, rightX - x), height: h)
+    }
+}
+
+/// V202 (#5a): tree scroll view that may cancel row-control touches for scrolling
+/// (same pattern as `ButtonScrollView`/`ColorScrollView`).
+private final class MoveTreeScrollView: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        if view is UIControl { return true }
+        return super.touchesShouldCancel(in: view)
     }
 }
 
