@@ -1964,14 +1964,17 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     }
 
     @objc private func iconTapped() {
-        // V201 (#3f): the grey click background stays until the folder is OPEN — the same
-        // "bis Dokument offen" behaviour as notebooks ("Ordner abgedunkelt bis sie geöffnet
-        // sind"), reversing the V200 quick fade.
-        schedulePressFade(after: 1.4)
-        HomePencilHaptics.tap(in: self, strong: !isSelectionMode)
+        // V202 (#3a): the grey press background lingers "bis das Dokument offen ist" (V201
+        // #3f) ONLY when something actually opens — a plain click/selection must fade out
+        // right on release ("manchmal nachdem man loslässt noch grau"). The open path keeps
+        // a bounded carry so it can never stick.
         if isSelectionMode {
+            schedulePressFade(after: 0.22)
+            HomePencilHaptics.tap(in: self, strong: false)
             onToggleSelect?(folder)
         } else {
+            schedulePressFade(after: 1.4)
+            HomePencilHaptics.tap(in: self, strong: true)
             onOpen?(folder)
         }
     }
@@ -1994,8 +1997,9 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
     }
 
     @objc private func metaTapped() {
-        // V201 (#3f): the name row OPENS the folder too — same stay-until-open fade.
-        schedulePressFade(after: 1.4)
+        // V202 (#3a): the name row opens the ACTION MENU (no navigation) — the press grey
+        // must fade out on release, exactly like the notebook cells (0.22 s).
+        schedulePressFade(after: 0.22)
         HomePencilHaptics.tap(in: metaControl)
         if isSelectionMode {
             onToggleSelect?(folder)

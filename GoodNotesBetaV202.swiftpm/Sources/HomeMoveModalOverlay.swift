@@ -207,6 +207,10 @@ final class HomeMoveModalOverlay: UIView {
         treeScroll.delaysContentTouches = false
         treeScroll.canCancelContentTouches = true
         treeScroll.alwaysBounceVertical = true
+        // V202 (#5a): scrolling must work no matter what — never let insets or a stray
+        // disablement eat the pan ("scrollen geht immer noch nicht").
+        treeScroll.isScrollEnabled = true
+        treeScroll.contentInsetAdjustmentBehavior = .never
         panel.addSubview(treeScroll)
 
         footerDivider.backgroundColor = AppTheme.border
@@ -521,18 +525,27 @@ final class HomeMoveModalOverlay: UIView {
         // snapped shut without animation (only opening animated).
         var oldFrames: [ObjectIdentifier: CGRect] = [:]
         for row in rowControls { oldFrames[ObjectIdentifier(row)] = row.frame }
+        let insertedSet = Set(insertedRows.map { ObjectIdentifier($0) })
         for row in insertedRows { row.alpha = 0 }
         // Start state: inserted rows collapse to zero height at their final slot (rows below
         // keep their old y — the collapsed rows contribute NO height and NO gap).
-        layoutTreeRows(collapsed: Set(insertedRows.map { ObjectIdentifier($0) }))
+        layoutTreeRows(collapsed: insertedSet)
         for row in rowControls {
+            // V202 (#5c): an INSERTED row must start collapsed (h=0) at its FINAL slot so the
+            // size animation unfolds it in place — restoring its pre-create .zero frame made
+            // rows fly in from the top-left corner ("ohne dass alles perfekt durch seine
+            // Größen-Animation auftaucht").
+            if insertedSet.contains(ObjectIdentifier(row)) { continue }
             if let old = oldFrames[ObjectIdentifier(row)] { row.frame = old }
         }
         // V199 (#6a): rows GLIDE smaller (height collapse carries the animation, rows below
         // slide up in the same motion) — the old version faded alpha to 0 ("einfach ausgeblendet").
         UIView.animate(withDuration: 0.32, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
-            for row in insertedRows { row.alpha = 1 }
+            // V202 (#5d): the ghosted SOURCE row keeps its transparency (0.38) through the
+            // animation — animating every inserted row to alpha 1 un-ghosted the source
+            // whenever its folder was folded and re-opened.
+            for row in insertedRows { row.alpha = row.isGhostedRow ? 0.38 : 1 }
             for row in removedRows {
                 var f = row.frame
                 f.size.height = 0
@@ -676,6 +689,12 @@ final class HomeMoveModalOverlay: UIView {
             }
         }
         treeScroll.contentSize = CGSize(width: w, height: y + 8)
+        // V202 (#5a): after collapsing, the offset must never stay beyond the content.
+        let maxOffsetY = max(-treeScroll.adjustedContentInset.top,
+            y + 8 - treeScroll.bounds.height + treeScroll.adjustedContentInset.bottom)
+        if treeScroll.contentOffset.y > maxOffsetY + 0.5 {
+            treeScroll.contentOffset = CGPoint(x: treeScroll.contentOffset.x, y: maxOffsetY)
+        }
     }
 }
 
@@ -758,22 +777,54 @@ final class MoveTreeRowControl: UIControl {
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
-    /// V201 (#5d): transparent, completely non-interactive presentation for move sources.
+    /// V201 (#5d) / V202 (#5d): transparent, completely non-interactive presentation for
+    /// move sources. `isGhostedRow` is remembered so rebuild animations never un-ghost it.
+    private(set) var isGhostedRow = false
     func setGhosted(_ ghosted: Bool) {
+        isGhostedRow = ghosted
         alpha = ghosted ? 0.38 : 1.0
         isUserInteractionEnabled = !ghosted
     }
 
+    /// V202 (#5a): a UIControl keeps its touch when the scroll view asks to cancel it
+    /// ("Scrollbewegung wird als Klick interpretiert") — this row ALWAYS hands drags back
+    /// to the tree scroll view so scrolling works everywhere on the row.
+    override func touchesShouldCancel(in view: UIView?) -> Bool {
+        return true
+    }
+
+    private var trackingStart: CGPoint = .zero
+    private var dragDidCancelTap = false
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        trackingStart = touch.location(in: self)
+        dragDidCancelTap = false
+        return super.beginTracking(touch, with: event)
+    }
+    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        let p = touch.location(in: self)
+        if !dragDidCancelTap, abs(p.y - trackingStart.y) > 8 || abs(p.x - trackingStart.x) > 8 {
+            // V202 (#5a): a real drag is NEVER a tap.
+            dragDidCancelTap = true
+            cancelTracking(with: touch)
+            return false
+        }
+        return super.continueTracking(touch, with: event)
+    }
+
     func configureRoot(title: String, fits: Bool, selected: Bool) {
         depth = 0
-        // V200 (#7e) / V201 (#5b): the root "Dokumente" row carries the Blattwerk file
-        // icon on its white box, a bit larger — exactly like the file icon above.
+        // V202 (#5b): the root "Dokumente" icon has NO white background box any more
+        // ("keine weiße Hintergrund-Box haben, sondern generell größer") — just the
+        // icon itself, larger than the document thumbs.
         showsIcon = true
         isFolderIcon = false
         isRootRow = true
         hasChevron = false
         folderIcon.isHidden = true
         docThumbWrap.isHidden = false
+        docThumbWrap.backgroundColor = .clear
+        docThumbWrap.layer.borderWidth = 0
+        docThumbWrap.layer.borderColor = nil
         docThumbView.contentMode = .scaleAspectFit
         docThumbView.image = UIImage(named: "B01NotizbuchColor", in: .module,
                                      compatibleWith: nil)?.withRenderingMode(.alwaysOriginal)
@@ -888,9 +939,9 @@ final class MoveTreeRowControl: UIControl {
             if isFolderIcon {
                 folderIcon.frame = CGRect(x: x, y: (h - 24) * 0.5, width: 28, height: 24)
             } else {
-                // V201 (#5b): root row icon sits on a slightly larger white box.
-                let iconW: CGFloat = isRootRow ? 27 : 22
-                let iconH: CGFloat = isRootRow ? 35 : 28
+                // V202 (#5b): the root icon is simply LARGER (no white box behind it).
+                let iconW: CGFloat = isRootRow ? 31 : 22
+                let iconH: CGFloat = isRootRow ? 39 : 28
                 docThumbWrap.frame = CGRect(x: x + (38 - 6 - iconW) * 0.5,
                                             y: (h - iconH) * 0.5, width: iconW, height: iconH)
                 docThumbView.frame = docThumbWrap.bounds

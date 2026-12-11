@@ -1957,6 +1957,24 @@ final class PageTemplateBackgroundView: UIView {
     /// thread at every focus change — the scroll jank on imported image pages).
     private let importedImageView = UIImageView()
     private var importedLoadedPixelWidth: CGFloat = 0
+    /// V202 (#1): live pinch-zoom factor for decode sizing. The bitmap must grow with the
+    /// ZOOM, not just the view bounds — bounds stay constant while the scroll view scales
+    /// content, so the V201 `viewPixel * 2.0` decode got stretched ("bei Zoom noch leicht
+    /// pixelig"). `refreshImportedImage` multiplies the demand into `targetPixel`.
+    var zoomPixelDemand: CGFloat = 1
+
+    /// V202 (#1): called on zoom changes; upgrades the decode ONLY when the demand crossed
+    /// a ~15 % step so a pinch never triggers a decode storm (no new lag).
+    func noteZoomDemand(_ z: CGFloat) {
+        let clamped = max(1, z)
+        let old = zoomPixelDemand
+        zoomPixelDemand = clamped
+        guard template.isImported else { return }
+        let crossed = clamped > old * 1.15 || clamped < old * 0.85 || clamped >= 1.15 && old < 1.15
+        if crossed && abs(clamped - old) > 0.001 {
+            refreshImportedImage()
+        }
+    }
 
     var template: PageTemplateDescriptor = .defaultBlankA5 {
         didSet {
@@ -2014,10 +2032,11 @@ final class PageTemplateBackgroundView: UIView {
         }
         let scale = window?.screen.scale ?? UIScreen.main.scale
         let viewPixel = max(bounds.width, bounds.height) * scale
-        // V201 (#1): Oversample ×2.0 for pinch-zoom headroom, cap 4096 — the V200
-        // 2600/1.5 clamp flattened every display request into the fixed 2048-px
-        // .screen decode ("Bildqualität des PDFs muss stärker sein").
-        let targetPixel = max(512, min(4096, viewPixel * 2.0))
+        // V202 (#1): demand grows with the live zoom (×1.5 per zoom unit, floor ×2.0 for
+        // general oversampling, cap 6144) — sharp at pinch-zoom without decoding for
+        // every intermediate zoom step (`noteZoomDemand` throttles the refresh).
+        let zoomFactor = max(2.0, zoomPixelDemand * 1.5)
+        let targetPixel = max(512, min(6144, viewPixel * zoomFactor))
         cache.bestImage(for: assetID, maxPixel: targetPixel) { [weak self] img in
             guard let self, self.template.importedImageID == assetID else { return }
             guard let img else {
