@@ -16785,6 +16785,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     let c = self.dockCenter(.top)
                     self.floatingBar.center = CGPoint(x: c.x, y: c.y + bar3Drop)
                 }
+                // V201 (#4): `layoutSubviews` sets `floatingBar.isHidden = true` while the top
+                // bars are hidden — the restore MUST clear it again, otherwise Bar 3 stays
+                // invisible ("Zustand von Leiste 3 weg") until a tool double-tap re-creates it.
+                if !hidden { self.floatingBar.isHidden = false }
                 self.floatingBar.alpha = hidden ? 0 : 1
                 self.floatingBar.isUserInteractionEnabled = !hidden
             }
@@ -16814,6 +16818,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     self.historyBar.isHidden = true
                     self.historyBar.transform = .identity
                 }
+                // V201 (#4): after the slide finishes, re-assert ALL Bar-3 visibility flags
+                // from the single truth (`hasVisibleBar3Content` + `isTopBarsHidden`) so no
+                // stale `isHidden`/`alpha`/`center` combination can survive the restore.
+                self.reconcileBar3Visibility()
             }
         } else {
             apply()
@@ -16826,8 +16834,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 historyBar.isHidden = true
                 historyBar.transform = .identity
             }
+            reconcileBar3Visibility()
         }
         updateHoverCursor()
+    }
+
+    /// V201 (#4): Bar 3 visibility has exactly two sources of truth — `hasVisibleBar3Content`
+    /// (tool/dock state incl. the user's manual collapse) and `isTopBarsHidden`. Every
+    /// hide/show transition ends here so `isHidden`, `alpha`, `isUserInteractionEnabled` and
+    /// the dock center can never diverge again (the "Leiste 3 weg bis zum Doppelklick" bug).
+    private func reconcileBar3Visibility() {
+        guard !animatingFloatingVisibility, !draggingFloating else { return }
+        if compactStickyActive {
+            compactStickyBar3.isHidden = false
+            compactStickyBar3.alpha = (isTopBarsHidden || isReadOnlyMode) ? 0 : 1
+            compactStickyBar3.isUserInteractionEnabled = !isTopBarsHidden && !isReadOnlyMode
+            return
+        }
+        let show = hasVisibleBar3Content && !isTopBarsHidden && !isReadOnlyMode
+        floatingBar.isHidden = !show
+        floatingBar.alpha = show ? 1 : 0
+        floatingBar.isUserInteractionEnabled = show
+        if show {
+            floatingBar.center = dockCenter(floatingDock)
+        }
     }
 
     private func centerBar2ToolViews() -> [UIView] {
@@ -19703,6 +19733,33 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
             }
 
+            // V201 (#1): progressive first paint — when the slot shows NOTHING yet, a FAST
+            // 512-px quick pass fills it within ~1 frame ("Seiten tauchen verzögert auf");
+            // the regular bucket render below upgrades it. Both run concurrently (2-op
+            // queue, per-key in-flight) and never cancel each other, so scroll flings stay
+            // smooth instead of blanking pages while big renders restart.
+            if slot.imageView.image == nil {
+                let quickBucket = min(512, bucket)
+                pageRenderCache.requestRender(
+                    pageIndex: idx,
+                    revision: rev,
+                    strokes: strokes,
+                    template: template,
+                    bucketWidth: quickBucket,
+                    inkOnly: true
+                ) { [weak self, weak slot] image in
+                    guard let self, let slot, let image,
+                          slot.pageIndex == idx,
+                          self.pages.indices.contains(idx),
+                          self.pageRevisions[idx] == rev else { return }
+                    let pxW = Int(round(image.size.width * image.scale))
+                    if slot.imageView.image == nil || slot.renderedRevision != rev {
+                        slot.imageView.image = image
+                        slot.renderedRevision = rev
+                        slot.renderedBucketWidth = max(slot.renderedBucketWidth, pxW)
+                    }
+                }
+            }
             // V109 (#4) / V110 (#3): Coalesced ink-only renders composite crisply above `templateView`.
             pageRenderCache.requestRender(
                 pageIndex: idx,
@@ -20682,14 +20739,35 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// so it is flashed on every offset/zoom change ("kommt nicht zuverlässig" → always on time).
     /// V199 (#2): keep the transparent scrollbar grab strip aligned to the right edge of the
     /// canvas and only interactive while the document actually overflows vertically.
+    /// V201 (#2): absolute deadline until which the native indicator (and thus the grab
+    /// strip) is considered visible — Apple fades it out ~2.5-3 s after the last flash.
+    private var scrollIndicatorVisibleUntil: CFTimeInterval = 0
+
     private func updateScrollbarGrabStripFrame() {
-        let stripW: CGFloat = 24
-        scrollbarGrabStrip.frame = CGRect(
-            x: canvasRect.maxX - stripW, y: canvasRect.minY,
-            width: stripW, height: max(0, canvasRect.height))
         let z = fingerScrollView.zoomScale
         let scaledH = documentLayout.contentSize.height * z
-        scrollbarGrabStrip.isUserInteractionEnabled = scaledH > fingerScrollView.bounds.height + 2
+        let boundsH = fingerScrollView.bounds.height
+        guard scaledH > boundsH + 2, boundsH > 1, canvasRect.height > 2 else {
+            scrollbarGrabStrip.isHidden = true
+            scrollbarGrabStrip.isUserInteractionEnabled = false
+            return
+        }
+        // V201 (#2): the strip ONLY covers the native thumb's band ("soll nur reagieren,
+        // wenn man sie sieht" — never the full right edge). Thumb geometry mirrors
+        // UIScrollView: min 40 pt tall, position proportional to the content offset.
+        let minOffsetY = -fingerScrollView.adjustedContentInset.top
+        let maxOffsetY = max(minOffsetY,
+            scaledH - boundsH + fingerScrollView.adjustedContentInset.bottom)
+        let track = max(1, maxOffsetY - minOffsetY)
+        let progress = max(0, min(1, (fingerScrollView.contentOffset.y - minOffsetY) / track))
+        let thumbH = max(40, boundsH * boundsH / scaledH)
+        let thumbY = canvasRect.minY + progress * (boundsH - thumbH)
+        scrollbarGrabStrip.frame = CGRect(
+            x: canvasRect.maxX - 22, y: thumbY - 10,
+            width: 22, height: min(canvasRect.height, thumbH + 20))
+        let indicatorVisible = CACurrentMediaTime() < scrollIndicatorVisibleUntil
+        scrollbarGrabStrip.isHidden = !indicatorVisible
+        scrollbarGrabStrip.isUserInteractionEnabled = indicatorVisible
     }
 
     /// V200 (#2): the old code called `flashScrollIndicators()` on EVERY drag delta — dozens of
@@ -20703,9 +20781,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               fingerScrollView.contentSize.height * fingerScrollView.zoomScale >
                 fingerScrollView.bounds.height + 2 else { return }
         let now = CACurrentMediaTime()
-        if !immediate, now - lastScrollIndicatorFlashAt < 0.4 { return }
+        if !immediate, now - lastScrollIndicatorFlashAt < 0.4 {
+            // V201 (#2): even throttled flashes extend the visibility window + keep the
+            // grab strip glued to the thumb band.
+            scrollIndicatorVisibleUntil = max(scrollIndicatorVisibleUntil, now + 3.2)
+            updateScrollbarGrabStripFrame()
+            return
+        }
         lastScrollIndicatorFlashAt = now
+        scrollIndicatorVisibleUntil = now + 3.2
         fingerScrollView.flashScrollIndicators()
+        updateScrollbarGrabStripFrame()
     }
 
     private func applyOwnedFrame(offset: CGPoint, zoom scale: CGFloat) {
@@ -30107,25 +30193,78 @@ private final class ScrollbarGrabStripView: UIView {
     var onDragDelta: ((CGFloat) -> Void)?
     var onDragEnd: (() -> Void)?
     private var lastY: CGFloat = 0
+    /// V201 (#2): the Apple-style THICK indicator capsule shown while the strip is held —
+    /// the native 3-px indicator stays visible underneath, so holding reads as
+    /// "die Scrollbar wird dicker" and can never blink away mid-drag.
+    private let holdCapsule = UIView()
+    private var holdFadeWork: DispatchWorkItem?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        holdCapsule.backgroundColor = UIColor.label.withAlphaComponent(0.45)
+        holdCapsule.layer.cornerRadius = 5
+        holdCapsule.layer.cornerCurve = .continuous
+        holdCapsule.isUserInteractionEnabled = false
+        holdCapsule.alpha = 0
+        addSubview(holdCapsule)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(frame:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if holdCapsule.alpha > 0.01 {
+            holdCapsule.frame = CGRect(x: bounds.width - 12, y: holdCapsule.frame.minY,
+                                       width: 10, height: holdCapsule.frame.height)
+        }
+    }
+
+    private func showHoldCapsule(at y: CGFloat) {
+        holdFadeWork?.cancel()
+        holdFadeWork = nil
+        let thumbH = max(48, bounds.height * 0.28)
+        let clamped = max(0, min(bounds.height - thumbH, y - thumbH * 0.5))
+        holdCapsule.frame = CGRect(x: bounds.width - 12, y: clamped, width: 10, height: thumbH)
+        if holdCapsule.alpha < 0.01 {
+            UIView.animate(withDuration: 0.12, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.holdCapsule.alpha = 1
+            }
+        }
+    }
+
+    private func hideHoldCapsule() {
+        let work = DispatchWorkItem { [weak self] in
+            UIView.animate(withDuration: 0.32, delay: 0, options: [.beginFromCurrentState]) {
+                self?.holdCapsule.alpha = 0
+            }
+        }
+        holdFadeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = touches.first else { return }
         lastY = touch.location(in: self).y
+        showHoldCapsule(at: lastY)
         onDragStart?()
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = touches.first else { return }
         let y = touch.location(in: self).y
+        showHoldCapsule(at: y)
         onDragDelta?(y - lastY)
         lastY = y
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        hideHoldCapsule()
         onDragEnd?()
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        hideHoldCapsule()
         onDragEnd?()
     }
 }
@@ -36844,12 +36983,18 @@ extension NotebookView: UITextViewDelegate {
             cache.warmUp(id: assetID, maxPixel: 2048) // .screen class
         }
         if isSidebarOpen {
+            // V201 (#1): each template is warmed ONCE per document (thumb class) instead of
+            // re-walking every page on every scroll frame (lock + queue churn while scrolling).
             for idx in 0..<pages.count {
-                guard let assetID = pages[idx].template.importedImageID else { continue }
+                guard let assetID = pages[idx].template.importedImageID,
+                      !warmedThumbTemplateIDs.contains(assetID) else { continue }
+                warmedThumbTemplateIDs.insert(assetID)
                 cache.warmUp(id: assetID, maxPixel: 640) // .thumb class
             }
         }
     }
+    /// V201 (#1): thumb-class templates already warmed for this document (see above).
+    private var warmedThumbTemplateIDs = Set<UUID>()
 
     /// V197 (#5): swaps a freshly loaded page's content in. Ink the user drew on the stub before
     /// it arrived stays ON TOP of the loaded content, and such merges are re-marked dirty so the

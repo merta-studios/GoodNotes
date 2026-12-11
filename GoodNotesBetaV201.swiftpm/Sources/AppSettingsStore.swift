@@ -354,7 +354,10 @@ final class AppSettingsStore {
             if clamped != pencilHoverRevealDelayIndex { pencilHoverRevealDelayIndex = clamped; return }
             guard oldValue != pencilHoverRevealDelayIndex else { return }
             defaults.set(pencilHoverRevealDelayIndex, forKey: Keys.pencilHoverRevealDelayIndex)
-            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+            // V201 (#7): deliberately NO `didChangeNotification` — the continuous slider
+            // posted one per snap, the settings panel rebuilt itself mid-drag and the
+            // `syncFromStore` round-trip yanked the knob ("springt bei jedem Einrasten
+            // kurz weg"). Consumers read this value lazily at hover time.
         }
     }
 

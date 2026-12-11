@@ -291,11 +291,11 @@ final class PageRenderCache {
         q.maxConcurrentOperationCount = 2
         return q
     }()
-    private var inFlightOperations: [Int: Operation] = [:]
-    /// V109 (#4): Tracks active in-flight `(pageIndex, revision, bucketWidth, inkOnly)` keys and coalesced
-    /// completions so 120 Hz scroll/zoom updates NEVER cancel & restart identical passive renders.
-    private var inFlightKeys: [Int: CacheKey] = [:]
-    private var inFlightCompletions: [Int: [(UIImage?) -> Void]] = [:]
+    /// V201 (#1): in-flight renders keyed by the FULL `CacheKey` — a quick-bucket pass and
+    /// the full-bucket upgrade of the same page render CONCURRENTLY (queue runs 2 ops) and
+    /// never cancel each other; only identical keys coalesce.
+    private var inFlightOperations: [CacheKey: Operation] = [:]
+    private var inFlightCompletions: [CacheKey: [(UIImage?) -> Void]] = [:]
     private var memoryObserver: NSObjectProtocol?
 
     init(maxEntries: Int = 20) {
@@ -391,10 +391,12 @@ final class PageRenderCache {
     }
 
     func invalidate(pageIndex: Int) {
-        inFlightOperations[pageIndex]?.cancel()
-        inFlightOperations.removeValue(forKey: pageIndex)
-        inFlightKeys.removeValue(forKey: pageIndex)
-        inFlightCompletions.removeValue(forKey: pageIndex)
+        for (key, op) in inFlightOperations
+        where key.documentID == ownerDocumentID && key.pageIndex == pageIndex {
+            op.cancel()
+            inFlightOperations.removeValue(forKey: key)
+            inFlightCompletions.removeValue(forKey: key)
+        }
         let keys = entries.keys.filter {
             $0.documentID == ownerDocumentID && $0.pageIndex == pageIndex
         }
@@ -405,10 +407,12 @@ final class PageRenderCache {
     }
 
     func cancelRender(forPage pageIndex: Int) {
-        inFlightOperations[pageIndex]?.cancel()
-        inFlightOperations.removeValue(forKey: pageIndex)
-        inFlightKeys.removeValue(forKey: pageIndex)
-        inFlightCompletions.removeValue(forKey: pageIndex)
+        for (key, op) in inFlightOperations
+        where key.documentID == ownerDocumentID && key.pageIndex == pageIndex {
+            op.cancel()
+            inFlightOperations.removeValue(forKey: key)
+            inFlightCompletions.removeValue(forKey: key)
+        }
     }
 
     func invalidateAll() {
@@ -418,7 +422,6 @@ final class PageRenderCache {
     func purgeAll() {
         renderQueue.cancelAllOperations()
         inFlightOperations.removeAll()
-        inFlightKeys.removeAll()
         inFlightCompletions.removeAll()
         entries.removeAll()
         lruOrder.removeAll()
@@ -437,16 +440,17 @@ final class PageRenderCache {
             completion(hit)
             return
         }
-        // V109 (#4): If this exact `(pageIndex, revision, bucketWidth, inkOnly)` is already rendering,
-        // coalesce the completion callback instead of canceling and restarting the render loop!
-        if inFlightKeys[pageIndex] == key,
-           let existing = inFlightOperations[pageIndex], !existing.isCancelled {
-            inFlightCompletions[pageIndex, default: []].append(completion)
+        // V109 (#4): If this exact `(pageIndex, revision, bucketWidth, inkOnly)` is already
+        // rendering, coalesce the completion callback instead of restarting the render loop.
+        // V201 (#1): in-flight renders are tracked PER KEY — a same-page request at another
+        // bucket (quick preview + full upgrade) must NEVER cancel the running one. The old
+        // per-page slot cancelled every preview just as the full request arrived, so fast
+        // scrolling kept blanking pages ("Seiten tauchen verzögert auf").
+        if let existing = inFlightOperations[key], !existing.isCancelled {
+            inFlightCompletions[key, default: []].append(completion)
             return
         }
-        inFlightOperations[pageIndex]?.cancel()
-        inFlightKeys[pageIndex] = key
-        inFlightCompletions[pageIndex] = [completion]
+        inFlightCompletions[key] = [completion]
         let op = BlockOperation()
         op.addExecutionBlock { [weak op, weak self] in
             guard let op, !op.isCancelled else { return }
@@ -463,10 +467,9 @@ final class PageRenderCache {
             DispatchQueue.main.async {
                 guard let self, !op.isCancelled else { return }
                 let callbacks: [(UIImage?) -> Void]
-                if self.inFlightOperations[pageIndex] === op {
-                    self.inFlightOperations.removeValue(forKey: pageIndex)
-                    self.inFlightKeys.removeValue(forKey: pageIndex)
-                    callbacks = self.inFlightCompletions.removeValue(forKey: pageIndex) ?? []
+                if self.inFlightOperations[key] === op {
+                    self.inFlightOperations.removeValue(forKey: key)
+                    callbacks = self.inFlightCompletions.removeValue(forKey: key) ?? []
                 } else {
                     callbacks = []
                 }
@@ -482,7 +485,7 @@ final class PageRenderCache {
                 }
             }
         }
-        inFlightOperations[pageIndex] = op
+        inFlightOperations[key] = op
         renderQueue.addOperation(op)
     }
 

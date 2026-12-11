@@ -1087,6 +1087,28 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         modal.presentAnimated()
     }
 
+    /// V201 (#3a/#3e): every menu/overlay open or close (a) re-evaluates each star against
+    /// the overlay's REAL dimmed backdrop ("Sterne passen sich nicht an, während das
+    /// Hauptmenü geöffnet ist") and (b) drops stale grey click backgrounds the moment no
+    /// menu is open any more ("Der Klick-Hintergrund geht weg, sobald das Menü geschlossen
+    /// wird").
+    private func homeOverlaysChanged() {
+        let anyMenuOpen = activeNewPopover != nil || activeFolderMenu != nil ||
+            activeNotebookMenu != nil || activeFilterPopover != nil ||
+            activeFolderModal != nil || activeNotebookModal != nil || activeMoveModal != nil
+        var dimAlpha: CGFloat = 0
+        if let pop = activeNewPopover { dimAlpha = max(dimAlpha, pop.backdropDimAlpha) }
+        let dimmed = dimAlpha > 0.01
+        for cell in cellByID.values {
+            cell.applyMenuOverlayDimming(dimmed, dimAlpha: dimAlpha)
+            if !anyMenuOpen { cell.clearPressedState() }
+        }
+        for cell in docCellByID.values {
+            cell.applyMenuOverlayDimming(dimmed, dimAlpha: dimAlpha)
+            if !anyMenuOpen { cell.clearPressedState() }
+        }
+    }
+
     private func presentNotebookActionMenu(for doc: HomeDocumentItem, anchorView: UIView) {
         dismissPopovers(animated: false)
         let anchor = anchorView.convert(anchorView.bounds, to: self)
@@ -1181,11 +1203,13 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
                 self?.activeNotebookMenuAnchor = nil
             }
             menu?.dismissAnimated()
+            self?.homeOverlaysChanged()
         }
         addSubview(menu)
         activeNotebookMenu = menu
         activeNotebookMenuAnchor = anchorView
         menu.presentAnimated()
+        homeOverlaysChanged()
     }
 
     private func confirmDeleteDocument(id: UUID) {
@@ -1330,11 +1354,13 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
                 self?.activeFolderMenuAnchor = nil
             }
             menu?.dismissAnimated()
+            self?.homeOverlaysChanged()
         }
         addSubview(menu)
         activeFolderMenu = menu
         activeFolderMenuAnchor = anchorView
         menu.presentAnimated()
+        homeOverlaysChanged()
     }
 
     private func confirmDeleteFolder(id: UUID) {
@@ -2191,6 +2217,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
             activeMoveModal = nil
             if animated { m.dismissAnimated {} } else { m.removeFromSuperview() }
         }
+        // V201 (#3a/#3e): stars back to normal + stale grey click backgrounds gone.
+        homeOverlaysChanged()
     }
 
     // MARK: - Actions
@@ -2254,10 +2282,12 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         pop.onDismiss = { [weak self, weak pop] in
             if self?.activeFilterPopover === pop { self?.activeFilterPopover = nil }
             pop?.dismissAnimated()
+            self?.homeOverlaysChanged()
         }
         addSubview(pop)
         activeFilterPopover = pop
         pop.presentAnimated()
+        homeOverlaysChanged()
     }
 
     @objc private func newTapped() {
@@ -2285,10 +2315,12 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         pop.onDismiss = { [weak self, weak pop] in
             if self?.activeNewPopover === pop { self?.activeNewPopover = nil }
             pop?.dismissAnimated()
+            self?.homeOverlaysChanged()
         }
         addSubview(pop)
         activeNewPopover = pop
         pop.presentAnimated()
+        homeOverlaysChanged()
     }
 
     @objc private func settingsTapped() {
@@ -2534,9 +2566,9 @@ private final class HomeLabeledIconButton: UIControl {
         updateState(animated: false)
     }
 
-        /// V200 (#5b): the BUTTON stays exactly the same size ("Sie bleiben alle gleich groß")
-        /// — the click animation lives on the ICON (clearly visible squeeze) plus the grey
-        /// press background. Springy enough to SEE, calm enough for the app.
+        /// V201 (#3d): grey press background AND the button's own size animation — exactly
+        /// the V199 behaviour ("sie werden grau und machen eine Größen-Animation, GENAU
+        /// SO"), restoring the V200 icon-only squeeze.
     private func updateState(animated: Bool) {
         let dark = traitCollection.userInterfaceStyle == .dark
         let bg: UIColor
@@ -2548,17 +2580,15 @@ private final class HomeLabeledIconButton: UIControl {
         } else {
             bg = .clear
         }
-        let sc: CGFloat = isHighlighted ? 0.82 : 1.0
+        let sc: CGFloat = isHighlighted ? 0.96 : 1.0
         let apply = {
             self.highlightLayer.backgroundColor = bg
-            self.transform = .identity
-            self.iconView.transform = CGAffineTransform(scaleX: sc, y: sc)
+            self.transform = CGAffineTransform(scaleX: sc, y: sc)
+            self.iconView.transform = .identity
         }
         if animated {
-            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.24, delay: 0,
-                           usingSpringWithDamping: isHighlighted ? 0.55 : 0.6,
-                           initialSpringVelocity: 0.35,
-                           options: [.beginFromCurrentState, .allowUserInteraction],
+            UIView.animate(withDuration: isHighlighted ? 0.10 : 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut],
                            animations: apply)
         } else {
             apply()
@@ -2666,19 +2696,17 @@ private final class HomeSquareIconButton: UIControl {
         } else {
             bg = .clear
         }
-        // V200 (#5b): BUTTON size never changes ("Sie bleiben alle gleich groß") — the click
-        // animation squeezes the ICON visibly with a short spring + grey press background.
-        let sc: CGFloat = isHighlighted ? 0.82 : 1.0
+        // V201 (#3d): grey press background + the BUTTON's own tiny size animation
+        // (V199 #5f) — "sie werden grau und machen eine Größen-Animation, GENAU SO".
+        let sc: CGFloat = isHighlighted ? 0.95 : 1.0
         let apply = {
             self.highlightLayer.backgroundColor = bg
-            self.transform = .identity
-            self.iconView.transform = CGAffineTransform(scaleX: sc, y: sc)
+            self.transform = CGAffineTransform(scaleX: sc, y: sc)
+            self.iconView.transform = .identity
         }
         if animated {
-            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.24, delay: 0,
-                           usingSpringWithDamping: isHighlighted ? 0.55 : 0.6,
-                           initialSpringVelocity: 0.35,
-                           options: [.beginFromCurrentState, .allowUserInteraction],
+            UIView.animate(withDuration: isHighlighted ? 0.10 : 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut],
                            animations: apply)
         } else {
             apply()
@@ -3167,6 +3195,11 @@ final class ImportModalOverlayView: UIView {
     private let titleLabel = UILabel()
     private let closeButton = GlassCloseButton(frame: .zero)
     private let headerDivider = UIView()
+
+    /// V201 (#3a): the REAL backdrop dim factor (for adaptive star chrome behind the overlay).
+    var backdropDimAlpha: CGFloat {
+        backdropView.backgroundColor?.cgColor.alpha ?? 0
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
