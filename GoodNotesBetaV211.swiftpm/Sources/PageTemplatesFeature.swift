@@ -1083,7 +1083,9 @@ final class PageTemplateStore {
     var insertPosition: PageInsertPosition {
         get {
             let raw = UserDefaults.standard.object(forKey: insertPositionKey) as? Int
-            return raw.flatMap(PageInsertPosition.init(rawValue:)) ?? .afterCurrent
+            let value = raw.flatMap(PageInsertPosition.init(rawValue:)) ?? .afterCurrent
+            // V211 (#4): „Erste Seite" gibt es nicht mehr — alter Persistenzwert → „Nach aktueller".
+            return value == .firstPage ? .afterCurrent : value
         }
         set {
             UserDefaults.standard.set(newValue.rawValue, forKey: insertPositionKey)
@@ -2171,7 +2173,11 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
     private let closeButton = GlassCloseButton(frame: .zero)
 
     // V106 (#17): Genuine native iPadOS Liquid Glass UISegmentedControl (matching PenPalette)
-    private let positionSegmented = UISegmentedControl(items: PageInsertPosition.allCases.map(\.title))
+    // V211 (#4): „Die Option Erste Seite soll von der seitlichen Auswahl entfernt werden,
+    // es soll es nicht geben." — nur Vor/Nach aktueller + Letzte Seite (Indizes 0–2
+    // entsprechen weiterhin den rawValues, da .firstPage (3) hinten steht).
+    private let positionSegmented = UISegmentedControl(
+        items: PageInsertPosition.allCases.filter { $0 != .firstPage }.map(\.title))
 
     // V106 (#17): Smooth horizontal ButtonScrollView (dragging on cards always scrolls!)
     private let recommendedTitleLabel = UILabel()

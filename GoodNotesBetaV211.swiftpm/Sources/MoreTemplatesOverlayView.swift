@@ -459,13 +459,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private var coverModeActive = false
     private var selectedCoverItem: CoverTemplateDescriptor?
     private let paperCoverSegment = UISegmentedControl(items: ["Papier", "Umschlag"])
-    private let paperCoverSlider = UIView()
-    private let segPapierButton = UIButton(type: .custom)
-    private let segUmschlagButton = UIButton(type: .custom)
+
     /// V210 (#8): Träger der seitlichen Auswahl (Papier/Umschlag) — der Slider-Pill
     /// rutscht zwischen beiden Hälften („Rutsch-Animation"). Zuvor waren Slider +
     /// Buttons nur DEKLARIERT (tot) und das System-Segment lag HINTER dem grauen Hero.
-    private let segPillHost = UIView()
 
     // Edit-mode multi-selection state
     private var selectedEditCategoryIDs: Set<String> = []
@@ -805,27 +802,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         // sitzt IM Frame, „darunter" (zwischen Hero und Vorlagen), nicht oben als Extra.
         // V210 (#8): seitliche Auswahl als eigener Sliding-Pill (System-Segment bleibt
         // als State-Halter erhalten, ist aber unsichtbar).
-        segPillHost.backgroundColor = UIColor.black.withAlphaComponent(0.05)
-        segPillHost.layer.cornerRadius = 16
-        segPillHost.layer.cornerCurve = .continuous
-        bodyScrollView.addSubview(segPillHost)
-        paperCoverSlider.backgroundColor = .white
-        paperCoverSlider.layer.cornerRadius = 13.5
-        paperCoverSlider.layer.cornerCurve = .continuous
-        paperCoverSlider.layer.shadowColor = UIColor.black.cgColor
-        paperCoverSlider.layer.shadowOpacity = 0.14
-        paperCoverSlider.layer.shadowRadius = 4
-        paperCoverSlider.layer.shadowOffset = CGSize(width: 0, height: 1.5)
-        segPillHost.addSubview(paperCoverSlider)
-        for (btn, title) in [(segPapierButton, "Papier"), (segUmschlagButton, "Umschlag")] {
-            btn.setTitle(title, for: .normal)
-            btn.titleLabel?.font = AppTheme.futuraDemi(13)
-            btn.setTitleColor(AppTheme.muted, for: .normal)
-            btn.addTarget(self, action: #selector(segPillTapped(_:)), for: .touchUpInside)
-            segPillHost.addSubview(btn)
-        }
-        paperCoverSegment.isHidden = true
+        // V211 (#7): „bei der seitlichen Auswahl … soll es wie alle anderen seitlichen
+        // Auswahlen der App sein — die sind Apple auswahlen" — der Sliding-Pill (V208/V210)
+        // ist WEG; sichtbar ist das Apple-UISegmentedControl.
         paperCoverSegment.selectedSegmentIndex = 0
+        paperCoverSegment.isHidden = false
         paperCoverSegment.addTarget(self, action: #selector(segmentChanged),
                                     for: .valueChanged)
         updateSegmentChrome()
@@ -1842,7 +1823,6 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private func updateSegmentChrome() {
         paperCoverSegment.selectedSegmentIndex = coverModeActive ? 1 : 0
-        slideSegPill()
         // V206 (#6): Titel wechseln MIT dem Modus — „Papier Vorlagen"/„Umschlag Vorlagen".
         templatesTitleLabel.text = coverModeActive ? "Umschlag Vorlagen" : "Papier Vorlagen"
         if isEmbeddedInModal, mode == .browse {
@@ -1854,43 +1834,13 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         setCoverMode(paperCoverSegment.selectedSegmentIndex == 1, animated: true)
     }
 
-    /// V210 (#8): der weiße Pill gleitet zwischen den Hälften („Rutsch-Animation").
-    private func slideSegPill(animated: Bool = true) {
-        let halfW = segPillHost.bounds.width * 0.5
-        guard halfW > 1 else { return }
-        let targetX: CGFloat = coverModeActive ? halfW : 0
-        let apply = {
-            var f = self.paperCoverSlider.frame
-            if f.height < 1 {
-                f = CGRect(x: targetX, y: 2.5, width: halfW, height: self.segPillHost.bounds.height - 5)
-            } else {
-                f.origin.x = targetX
-                f.size.width = halfW
-            }
-            self.paperCoverSlider.frame = f
-            self.segPapierButton.setTitleColor(self.coverModeActive ? AppTheme.muted : AppTheme.ink, for: .normal)
-            self.segUmschlagButton.setTitleColor(self.coverModeActive ? AppTheme.ink : AppTheme.muted, for: .normal)
-        }
-        if animated {
-            UIView.animate(withDuration: 0.28, delay: 0,
-                           options: [.beginFromCurrentState, .curveEaseInOut], animations: apply)
-        } else {
-            apply()
-        }
-    }
-
-    /// V210 (#8): Tap auf die seitliche Auswahl.
-    @objc private func segPillTapped(_ sender: UIButton) {
-        let cover = (sender === segUmschlagButton)
-        guard cover != coverModeActive else { return }
-        setCoverMode(cover, animated: true)
-    }
-
     /// Slides between the "Papier" and "Umschlag" pages (hero + catalog slide horizontally)
     /// while the segmented pill itself glides to its new slot.
     private func setCoverMode(_ cover: Bool, animated: Bool) {
         guard cover != coverModeActive else { return }
-        guard mode == .browse else { return }
+        // V211 (#7): „Das Mehr Vorlagen Fenster und das Vorlage bearbeiten Fenster" — die
+        // seitliche Auswahl gilt in BEIDEN Fenstern.
+        guard mode == .browse || mode == .edit else { return }
         // V204 (#7e): alte Animationen/Transforms NIE liegen lassen — sonst „verrutscht es
         // bis zur nächsten Interaktion".
         templatesLightSection.layer.removeAllAnimations()
@@ -1907,53 +1857,24 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 .flatMap(\.items).first(where: { !$0.isNoCover })
         }
         updateSegmentChrome()
-        let dir: CGFloat = cover ? 1 : -1
         if animated {
-            // V205 (#7g): NIE layoutIfNeeded, während Transforms liegen — Frame-Schreibs auf
-            // transformierten Views korruptieren die Sections („Seite komplett LEER, nichts
-            // erscheint"). Erst/slided NUR transformiert; gelayoutet wird IMMER bei
-            // Transform == .identity.
-            let travel = max(bounds.width, 760)
-            // V207 (#6e): Gleichzeitige Push-Animation OHNE weißes Loch — der alte Stand
-            // liegt als fester Snapshot unter der schiebenden Ebene und blendet beim
-            // Einblenden der neuen Seite sanft aus.
-            let snapHolder = UIView(frame: bodyScrollView.bounds)
-            snapHolder.isUserInteractionEnabled = false
-            if let hs = heroGraySection.snapshotView(afterScreenUpdates: false) {
-                hs.frame = heroGraySection.frame
-                snapHolder.addSubview(hs)
-            }
-            if let ts = templatesLightSection.snapshotView(afterScreenUpdates: false) {
-                ts.frame = templatesLightSection.frame
-                snapHolder.addSubview(ts)
-            }
-            bodyScrollView.insertSubview(snapHolder, belowSubview: heroGraySection)
-            UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseInOut]) {
-                self.templatesLightSection.transform = CGAffineTransform(translationX: -travel * dir, y: 0)
-                self.heroGraySection.transform = CGAffineTransform(translationX: -travel * dir, y: 0)
+            // V211 (#7/#8): „Links und rechts rutsch animierten … schrecklich" — die
+            // Seiten-Wechsel-Animation ist jetzt ein sauberer Überblend-Crossfade
+            // (ausblenden → umbauen → einblenden), kein Slide mit Snapshots.
+            UIView.animate(withDuration: 0.18, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
+                self.templatesLightSection.alpha = 0
+                self.heroGraySection.alpha = 0
             } completion: { _ in
-                self.templatesLightSection.layer.removeAllAnimations()
-                self.heroGraySection.layer.removeAllAnimations()
-                self.templatesLightSection.transform = .identity
-                self.heroGraySection.transform = .identity
                 self.rebuildCategorySections()
                 self.refreshHeroAndSettings(animated: false)
                 self.setNeedsLayout()
                 self.layoutIfNeeded()
-                self.templatesLightSection.transform = CGAffineTransform(translationX: travel * dir, y: 0)
-                self.heroGraySection.transform = CGAffineTransform(translationX: travel * dir, y: 0)
-                UIView.animate(withDuration: 0.38, delay: 0,
+                UIView.animate(withDuration: 0.22, delay: 0,
                                options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
-                    self.templatesLightSection.transform = .identity
-                    self.heroGraySection.transform = .identity
-                    snapHolder.alpha = 0
+                    self.templatesLightSection.alpha = 1
+                    self.heroGraySection.alpha = 1
                 } completion: { _ in
-                    snapHolder.removeFromSuperview()
-                    // V205 (#7g): Abschluss-Zwangszustand — nie in einem Zwischenstand festsitzen.
-                    self.templatesLightSection.layer.removeAllAnimations()
-                    self.heroGraySection.layer.removeAllAnimations()
-                    self.templatesLightSection.transform = .identity
-                    self.heroGraySection.transform = .identity
                     self.templatesLightSection.alpha = 1
                     self.heroGraySection.alpha = 1
                     self.setNeedsLayout()
@@ -2021,7 +1942,16 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             }, for: .touchUpInside)
             entry.headerView.addSubview(entry.renameButton)
 
-            entry.dragHandleButton.isHidden = true
+            // V211 (#8): Drag-Handle EXAKT wie im Papier-Fenster (editierbar sichtbar).
+            let dragCfg = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+            entry.dragHandleButton.setImage(UIImage(systemName: "line.3.horizontal", withConfiguration: dragCfg), for: .normal)
+            entry.dragHandleButton.tintColor = AppTheme.muted
+            entry.dragHandleButton.accessibilityLabel = "Kategorie verschieben"
+            entry.dragHandleButton.isHidden = !editing
+            entry.dragHandleButton.tag = catIdx
+            let catPan = UIPanGestureRecognizer(target: self, action: #selector(handleCategoryDragPan(_:)))
+            entry.dragHandleButton.addGestureRecognizer(catPan)
+            bodyScrollView.panGestureRecognizer.require(toFail: catPan)
             entry.headerView.addSubview(entry.dragHandleButton)
 
             entry.cardsScroll.showsHorizontalScrollIndicator = false
@@ -2029,7 +1959,6 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             entry.cardsScroll.alwaysBounceHorizontal = true
             entry.cardsScroll.delaysContentTouches = true
             entry.cardsScroll.canCancelContentTouches = true
-            entry.cardsScroll.alwaysCancelsControlTracking = true
             entry.containerView.addSubview(entry.cardsScroll)
 
             for cover in covers {
@@ -2055,8 +1984,14 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 } else {
                     card.addAction(UIAction { [weak self] _ in
                         guard let self else { return }
+                        // V211 (#8): „exakt wie das Papierfenster" — Auswahl-Wechsel OHNE
+                        // Full-Rebuild (der war der ruckelige Teil): nur Badges + Hero.
                         self.selectedCoverItem = cover
-                        self.rebuildCategorySections()
+                        for entry in self.categoryEntries {
+                            for c in entry.cards {
+                                c.isSelectedCard = (c.itemID == cover.id.uuidString)
+                            }
+                        }
                         self.refreshHeroAndSettings()
                     }, for: .touchUpInside)
                 }
@@ -2392,6 +2327,12 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                             self.customHeightMM = h
                             self.selectedOrientation = w > h ? .landscape : .portrait
                         }
+                        // V211 (#8): Auswahl-Badge SOFORT (vorher erst beim nächsten Rebuild).
+                        for entry in self.categoryEntries {
+                            for c in entry.cards {
+                                c.isSelectedCard = (c.itemID == item.id)
+                            }
+                        }
                         self.refreshHeroAndSettings()
                     }
                 }, for: .touchUpInside)
@@ -2593,7 +2534,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 }
             }
             if targetIdx != activeIdx {
-                PageTemplateStore.shared.moveCategory(from: activeIdx, to: targetIdx)
+                if coverModeActive {
+                    CoverTemplateStore.shared.moveCategory(from: activeIdx, to: targetIdx)
+                } else {
+                    PageTemplateStore.shared.moveCategory(from: activeIdx, to: targetIdx)
+                }
                 let moved = categoryEntries.remove(at: activeIdx)
                 categoryEntries.insert(moved, at: targetIdx)
                 for (i, e) in categoryEntries.enumerated() { e.dragHandleButton.tag = i }
@@ -3094,31 +3039,18 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         // V207 (#6d): Segment so NAH WIE MÖGLICH NACH UNTEN Richtung Mitte — an den
         // unteren Rand des grauen Frames („ist es zu hoch … das sollte so nah wie möglich
         // nach unten Richtung Mitte"). Kein segShift mehr, die Inhalte rücken hoch.
-        let segNowVisible = (mode == .browse) && !isEmbeddedInModal
-        // V210 (#8): das System-Segment bleibt State-Halter und ist immer unsichtbar —
-        // die sichtbare Auswahl ist der Sliding-Pill (`segPillHost`).
-        paperCoverSegment.isHidden = true
+        // V211 (#7): Apple-UISegmentedControl ÜBER „Papier" und „Papier Einstellungen"
+        // („nicht darunter") — in BEIDEN Fenstern (Mehr Vorlagen + Vorlage bearbeiten).
+        let segNowVisible = !isEmbeddedInModal
+        paperCoverSegment.isHidden = !segNowVisible
         let segH2: CGFloat = 32
-        let segShift: CGFloat = 0
+        var segShift: CGFloat = 0
         if segNowVisible {
             let segW2: CGFloat = min(300, panelW - sidePad * 2)
-            let grayHForSeg: CGFloat = panelW < 520 ? 564 : 382
-            paperCoverSegment.frame = CGRect(x: round((panelW - segW2) * 0.5),
-                                             y: grayHForSeg - segH2 - 14,
+            paperCoverSegment.frame = CGRect(x: round((panelW - segW2) * 0.5), y: 14,
                                              width: segW2, height: segH2)
-            // V210 (#8): „fehlt die seitliche Auswahl" — der Pill-Host liegt bis hier NUR
-            // unter den Sections (heroGraySection/templatesLightSection sind später
-            // addiert) = unsichtbar. Jetzt: Host an dieselbe Stelle + INNERES Layout.
-            segPillHost.frame = paperCoverSegment.frame
-            let halfW = segPillHost.bounds.width * 0.5
-            segPapierButton.frame = CGRect(x: 0, y: 0, width: halfW, height: segH2)
-            segUmschlagButton.frame = CGRect(x: halfW, y: 0, width: halfW, height: segH2)
-            slideSegPill(animated: false)
-            bodyScrollView.bringSubviewToFront(segPillHost)
-        } else {
-            segPillHost.isHidden = true
+            segShift = 14 + segH2 + 12
         }
-        if segNowVisible { segPillHost.isHidden = false }
         let heroShift: CGFloat = 0
 
         // --- Upper Gray Section (Browse Mode Only) ---
@@ -3165,7 +3097,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                                                y: round(settingsBandTop + (settingsBandH - 28) * 0.5),
                                                width: panelW - sidePad * 2, height: 28)
                 noSettingsLabel.alpha = isCustomItem ? 1 : 0
-                settingsCaptionLabel.frame = CGRect(x: sidePad + 4, y: setY,
+                // V211 (#7): „Papier und Papier Einstellungen zentriert" — beide Captions
+                // zentriert (vorher war „Papier Einstellungen:" linksbündig + versetzt).
+                settingsCaptionLabel.frame = CGRect(x: sidePad, y: setY,
                                                     width: panelW - sidePad * 2,
                                                     height: isCustomItem ? 0 : 18)
                 settingsCaptionLabel.alpha = isCustomItem ? 0 : 1
@@ -3191,7 +3125,12 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 let previewBoxW = min(176, leftColW - 24)
                 let previewBoxH: CGFloat = 204
                 let leftBlockH: CGFloat = 20 + 8 + previewBoxH + 10 + 18
-                let leftTopY = round((grayH - leftBlockH) * 0.5) + segShift
+                // V211 (#7): „denk dran dass Papier und Papier Einstellungen zentriert auf
+                // der selben Höhe sind" — BEIDE Captions auf SELBEM y, jeweils zentriert
+                // über ihrer Spalte (vorher war jede Spalte für sich vertikal zentriert).
+                let rightBlockH: CGFloat = max(28, 22 + rowsTotalH)
+                let capY = segShift + round((grayH - segShift - max(leftBlockH, rightBlockH)) * 0.5)
+                let leftTopY = capY
                 heroTopCaptionLabel.frame = CGRect(x: sidePad, y: leftTopY, width: leftColW, height: 20)
                 let previewArea = CGRect(
                     x: sidePad + (leftColW - previewBoxW) * 0.5,
@@ -3206,9 +3145,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 noSettingsLabel.frame = CGRect(x: rightX, y: round((grayH - 28) * 0.5), width: rightW, height: 28)
                 noSettingsLabel.alpha = isCustomItem ? 1 : 0
                 let settingsBlockH = isCustomItem ? 0 : (22 + rowsTotalH)
-                let rightTopY = round((grayH - settingsBlockH) * 0.5) + segShift
-                settingsCaptionLabel.frame = CGRect(x: rightX + 6, y: rightTopY,
-                                                    width: rightW - 6,
+                let rightTopY = capY
+                settingsCaptionLabel.frame = CGRect(x: rightX, y: rightTopY,
+                                                    width: rightW,
                                                     height: isCustomItem ? 0 : 18)
                 settingsCaptionLabel.alpha = isCustomItem ? 0 : 1
                 layoutSettingsGroup(x: rightX, y: rightTopY + (isCustomItem ? 0 : 22),

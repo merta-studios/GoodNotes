@@ -28,9 +28,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// V99 (#7) / V103 (#15) / V105 (#22) / V109 (#11, #12): Active in-view full-screen modal overlay.
     private var activeModalOverlay: UIView? {
-        // V210 (#5): „wenn man mit dem Fenster interagiert … soll man dahinter nichts
-        // machen können" — das Weltkugel-Fenster ist modal (wie die großen Overlays).
-        if let v = globeWindow, v.superview != nil { return v }
         if let v = settingsModalOverlay, v.superview != nil { return v }
         if let v = exportModalOverlay, v.superview != nil { return v }
         if let v = pagesWindowOverlay, v.superview != nil { return v }
@@ -145,16 +142,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let localBubble = penBubble.convert(point, from: self)
             return penBubble.hitTest(localBubble, with: event) ?? penBubble
         }
-        // V210 (#5): Lasso-Bar + Squeeze-Bar + Bar 3 liegen ÜBER dem modalen Weltkugel-
-        // Fenster und bleiben bedienbar (analog zur penBubble-Ausnahme unten).
-        if globeWindow != nil {
-            for v in [selectionBar as UIView, squeezeRing, floatingBar, barContainer] {
-                if !v.isHidden, v.alpha > 0.01, v.frame.contains(point) {
-                    let localBar = v.convert(point, from: self)
-                    return v.hitTest(localBar, with: event) ?? v
-                }
-            }
-        }
+        // V211 (#5): KEINE Sonder-Routings fürs Weltkugel-Fenster mehr — die Z-Ordnung
+        // (Fenster über Bar 3 & Co., nur Lasso-Bar + Squeeze-Bar darüber) regelt die
+        // Treffer natürlicher UIKit-Ordnung: nichts dahinter reagiert, außerhalb bleibt
+        // ALLES bedienbar.
         // V99 (#7): While a large modal overlay is open, route ALL hit-tests exclusively
         // inside that modal so ZERO background bars, tools, or canvas can respond.
         if let modal = activeModalOverlay {
@@ -2814,7 +2805,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.isOpaque = false
         fingerScrollView.contentInsetAdjustmentBehavior = .never
         fingerScrollView.showsHorizontalScrollIndicator = false
-        fingerScrollView.showsVerticalScrollIndicator = true
+        // V211 (#1): Custom-Scrollbar — nativer Indikator dauerhaft AUS (V210 hatte
+        // dieses Setup versehentlich nicht geschrieben: Thumb war nie im View-Baum =
+        // „Scrollbar gar nicht mehr sichtbar").
+        fingerScrollView.showsVerticalScrollIndicator = false
+        customScrollIndicator.backgroundColor = UIColor.label.withAlphaComponent(0.35)
+        customScrollIndicator.layer.cornerRadius = 2
+        customScrollIndicator.layer.cornerCurve = .continuous
+        customScrollIndicator.alpha = 0
+        customScrollIndicator.isHidden = true
+        addSubview(customScrollIndicator)
+        let indPan = UIPanGestureRecognizer(target: self, action: #selector(handleCustomIndicatorPan(_:)))
+        indPan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
+                                    NSNumber(value: UITouch.TouchType.indirect.rawValue)]
+        indPan.cancelsTouchesInView = true
+        customScrollIndicator.addGestureRecognizer(indPan)
+        customIndicatorPan = indPan
         fingerScrollView.delaysContentTouches = false
         fingerScrollView.clipsToBounds = true
         fingerScrollView.bounces = false
@@ -14290,7 +14296,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             floatingBar.layer.shadowOpacity = 0
             floatingBar.layer.cornerRadius = 0
             compactStickyScroll.contentOffset = .zero
-            removeBar3Strokes() // V209 (#3): im Sticky-Strip ohne eigenen Rahmen
             updateCompactStickyScrollMask()
         } else {
             compactStickyBar3.isHidden = true
@@ -14521,34 +14526,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// Inset-Variante (Pfad um 0,5 versetzt) verbog die Ecken-Optik („ZU VIEL ABRUNDUNG").
     /// Jetzt: EXAKT der Maskenpfad (keine Verschiebung!), Strichbreite 2 — die Maske clippt
     /// die äußere Hälfte weg, übrig bleibt ein 1-pt-Rahmen EXAKT auf der alten Kontur.
-    private var borderedBar3Strokes: [CAShapeLayer] = []
-
-    private func applyBar3Stroke(to view: UIView, path: UIBezierPath) {
-        let stroke: CAShapeLayer
-        if let existing = borderedBar3Strokes.first(where: { $0.superlayer === view.layer }) {
-            stroke = existing
-        } else {
-            stroke = CAShapeLayer()
-            view.layer.addSublayer(stroke)
-            borderedBar3Strokes.append(stroke)
-        }
-        stroke.frame = view.bounds
-        stroke.path = path.cgPath
-        stroke.fillColor = nil
-        stroke.strokeColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
-        stroke.lineWidth = 2 // Maske clippt die äußere Hälfte → exakt 1 pt sichtbar
-    }
-
-    private func removeBar3Strokes() {
-        borderedBar3Strokes.forEach { $0.removeFromSuperlayer() }
-        borderedBar3Strokes.removeAll()
-    }
-
+    /// V211 (#2): „NIMM EXAKT DIE ALTE ABRUNDUNG WIEDER WIE VON UNTEN" — ALLE vier
+    /// Ecken r = 12 wie der untere Rand (keine Schulter-Kontur r = 23 mehr). Der Pfad
+    /// dient als Schatten-Kontur; die Rundung selbst macht `cornerRadius = 12`.
     private func dockedBar3TopClippedPath(size: CGSize) -> UIBezierPath {
         let w = size.width
         let h = size.height
         let r: CGFloat = 12
-        let cr = min(barCornerRadius, min(w / 2, h))
+        let cr = r
         let path = UIBezierPath()
         path.move(to: CGPoint(x: 0, y: cr))
         path.addArc(withCenter: CGPoint(x: cr, y: cr), radius: cr,
@@ -14573,30 +14558,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// BEIDE Balken einfach mit `dockedBar3TopClippedPath` (oben r=23, unten r=12) —
     /// keine Subtraktion, kein Loch, exakt die gewünschte Kontur.
     private func updateBar3CornerClips() {
-        // V210 (#2): EXAKT die alte Abrundung (V208-Maske, unverändert) — „NIMM EXAKT
-        // DIE ALTE ABRUNDUNG WIEDER". Kein Inset, keine Ersatz-Kontur, keine else-Branches.
+        // V211 (#2): „KEINEN grauen Rand mehr in der Abrundung … ZU VIEL ABRUNDUNG …
+        // NIMM EXAKT DIE ALTE ABRUNDUNG WIEDER WIE VON UNTEN" — KEINE Maske (sie fraß
+        // den Rand in den oberen Ecken) und KEIN Stroke-Ersatz (falsche Optik). Jetzt:
+        // `cornerRadius = 12` wie unten, `borderWidth = 1` läuft dadurch durch ALLE
+        // Ecken-Kurven, Schatten auf demselben r=12-Pfad.
         let topDocked = (floatingDock == .top) && !compactStickyActive && !floatingHidden
-        if floatingBar.superview === self, topDocked, floatingBar.bounds.width > 40 {
-            let path = dockedBar3TopClippedPath(size: floatingBar.bounds.size)
-            let mask = CAShapeLayer()
-            mask.frame = floatingBar.bounds
-            mask.path = path.cgPath
-            floatingBar.layer.mask = mask
-            floatingBar.layer.shadowPath = path.cgPath
-            floatingBar.layer.borderWidth = 0 // Rahmen übernimmt der Stroke auf demselben Pfad
-            applyBar3Stroke(to: floatingBar, path: path)
+        guard topDocked else { return }
+        if floatingBar.superview === self, floatingBar.bounds.width > 40 {
+            floatingBar.layer.mask = nil
+            floatingBar.layer.cornerRadius = 12
+            floatingBar.layer.borderWidth = 1
+            floatingBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+            floatingBar.layer.shadowPath = dockedBar3TopClippedPath(size: floatingBar.bounds.size).cgPath
         }
-        if historyBar.superview === self, topDocked, !restoringHistoryBar {
+        if historyBar.superview === self, !restoringHistoryBar {
             let size = historyBar.bounds.size
             if size.width > 20, size.height > 20 {
-                let path = dockedBar3TopClippedPath(size: size)
-                let mask = CAShapeLayer()
-                mask.frame = historyBar.bounds
-                mask.path = path.cgPath
-                historyBar.layer.mask = mask
-                historyBar.layer.shadowPath = path.cgPath
-                historyBar.layer.borderWidth = 0
-                applyBar3Stroke(to: historyBar, path: path)
+                historyBar.layer.mask = nil
+                historyBar.layer.cornerRadius = 12
+                historyBar.layer.borderWidth = 1
+                historyBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+                historyBar.layer.shadowPath = dockedBar3TopClippedPath(size: size).cgPath
             }
         }
     }
@@ -14643,7 +14626,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if edge == .top && !compactStickyActive && !square {
             updateBar3CornerClips()
         } else {
+            // V211 (#2): auch seitlich/unten einheitliche Abrundung + Rand.
             floatingBar.layer.mask = nil
+            floatingBar.layer.cornerRadius = 12
+            if !compactStickyActive {
+                floatingBar.layer.borderWidth = 1
+                floatingBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+            }
             floatingBar.layer.shadowPath = UIBezierPath(roundedRect: floatingBar.bounds,
                 cornerRadius: 12).cgPath
         }
@@ -21046,7 +21035,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var customIndicatorPan: UIPanGestureRecognizer?
     private var customIndicatorPressed = false
     private var customIndicatorDragStartOffsetY: CGFloat = 0
-    private var customIndicatorDragStartThumbY: CGFloat = 0
 
     /// V200 (#2): the old code called `flashScrollIndicators()` on EVERY drag delta — dozens of
     /// times per second. Each call restarts Apple's fade timer, so the indicator stuttered and
@@ -21125,7 +21113,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .began:
             customIndicatorPressed = true
             customIndicatorDragStartOffsetY = fingerScrollView.contentOffset.y
-            customIndicatorDragStartThumbY = customScrollIndicator.frame.minY
             UIView.animate(withDuration: 0.18) {
                 self.customScrollIndicator.backgroundColor = UIColor.label.withAlphaComponent(0.55)
             }
@@ -33613,22 +33600,9 @@ extension NotebookView: UITextViewDelegate {
         if zoomViewPanel.superview === self && zoomOverviewOverlay.superview === self {
             insertSubview(zoomViewPanel, aboveSubview: zoomOverviewOverlay)
         }
-        // V209 (#8c): Weltkugel-Fenster liegt ÜBER dem Canvas, aber UNTER der Lasso-Bar
-        // (selectionBar), Bar 3 & Squeeze-Ring (die canonical chain darüber).
-        if let globe = globeWindow, globe.superview === self {
-            if selectionBar.superview === self {
-                insertSubview(globe, belowSubview: selectionBar)
-            } else if zoomViewPanel.superview === self {
-                insertSubview(globe, aboveSubview: zoomViewPanel)
-            }
-        }
-        // V210 (#1): Custom-Scrollbar-Thumb über dem Canvas/Globe, unter den Bars.
-        if customScrollIndicator.superview === self {
-            if let globe = globeWindow, globe.superview === self {
-                insertSubview(customScrollIndicator, aboveSubview: globe)
-            } else if zoomViewPanel.superview === self {
-                insertSubview(customScrollIndicator, aboveSubview: zoomViewPanel)
-            }
+        // V211 (#5): Custom-Scrollbar-Thumb über dem Canvas.
+        if customScrollIndicator.superview === self, zoomViewPanel.superview === self {
+            insertSubview(customScrollIndicator, aboveSubview: zoomViewPanel)
         }
         if selectionBar.superview === self && zoomViewPanel.superview === self {
             insertSubview(selectionBar, aboveSubview: zoomViewPanel)
@@ -33684,6 +33658,21 @@ extension NotebookView: UITextViewDelegate {
         }
         if hoverOverlay.superview === self {
             bringSubviewToFront(hoverOverlay)
+        }
+        // V211 (#5): Weltkugel-Fenster über ALLES (auch Bar 3 — „interagiert immer noch
+        // mit Sachen dahinter wie zum Beispiel Bar 3"), harte Ausnahme DARÜBER nur:
+        // Lasso-Bar + Apple-Pencil-Squeeze-Bar (V206-Spezifikation) + der Scroll-Thumb.
+        if let globe = globeWindow, globe.superview === self {
+            bringSubviewToFront(globe)
+            if customScrollIndicator.superview === self {
+                bringSubviewToFront(customScrollIndicator)
+            }
+            if selectionBar.superview === self {
+                bringSubviewToFront(selectionBar)
+            }
+            if squeezeRing.superview === self {
+                bringSubviewToFront(squeezeRing)
+            }
         }
         // V207 (#4): Biss-Clips nach jeder Z-Order-Heilung erneuern.
         updateBar3CornerClips()

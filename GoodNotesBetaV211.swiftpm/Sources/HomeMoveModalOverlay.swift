@@ -1023,7 +1023,9 @@ final class MoveTreeRowControl: UIControl {
 
 /// V202 (#5a): tree scroll view that may cancel row-control touches for scrolling
 /// (same pattern as `ButtonScrollView`/`ColorScrollView`).
-private final class MoveTreeScrollView: UIScrollView {
+// V211 (#3): `internal` — wird auch vom Import-Fenster genutzt (Scrollen auf
+/// UIControl-Zeilen: `touchesShouldCancel` = true, sonst frisst die Zeile die Geste).
+final class MoveTreeScrollView: UIScrollView {
     override func touchesShouldCancel(in view: UIView) -> Bool {
         if view is UIControl { return true }
         return super.touchesShouldCancel(in: view)

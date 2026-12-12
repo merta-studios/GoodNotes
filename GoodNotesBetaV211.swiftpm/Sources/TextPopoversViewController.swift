@@ -5424,6 +5424,9 @@ final class SettingsModalOverlayView: UIView {
         case stylusTools
         case language
         case help
+        /// V211 (#6): „Papierkorb INS Einstellungen-Fenster integriert" — eigene Route
+        /// mit Rechts-nach-links-Slide wie alle Settings-Untermenüs.
+        case trash
         case templatesManage
         /// V210 (#6): „Besondere Funktionen" → „Eigene Handschrift" (leeres Untermenü).
         case ownHandwriting
@@ -5444,6 +5447,7 @@ final class SettingsModalOverlayView: UIView {
             case .stylusTools: return "Stiftwerkzeuge"
             case .language: return "Sprache"
             case .help: return "Hilfe"
+            case .trash: return "Papierkorb"
             case .templatesManage: return "Vorlagen verwalten"
             case .ownHandwriting: return "Eigene Handschrift"
             }
@@ -5487,6 +5491,8 @@ final class SettingsModalOverlayView: UIView {
     private let specialSectionLabel = UILabel()
     private let ownHandwritingButton = RoundedActionButton(frame: .zero)
     private let trashButton = RoundedActionButton(frame: .zero)
+    private let rootDividerTrash = UIView()
+    private let trashContentView = TrashWindowView(frame: .zero)
     private let handwritingScroll = BubbleScrollView()
     private let handwritingDescriptionLabel = UILabel()
     private let rootHelpButton = RoundedActionButton(frame: .zero)
@@ -5981,6 +5987,8 @@ final class SettingsModalOverlayView: UIView {
 
         rootDivider2.backgroundColor = AppTheme.border
         rootScroll.addSubview(rootDivider2)
+        rootDividerTrash.backgroundColor = AppTheme.border
+        rootScroll.addSubview(rootDividerTrash)
 
         configureGroupedButton(rootLanguageButton,
                                title: "Sprache",
@@ -7115,6 +7123,7 @@ final class SettingsModalOverlayView: UIView {
         case .stylusTools: return stylusToolsScroll
         case .language: return languageScroll
         case .help: return helpScroll
+        case .trash: return trashContentView
         case .templatesManage: return templatesManageScroll
         case .ownHandwriting: return handwritingScroll
         }
@@ -7239,6 +7248,11 @@ final class SettingsModalOverlayView: UIView {
             }
         }
 
+        // V211 (#6): Papierkorb-Seite liegt flach im Viewport (eigener Raster-Scroll).
+        if trashContentView.transform == .identity {
+            trashContentView.frame = bounds
+        }
+
         // Root
         rootDocEditButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
         rootDivider1.frame = CGRect(x: pad, y: 20 + rowH - 0.5, width: listW, height: 0.6)
@@ -7259,6 +7273,8 @@ final class SettingsModalOverlayView: UIView {
                                              width: max(40, listW - 24), height: 18)
         let trashY = rootOtherSectionLabel.frame.maxY + 8
         trashButton.setRestingFrame(CGRect(x: pad, y: trashY, width: listW, height: rowH))
+        // V211 (#6): „zwischen Papierkorb und Hilfe ist keine Trennlinie" — jetzt da.
+        rootDividerTrash.frame = CGRect(x: pad, y: trashY + rowH - 0.5, width: listW, height: 0.6)
         let helpY = trashY + rowH
         rootHelpButton.setRestingFrame(CGRect(x: pad, y: helpY, width: listW, height: rowH))
         rootScroll.contentSize = CGSize(width: w, height: max(h + 1, helpY + rowH + 24))
@@ -7708,11 +7724,11 @@ final class SettingsModalOverlayView: UIView {
         navigate(to: .ownHandwriting, forward: true)
     }
 
-    /// V210 (#6): Papierkorb-Fenster (Raster gelöschter Seiten + Aktionen).
+    /// V211 (#6): „Papierkorb ins Einstellungen-Fenster integriert, KEIN eigenes Fenster
+    /// — mit Rechts-nach-links-Rutschanimation" — normale Settings-Route.
     @objc private func openTrashWindow(_ sender: RoundedActionButton) {
         onInteraction?(sender, sender.wasPressedByPencil)
-        // `view` referenziert hier die `view(for:)`-METHODE — das Overlay selbst nehmen.
-        _ = TrashWindowView.present(in: self)
+        navigate(to: .trash, forward: true)
     }
 
     @objc private func languageGermanTapped(_ sender: RoundedActionButton) {
