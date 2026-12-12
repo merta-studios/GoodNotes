@@ -83,7 +83,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
 
     /// V208 (#9b): Der Drag-Bereich = das Feld oben links neben dem ✕ (obere Leiste links
     /// vom Close-Button). Touches anderswo (Inhalt, Karte, Greifer) ziehen das Fenster nicht.
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is UIPanGestureRecognizer, gestureRecognizer.view === self {
             let pt = gestureRecognizer.location(in: self)
             let closeSide: CGFloat = 30
@@ -91,7 +91,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
             let dragZone = CGRect(x: 0, y: 0, width: max(0, closeMinX - 4), height: 46)
             return dragZone.contains(pt)
         }
-        return true
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
     // MARK: - Lifecycle
