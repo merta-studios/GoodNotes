@@ -524,16 +524,16 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
             ? UIColor(white: 0.78, alpha: 1.0)
             : UIColor(white: 0.36, alpha: 1.0)
 
-        // V207 (#9): echtes Blattwerk-Lupe-Icon. `compatibleWith: nil` (wie die Bar-2-Icons,
-        // die funktionieren) — mit `compatibleWith: traitCollection` lief der Lookup zur
-        // Init-Zeit ins Leere und der APPLE-Fallback erschien („immer noch ein Apple Icon").
-        // KEIN Apple-Symbol mehr: erst Farbvarianten, dann Notfall-Grün-Lupe.
-        let searchAsset = dark ? "B04LupeSearchWhite" : "B04LupeSearchBlack"
-        searchIconView.image = (UIImage(named: searchAsset, in: .module, compatibleWith: nil)
-            ?? UIImage(named: "B04LupeSearchGreen", in: .module, compatibleWith: nil)
-            ?? UIImage(named: "B04LupeSearchBlack", in: .module, compatibleWith: nil))?
+        // V209 (#7): „IMMER NOCH ein Apple Icon!!! IMMER NOCH NICHT!" — das schwarze
+        // Ring-Icon wirkte generisch/Apple-artig und war der EINZIGE nicht-grüne Pill-Icon.
+        // Jetzt IMMER die grüne Blattwerk-Lupe `B04LupeSearchGreen` (identisch mit dem
+        // Compact-Suchbutton) mit Fallback-Kette — wie ALLE anderen Pill-Icons (grün),
+        // volle Deckkraft statt 56 %-Auswaschung.
+        searchIconView.image = (UIImage(named: "B04LupeSearchGreen", in: .module, compatibleWith: nil)
+            ?? UIImage(named: "B04LupeSearchBlack", in: .module, compatibleWith: nil)
+            ?? UIImage(named: "B04LupeSearchWhite", in: .module, compatibleWith: nil))?
             .withRenderingMode(.alwaysOriginal)
-        searchIconView.alpha = dark ? 0.78 : 0.56
+        searchIconView.alpha = 1.0
         searchField.textColor = dark ? UIColor(white: 0.96, alpha: 1.0) : UIColor(white: 0.11, alpha: 1.0)
         searchField.tintColor = AppTheme.penSelection
         searchField.attributedPlaceholder = NSAttributedString(
@@ -1657,7 +1657,9 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
 
         let totalStripW = searchW + pillGap + selW + pillGap + filW + pillGap + newW
         toolbarScrollView.frame = CGRect(x: stripX, y: 0, width: stripAvailW, height: pillH)
-        let startOffsetX: CGFloat = 0
+        // V209 (#4): „mach sie wieder RECHTS … in der Nähe vom Plus" — rechter Anker
+        // (V208 hatte fälschlich links verankert). Bei Platzmangel links + scrollen.
+        let startOffsetX: CGFloat = max(0, stripAvailW - totalStripW)
         var cx = startOffsetX
         placePill(searchPillContainer, CGRect(x: cx, y: 0, width: searchW, height: pillH))
         searchGlassView?.frame = searchPillContainer.bounds
@@ -1771,6 +1773,16 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        // V209 (#4): „die Buttons springen … MIT dem Dokument Titel ein Stück nach links
+        // oder rechts" — horizontaler Overscroll/Drift des Haupt-Scrolls verschiebt die
+        // GESAMTE Inhaltszeile. Der Haupt-Scroll läuft NUR vertikal.
+        if scrollView === self.scrollView, scrollView.contentOffset.x != 0 {
+            scrollView.contentOffset.x = 0
+        }
+        if scrollView === toolbarScrollView, !toolbarScrollView.isScrollEnabled,
+           toolbarScrollView.contentOffset.x != 0 {
+            toolbarScrollView.contentOffset.x = 0
+        }
         // Parallax fade slightly or keep pinned cleanly in top-right corner
         if let f = activeFilterPopover {
             f.anchorRect = filterPillContainer.convert(filterPillContainer.bounds, to: self)
@@ -3396,6 +3408,7 @@ final class ImportModalOverlayView: UIView {
     private let insertAsImageButton = ImportSourceOptionRow(title: "Als Bild einfügen",
                                                             assetName: "B06InsertAsImageGreen")
     private let docTreeScroll = UIScrollView()
+    private let headerMaskView = UIView()
     private var docTreeRows: [MoveTreeRowControl] = []
     private var hasMultipleShareItems = false
     private enum Step2TreeKind {
@@ -3461,7 +3474,7 @@ final class ImportModalOverlayView: UIView {
         stepBadge.layer.borderColor = AppTheme.penSelection.cgColor
         stepBadge.layer.cornerRadius = 14
         stepBadge.isUserInteractionEnabled = false
-        panelClip.addSubview(stepBadge)
+        docTreeScroll.addSubview(stepBadge)
         stepBadgeLabel.text = "1"
         stepBadgeLabel.font = AppTheme.futuraDemi(14)
         stepBadgeLabel.textColor = AppTheme.penSelection
@@ -3475,22 +3488,22 @@ final class ImportModalOverlayView: UIView {
         questionLabel.textColor = AppTheme.ink
         questionLabel.textAlignment = .left
         questionLabel.isUserInteractionEnabled = false
-        panelClip.addSubview(questionLabel)
+        docTreeScroll.addSubview(questionLabel)
 
         selectionDivider.backgroundColor = AppTheme.border
         selectionDivider.isUserInteractionEnabled = false
-        panelClip.addSubview(selectionDivider)
+        docTreeScroll.addSubview(selectionDivider)
 
         // V206 (#8): die Typenauswahl IST auswählbar (standardmäßig KEINE Auswahl) —
         // genau ein Typ kann gewählt werden (Radio-Verhalten), Auswahl bleibt Schritt 1.
         currentDocButton.isUserInteractionEnabled = true
         currentDocButton.addTarget(self, action: #selector(importOptionTapped(_:)),
                                    for: .touchUpInside)
-        panelClip.addSubview(currentDocButton)
+        docTreeScroll.addSubview(currentDocButton)
         pickDocButton.isUserInteractionEnabled = true
         pickDocButton.addTarget(self, action: #selector(importOptionTapped(_:)),
                                 for: .touchUpInside)
-        panelClip.addSubview(pickDocButton)
+        docTreeScroll.addSubview(pickDocButton)
         updateImportSelectionChrome()
 
         // V208 (#7): Schritt-2-Elemente (unter der Trennlinie).
@@ -3500,7 +3513,7 @@ final class ImportModalOverlayView: UIView {
         step2Badge.layer.cornerRadius = 14
         step2Badge.isUserInteractionEnabled = false
         step2Badge.isHidden = true
-        panelClip.addSubview(step2Badge)
+        docTreeScroll.addSubview(step2Badge)
         step2BadgeLabel.text = "2"
         step2BadgeLabel.font = AppTheme.futuraDemi(14)
         step2BadgeLabel.textColor = AppTheme.penSelection
@@ -3512,24 +3525,31 @@ final class ImportModalOverlayView: UIView {
         step2QuestionLabel.textAlignment = .left
         step2QuestionLabel.isUserInteractionEnabled = false
         step2QuestionLabel.isHidden = true
-        panelClip.addSubview(step2QuestionLabel)
+        docTreeScroll.addSubview(step2QuestionLabel)
 
         insertAsPageButton.isUserInteractionEnabled = true
         insertAsPageButton.addTarget(self, action: #selector(insertTypeTapped(_:)),
                                      for: .touchUpInside)
         insertAsPageButton.isHidden = true
-        panelClip.addSubview(insertAsPageButton)
+        docTreeScroll.addSubview(insertAsPageButton)
         insertAsImageButton.isUserInteractionEnabled = true
         insertAsImageButton.addTarget(self, action: #selector(insertTypeTapped(_:)),
                                       for: .touchUpInside)
         insertAsImageButton.isHidden = true
-        panelClip.addSubview(insertAsImageButton)
+        docTreeScroll.addSubview(insertAsImageButton)
 
+        // V209 (#6d): „wenn man scrollt soll sich das FENSTER bewegen und nicht die
+        // Dokumente" — der Scroll trägt jetzt den GESAMTEN Fensterinhalt (Schritt 1 + 2);
+        // alles bewegt sich gemeinsam. Über dem Scroll liegt eine opake Kopf-Maske.
         docTreeScroll.showsVerticalScrollIndicator = true
         docTreeScroll.showsHorizontalScrollIndicator = false
         docTreeScroll.backgroundColor = .clear
-        docTreeScroll.isHidden = true
+        docTreeScroll.isScrollEnabled = true
+        docTreeScroll.alwaysBounceVertical = false
+        docTreeScroll.contentInsetAdjustmentBehavior = .never
         panelClip.addSubview(docTreeScroll)
+        headerMaskView.backgroundColor = AppTheme.surface
+        panelClip.addSubview(headerMaskView)
 
         // V204 (#8c): Apple-Lade-Spinner mittig während der Share-Inhalt-Analyse.
         activitySpinner.color = AppTheme.ink
@@ -3600,11 +3620,13 @@ final class ImportModalOverlayView: UIView {
     private func updateStep2() {
         let selCurrent = currentDocButton.isSelectedMode
         let selPick = pickDocButton.isSelectedMode
+        let wasStep2Visible = !step2Badge.isHidden
         step2Badge.isHidden = !(selCurrent || selPick)
         step2QuestionLabel.isHidden = !(selCurrent || selPick)
         insertAsPageButton.isHidden = !selCurrent
         insertAsImageButton.isHidden = !selCurrent
-        docTreeScroll.isHidden = !selPick
+        // V209 (#6d): `docTreeScroll` trägt jetzt den Fensterinhalt — er wird NIE versteckt;
+        // im „Dokument auswählen"-Zweig werden die Zeilen ein-/ausgeblendet.
         if selCurrent {
             step2QuestionLabel.text = "Als neue Seite oder als Bild?"
             // V208 (#7d): „Als Bild einfügen" abgedunkelt transparent, wenn der geteilte
@@ -3615,11 +3637,38 @@ final class ImportModalOverlayView: UIView {
                 insertAsImageButton.isSelectedMode = false
                 insertAsPageButton.isSelectedMode = true
             }
+            for row in docTreeRows { row.isHidden = true }
         } else if selPick {
             step2QuestionLabel.text = "Welches Dokument?"
             buildDocTreeIfNeeded()
+            rebuildTreeRows()
+        } else {
+            for row in docTreeRows { row.isHidden = true }
         }
-        setNeedsLayout()
+        // V209 (#6c/„zweiter Schritt soll EINGEBLENDET werden"): Fade-in des zweiten
+        // Schritts statt hartem Auftauchen.
+        let nowStep2Visible = (selCurrent || selPick)
+        if !wasStep2Visible && nowStep2Visible {
+            let fadeViews: [UIView] = [step2Badge, step2QuestionLabel, insertAsPageButton,
+                                       insertAsImageButton]
+            fadeViews.forEach { $0.alpha = 0 }
+            setNeedsLayout()
+            layoutIfNeeded()
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+                fadeViews.forEach { v in
+                    if v === self.insertAsImageButton { return }
+                    v.alpha = 1
+                }
+                if self.insertAsImageButton.alpha < 0.9 {
+                    self.insertAsImageButton.alpha = self.hasMultipleShareItems ? 0.35 : 1.0
+                } else {
+                    self.insertAsImageButton.alpha = 1
+                }
+            }
+        } else {
+            setNeedsLayout()
+        }
     }
 
     private func buildDocTreeIfNeeded() {
@@ -3686,13 +3735,23 @@ final class ImportModalOverlayView: UIView {
         switch treeKind[index] {
         case .root:
             treeExpanded[index].toggle()
-            rebuildTreeRows()
+            animateTreeChange()
         case .folder(let f):
             folderExpandedState[f.id] = !(folderExpandedState[f.id] ?? false)
-            rebuildTreeRows()
+            animateTreeChange()
         case .document(let d):
             selectedDocID = (selectedDocID == d.id) ? nil : d.id
             for (i, row) in docTreeRows.enumerated() { configureTreeRow(row, at: i) }
+        }
+    }
+
+    /// V209 (#6c): Ordner auf-/zuklappen weich animiert (kein hartes Umherfallen der Zeilen).
+    private func animateTreeChange() {
+        rebuildTreeRows()
+        setNeedsLayout()
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
+            self.layoutIfNeeded()
         }
     }
 
@@ -3910,16 +3969,33 @@ final class ImportModalOverlayView: UIView {
             insertAsImageButton.setRestingFrame(CGRect(x: sidePad + optW2 + 14, y: s2ContentY,
                                                        width: optW2, height: optH2))
         }
-        if !docTreeScroll.isHidden {
-            docTreeScroll.frame = CGRect(x: 0, y: s2ContentY, width: side,
-                                         height: max(46, s2Bottom - s2ContentY))
-            var ry: CGFloat = 0
-            for row in docTreeRows where !row.isHidden {
-                row.frame = CGRect(x: 0, y: ry, width: side, height: 46)
-                ry += 46
-            }
-            docTreeScroll.contentSize = CGSize(width: side, height: ry)
+        // V209 (#6b/#6d): Fenster-Inhaltsscroll über die GESAMTE Fläche; Zeilen mit
+        // Randabstand EXAKT wie im Bewegen-Fenster (x 12, w-24, y 8, +2 pt Lücke).
+        docTreeScroll.frame = CGRect(x: 0, y: 0, width: side, height: side)
+        var ry: CGFloat = s2ContentY + 8
+        for row in docTreeRows where !row.isHidden {
+            row.frame = CGRect(x: 12, y: ry, width: max(80, side - 24), height: 46)
+            ry += 46 + 2
         }
+        var contentBottom: CGFloat = divY + 2
+        if !insertAsPageButton.isHidden {
+            contentBottom = max(contentBottom, s2ContentY + 110 + 12)
+        }
+        if !docTreeRows.contains(where: { !$0.isHidden }) {
+            contentBottom = max(contentBottom, s2Y + 28 + 14)
+        } else {
+            contentBottom = max(contentBottom, ry + 10)
+        }
+        docTreeScroll.contentSize = CGSize(width: side, height: contentBottom + 16)
+        // Opake Kopf-Maske: gescrollte Inhalte laufen sauber UNTER dem Titel durch.
+        headerMaskView.frame = CGRect(x: 0, y: 0, width: side, height: headerH)
+        panelClip.bringSubviewToFront(headerMaskView)
+        panelClip.bringSubviewToFront(titleLabel)
+        panelClip.bringSubviewToFront(closeButton)
+        panelClip.bringSubviewToFront(headerDivider)
+        panelClip.bringSubviewToFront(activitySpinner)
+        panelClip.bringSubviewToFront(failureStatusLabel)
+        panelClip.bringSubviewToFront(okayButton)
 
         // V205 (#9c): Fehler-Body EXAKT wie „In Text umwandeln" (layoutStatusPhase):
         // Label-Höhe dynamisch, 22 pt Abstand, Okay min(180)×44 mittig, pad 28.
@@ -4047,6 +4123,12 @@ private final class ImportSourceOptionRow: AccessoryButton {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(title:assetName:)") }
+
+    /// V209 (#6a): „ausgewählte Typen haben IMMER NOCH keinen WEISSEN Text" — die Caption
+    /// blieb bei grüner Auswahl-Fläche dunkel. Bei Auswahl jetzt WEISS wie überall sonst.
+    override var isSelectedMode: Bool {
+        didSet { caption.textColor = isSelectedMode ? .white : AppTheme.ink }
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()

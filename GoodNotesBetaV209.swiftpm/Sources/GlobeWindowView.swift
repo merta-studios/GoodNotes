@@ -97,22 +97,24 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
     // MARK: - Lifecycle
 
     /// Erneute Aktivierung = Ausgangszustand (Position/Größe zurückgesetzt).
-    static func present(in window: UIWindow, reset: Bool) -> GlobeWindowView {
-        if let existing = window.subviews.compactMap({ $0 as? GlobeWindowView }).first {
+    /// V209 (#8c): Das Fenster wird im übergebenen HOST eingehängt (NotebookView), damit
+    /// Lasso-Bar, Bar 3 und Squeeze-Bar darüber liegen können — nicht mehr auf UIWindow-Ebene.
+    static func present(in host: UIView, reset: Bool) -> GlobeWindowView {
+        if let existing = host.subviews.compactMap({ $0 as? GlobeWindowView }).first {
             if reset {
                 existing.frame = existing.initialFrame
                 existing.clampFullyOnScreen()
             }
-            window.bringSubviewToFront(existing)
+            host.bringSubviewToFront(existing)
             return existing
         }
         let view = GlobeWindowView(frame: .zero)
         let size = defaultSize
-        let origin = CGPoint(x: round((window.bounds.width - size.width) * 0.5),
-                             y: round(window.bounds.height * 0.14))
+        let origin = CGPoint(x: round((host.bounds.width - size.width) * 0.5),
+                             y: round(host.bounds.height * 0.14))
         view.frame = CGRect(origin: origin, size: size)
         view.initialFrame = view.frame
-        window.addSubview(view)
+        host.addSubview(view)
         return view
     }
 
