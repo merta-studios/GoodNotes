@@ -4085,7 +4085,6 @@ final class ImportModalOverlayView: UIView {
         step2QuestionLabel.frame = CGRect(x: sidePad + 28 + 12, y: s2Y - 3,
                                           width: max(60, side - sidePad * 2 - 40), height: 34)
         let s2ContentY = s2Y + 28 + 14
-        let s2Bottom = side - 22
         if !insertAsPageButton.isHidden {
             let optH2: CGFloat = 110
             let optW2 = (side - sidePad * 2 - 14) * 0.5

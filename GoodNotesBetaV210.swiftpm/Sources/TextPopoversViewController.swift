@@ -7711,7 +7711,8 @@ final class SettingsModalOverlayView: UIView {
     /// V210 (#6): Papierkorb-Fenster (Raster gelöschter Seiten + Aktionen).
     @objc private func openTrashWindow(_ sender: RoundedActionButton) {
         onInteraction?(sender, sender.wasPressedByPencil)
-        _ = TrashWindowView.present(in: view)
+        // `view` referenziert hier die `view(for:)`-METHODE — das Overlay selbst nehmen.
+        _ = TrashWindowView.present(in: self)
     }
 
     @objc private func languageGermanTapped(_ sender: RoundedActionButton) {

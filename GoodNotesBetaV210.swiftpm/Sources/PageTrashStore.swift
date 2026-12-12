@@ -100,6 +100,7 @@ final class PageTrashStore: @unchecked Sendable {
 
     // MARK: - Wiederherstellen / Bewegen
 
+    @MainActor
     private func ensureDocumentParentExists(_ documentID: UUID) {
         // „wenn der Ordner zum Beispiel nicht mehr existiert kommt die Seite unter
         // ‚Dokumente' hin" — das Notizbuch wandert an die Wurzel.
@@ -111,6 +112,7 @@ final class PageTrashStore: @unchecked Sendable {
         }
     }
 
+    @MainActor
     private func insertPage(_ page: NotebookPage, into documentID: UUID, at index: Int) {
         var pages = DocumentLibraryStore.shared.readPersistedPages(for: documentID) ?? []
         let clamped = min(max(0, index), pages.count)
@@ -126,6 +128,7 @@ final class PageTrashStore: @unchecked Sendable {
     /// Wiederherstellen: Seite zurück ins Ursprungsdokument an den ursprünglichen
     /// Platz. Existiert das Dokument nicht mehr (oder ist selbst im Papierkorb),
     /// wird ein NEUES Notizbuch mit der Seite unter „Dokumente" angelegt.
+    @MainActor
     @discardableResult
     func restore(id: UUID) -> Bool {
         guard let item = self.item(id: id) else { return false }
@@ -147,6 +150,7 @@ final class PageTrashStore: @unchecked Sendable {
     }
 
     /// Bewegen: die gelöschte Seite in ein ANDERES Notizbuch einfügen (an dessen Ende).
+    @MainActor
     @discardableResult
     func move(id: UUID, toDocument targetDocID: UUID) -> Bool {
         guard let item = self.item(id: id) else { return false }
