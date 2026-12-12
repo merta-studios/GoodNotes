@@ -1856,6 +1856,9 @@ final class DocumentLibraryStore: @unchecked Sendable {
         stateLock.unlock()
         if copiedDocumentID == id { copiedDocumentID = nil }
         if changed {
+            // V210 (#6): „wenn man ein Notizbuch löscht werden alle Seiten aus dem
+            // Papierkorb auch gelöscht die zu diesem Notizbuch gehören".
+            PageTrashStore.shared.purgePages(ofDocument: id)
             scheduleSaveIndex()
             postLibraryChanged(sourceWindowID: sourceWindowID, documentID: id)
         }
@@ -1892,6 +1895,11 @@ final class DocumentLibraryStore: @unchecked Sendable {
             }
         }
         stateLock.unlock()
+        // V210 (#6): Ordner-Löschung — Notizbücher aus dem Ordner (inkl. Unterordnern)
+        // landen im Papierkorb; ihre Papierkorb-Seiten werden entfernt.
+        for docID in trashedIDs {
+            PageTrashStore.shared.purgePages(ofDocument: docID)
+        }
         if let cid = copiedDocumentID, trashedIDs.contains(cid) { copiedDocumentID = nil }
         if !trashedIDs.isEmpty {
             scheduleSaveIndex()

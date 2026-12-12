@@ -11,6 +11,11 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
     private static let minSize = CGSize(width: 220, height: 170)
 
     private let contentArea = UIView()
+    /// V210 (#5): Raster-Auswahl im Fenster — quadratische Buttons ohne Icon, Titel
+    /// UNTEN am Button, grau, KEINE Abrundung, heller beim Hovern, noch heller beim
+    /// Klick. Bei zu kleinem Fenster: Liste mit Scrollen.
+    private let gridScroll = UIScrollView()
+    private var gridButtons: [GlobeGridButton] = []
     private let closeButton = UIButton(type: .system)
     private let resizeGrabber = UIView()
     private let grabberGlyph = UIImageView()
@@ -37,9 +42,18 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
         layer.shadowRadius = 5
         layer.shadowOffset = CGSize(width: 0, height: 2)
 
-        // Leerer Inhalt — bewusst nichts app-eigenes.
+        // V210 (#5): Inhalt = Raster-Auswahl (KI-Assistent, YouTube, Web, Ansicht).
         contentArea.backgroundColor = .clear
         addSubview(contentArea)
+        gridScroll.backgroundColor = .clear
+        gridScroll.alwaysBounceVertical = false
+        gridScroll.showsVerticalScrollIndicator = true
+        contentArea.addSubview(gridScroll)
+        for title in ["KI-Assistent", "YouTube", "Web", "Ansicht"] {
+            let btn = GlobeGridButton(title: title)
+            gridScroll.addSubview(btn)
+            gridButtons.append(btn)
+        }
 
         // ✕ oben rechts — quadratisch, weiß-transparenter Klick-Hintergrund, KEIN Glass.
         closeButton.setTitle("✕", for: .normal)
@@ -130,6 +144,26 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
         resizeGrabber.frame = CGRect(x: w - grabberSide - 10, y: h - grabberSide - 10,
                                      width: grabberSide, height: grabberSide)
         grabberGlyph.frame = resizeGrabber.bounds.insetBy(dx: 5, dy: 5)
+
+        // V210 (#5): Raster-Auswahl — breit: 2×2-Raster, zu schmal: einspaltige Liste
+        // mit Scrollen („Wenn das Fenster zu Klein wird zu einer Liste mit Scrollen").
+        gridScroll.frame = CGRect(x: 12, y: 52, width: max(40, w - 24), height: max(40, h - 70))
+        let gw = gridScroll.bounds.width
+        let listMode = gw < 280
+        let cols: CGFloat = listMode ? 1 : 2
+        let spacing: CGFloat = 12
+        let cellW = floor((gw - spacing * (cols - 1)) / cols)
+        let boxSide = listMode ? min(cellW, 64) : cellW
+        let cellH = boxSide + 24
+        for (i, btn) in gridButtons.enumerated() {
+            let col = CGFloat(i % Int(cols))
+            let row = CGFloat(i / Int(cols))
+            btn.frame = CGRect(x: col * (cellW + spacing), y: row * (cellH + spacing),
+                               width: cellW, height: cellH)
+            btn.setBoxSide(boxSide)
+        }
+        let contentH = ceil(CGFloat(gridButtons.count) / cols) * (cellH + spacing) + spacing
+        gridScroll.contentSize = CGSize(width: gw, height: contentH)
     }
 
     // MARK: - Close
@@ -205,5 +239,64 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
         f.origin.y = max(0, min(f.origin.y, superview.bounds.height - f.size.height))
         frame = f
         setNeedsLayout()
+    }
+}
+
+
+// MARK: - V210 (#5): Raster-Button (quadratisch, Titel UNTEN, kein Icon)
+
+final class GlobeGridButton: UIControl {
+    private let box = UIView()
+    private let titleLabel = UILabel()
+    private var boxSide: CGFloat = 0
+    private var isHovering = false
+
+    init(title: String) {
+        super.init(frame: .zero)
+        box.backgroundColor = UIColor(white: 0.30, alpha: 1)
+        box.layer.cornerRadius = 0
+        addSubview(box)
+        titleLabel.text = title
+        titleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+        titleLabel.textColor = UIColor.white.withAlphaComponent(0.88)
+        titleLabel.textAlignment = .center
+        titleLabel.isUserInteractionEnabled = false
+        addSubview(titleLabel)
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    func setBoxSide(_ side: CGFloat) {
+        boxSide = side
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let side = min(boxSide > 1 ? boxSide : bounds.width, bounds.width)
+        box.frame = CGRect(x: (bounds.width - side) * 0.5, y: 0, width: side, height: side)
+        titleLabel.frame = CGRect(x: 0, y: side + 4, width: bounds.width, height: 18)
+    }
+
+    override var isHighlighted: Bool {
+        didSet { refreshShade() }
+    }
+
+    @objc private func handleHover(_ g: UIHoverGestureRecognizer) {
+        switch g.state {
+        case .began, .changed: isHovering = true
+        default: isHovering = false
+        }
+        refreshShade()
+    }
+
+    private func refreshShade() {
+        // grau → heller beim Hovern → noch heller beim Klick.
+        let white: CGFloat = isHighlighted ? 0.48 : (isHovering ? 0.40 : 0.30)
+        UIView.animate(withDuration: 0.12) {
+            self.box.backgroundColor = UIColor(white: white, alpha: 1)
+        }
     }
 }

@@ -9,7 +9,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV209App: App {
+struct GoodNotesBetaV210App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
@@ -306,6 +306,8 @@ private final class NotebookHostViewController: UIViewController {
             self.isTransitioning = false
             self.rootView.isUserInteractionEnabled = true
             self.view.setNeedsLayout()
+            // V210 (#5): Weltkugel-Fenster zurück unter die Bars.
+            self.notebookView.reattachGlobeFromHome()
         }
     }
 
@@ -318,6 +320,9 @@ private final class NotebookHostViewController: UIViewController {
         guard full.width > 1, full.height > 1 else { return }
         isTransitioning = true
         isShowingEditor = false
+        // V210 (#5): „das Fenster verschwindet wenn man zum Home Bildschirm geht fixe
+        // das" — das Weltkugel-Fenster bleibt über dem Home sichtbar.
+        notebookView.detachGlobeForHome(into: view)
 
         homeScreenView.layer.removeAllAnimations()
         editorClipContainer.layer.removeAllAnimations()

@@ -162,7 +162,9 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
 
         // Item 3: Papier
         // V207 (#6b): Schatten NUR am Umschlag — die Papier-Kachel bleibt schattenlos.
-        paperChoiceCard.showsShadow = false
+        // V210 (#7): BEIDE Karten mit grauem Schatten (Vorlagen-Fenster-Werte);
+        // die Papier-Karte rundet links OBEN/UNTEN ab (alle Ecken).
+        paperChoiceCard.roundsAllCorners = true
         paperChoiceCard.addTarget(self, action: #selector(openPaperPicker), for: .touchUpInside)
         summaryContainer.addSubview(paperChoiceCard)
     }
@@ -494,8 +496,17 @@ private final class NotebookChoiceCard: UIControl {
     // „ein Frame dahinter gebacken". Schatten NUR am Umschlag, exakt Home-Werte.
     var showsShadow: Bool = true {
         didSet {
-            previewShadow.layer.shadowOpacity = showsShadow ? 0.24 : 0
+            previewShadow.layer.shadowOpacity = showsShadow ? 0.16 : 0
             setNeedsLayout()
+        }
+    }
+    /// V210 (#7): „Runde das Papier links ab" — die Papier-Karte rundet ALLE Ecken,
+    /// die Umschlag-Karte bleibt rechts-rund (Home-Kachel-Look).
+    var roundsAllCorners: Bool = false {
+        didSet {
+            previewImage.layer.maskedCorners = roundsAllCorners
+                ? [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+                : [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         }
     }
     private let titleLabel = UILabel()
@@ -511,11 +522,12 @@ private final class NotebookChoiceCard: UIControl {
         addSubview(bgCard)
 
         previewShadow.isUserInteractionEnabled = false
-        // V206 (#7): Schatten EXAKT wie die Home-Kacheln (7.5/3.5, radius 8.5, 0.24).
+        // V210 (#7): „grauen Rand und grauen Schatten genau wie im Papier-Vorlagen-Fenster"
+        // — EXAKT die Werte des `heroPreviewShadowWrap` (black 0.16, radius 11, offset 0/4).
         previewShadow.layer.shadowColor = UIColor.black.cgColor
-        previewShadow.layer.shadowOpacity = 0.24
-        previewShadow.layer.shadowRadius = 8.5
-        previewShadow.layer.shadowOffset = CGSize(width: 7.5, height: 3.5)
+        previewShadow.layer.shadowOpacity = 0.16
+        previewShadow.layer.shadowRadius = 11
+        previewShadow.layer.shadowOffset = CGSize(width: 0, height: 4)
         addSubview(previewShadow)
 
         previewImage.contentMode = .scaleToFill
@@ -526,7 +538,7 @@ private final class NotebookChoiceCard: UIControl {
         previewImage.layer.cornerCurve = .continuous
         previewImage.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         previewImage.clipsToBounds = true
-        previewImage.layer.borderWidth = 0.65
+        previewImage.layer.borderWidth = 0.6
         previewImage.layer.borderColor = UIColor.black.withAlphaComponent(0.10).cgColor
         previewShadow.addSubview(previewImage)
 
