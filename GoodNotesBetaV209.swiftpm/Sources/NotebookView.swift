@@ -1910,7 +1910,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         addSubview(barContainer)
         floatingBar.backgroundColor = AppTheme.surface
         floatingBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
-        floatingBar.layer.borderWidth = 1
+        floatingBar.layer.borderWidth = 1 // V209 (#3): unter Top-Maske übernimmt ein Stroke-Layer
         floatingBar.layer.shadowColor = UIColor.black.cgColor
         floatingBar.layer.shadowOpacity = 0.20
         floatingBar.layer.shadowRadius = 12
@@ -2080,7 +2080,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         insertSubview(compactStickyBar3, belowSubview: barContainer)
         historyBar.backgroundColor = AppTheme.surface
         historyBar.layer.borderColor = floatingBar.layer.borderColor
-        historyBar.layer.borderWidth = 1
+        historyBar.layer.borderWidth = 1 // V209 (#3): unter Top-Maske übernimmt ein Stroke-Layer
         historyBar.layer.cornerRadius = 12
         historyBar.layer.shadowColor = UIColor.black.cgColor
         historyBar.layer.shadowOpacity = 0.17
@@ -3463,9 +3463,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V188 (#9): Always slide incoming Bar 3 out from BEHIND Bar 2 (`barContainer`).
             insertSubview(floatingBar, belowSubview: barContainer)
             floatingBar.center = offscreenCenter(for: floatingDock)
+            floatingBar.alpha = 0 // V209 (#4): Fade + Slide lockstep
             UIView.animate(withDuration: 0.26, delay: 0,
                            options: [.curveEaseInOut, .allowUserInteraction]) {
                 self.floatingBar.center = self.dockCenter(self.floatingDock)
+                self.floatingBar.alpha = 1
             } completion: { _ in
                 guard self.floatingVisibilityEpoch == epoch else { return }
                 self.animatingFloatingVisibility = false
@@ -4096,11 +4098,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // A new tool always restores the dock, but its visibility is NOT saved.
         let barWasVisibleBeforeSwitch = !floatingBar.isHidden && !floatingHidden
         if floatingHidden {
-            // V208 (#4): Bar 3 beim Werkzeugwechsel (z. B. von Objekte-/Bild-Werkzeug)
-            // NICHT mehr ohne Animation neu einblenden — der Restore-Path poppte sie
-            // instant rein (`isHidden = false; alpha = 1`). Jetzt über die animierte
-            // Sichtbarkeits-Routine (0.24 s Slide + Fade wie überall sonst).
+            // V208 (#4): Bar 3 beim Werkzeugwechsel über die animierte Sichtbarkeits-Routine.
             setFloatingHidden(false)
+        }
+        // V209 (#4): Vom Objekte-/Bild-Panel blieb die Bar über `isHidden` versteckt
+        // (`floatingHidden` war schon false) — der Slide-in unten lief dann UNSICHTBAR,
+        // und `reconcileBar3Visibility` poppte sie instant rein („OHNE ANIMATION").
+        // Jetzt: sichtbar schalten, alpha 0 — der Slide-in faded lockstep rein.
+        if floatingBar.isHidden, newTool != .lasso, !isTopBarsHidden {
+            floatingBar.isHidden = false
+            floatingBar.alpha = 0
         }
         closePopover(animated: false)
         closePenPanel(animated: true)
@@ -4225,9 +4232,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             floatingBar.layer.removeAllAnimations()
             insertSubview(floatingBar, belowSubview: barContainer)
             floatingBar.center = offscreenCenter(for: floatingDock)
+            floatingBar.alpha = 0 // V209 (#4): Fade + Slide lockstep
             UIView.animate(withDuration: 0.26, delay: 0,
                            options: [.curveEaseInOut, .allowUserInteraction]) {
                 self.floatingBar.center = self.dockCenter(self.floatingDock)
+                self.floatingBar.alpha = 1
             } completion: { _ in
                 guard self.floatingVisibilityEpoch == epoch else { return }
                 self.animatingFloatingVisibility = false
@@ -12355,8 +12364,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             worldSelectedTile.transform = .identity
             return
         }
-        guard let window else { return }
-        let globe = GlobeWindowView.present(in: window, reset: true)
+        // V209 (#8c): Das Fenster lebt jetzt in NOTEBOOK-Hierarchie — so liegen
+        // Lasso-Bar (`selectionBar`), Bar 3 (`floatingBar`) und die Apple-Pencil-Squeeze-Bar
+        // (`squeezeRing`) wieder ÜBER dem Fenster (V206-Ausnahme aufgehoben).
+        let globe = GlobeWindowView.present(in: self, reset: true)
         globe.alpha = 0
         globe.onClose = { [weak self] in
             self?.toggleGlobeWindow()
@@ -12468,7 +12479,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let globeOpen = globeWindow != nil
         // V208 (#9a): das GEFÄRBTE Icon ist der Normalfall („gefärbtes Icon … immer noch
         // schwarz") — nicht nur bei offenem Fenster.
-        let worldName = "B01WorldColor"
+        // V209 (#8): Default-Icon SOFORT zurück auf Schwarz (V208 ließ es „immer farbig");
+        // angeklickt = das echte farbige Repo-Icon `g30-weltkugel-farbe` (BlattwerkIcons G30).
+        let worldName = globeOpen ? "G30WeltkugelColor" : "B01WorldBlack"
         bar2Left[0].setArtwork(UIImage(named: sidebarName, in: .module, compatibleWith: nil))
         bar2Left[1].setArtwork(UIImage(named: "B01SearchBlack", in: .module, compatibleWith: nil))
         bar2Left[2].setArtwork(UIImage(named: worldName, in: .module, compatibleWith: nil))
@@ -14229,6 +14242,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             floatingBar.layer.shadowOpacity = 0
             floatingBar.layer.cornerRadius = 0
             compactStickyScroll.contentOffset = .zero
+            removeBar3Strokes() // V209 (#3): im Sticky-Strip ohne eigenen Rahmen
             updateCompactStickyScrollMask()
         } else {
             compactStickyBar3.isHidden = true
@@ -14256,6 +14270,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             floatingBar.layer.shadowOpacity = 0.20
             configureFloating(square: false, edge: floatingDock)
             floatingBar.center = floatingHidden ? offscreenCenter(for: floatingDock) : dockCenter(floatingDock)
+            updateBar3CornerClips() // V209 (#3): Masken-/Stroke-Zustand nach dem Restore
         }
         enforceCanvasOverlayZOrder()
     }
@@ -14453,6 +14468,34 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V206 (#4): gedockte Bar-3-Form — Rechteck (Ecken 12), die oberen Ecken entlang von
     /// Bar 2s Schulter-Viertelkreisen (r = barCornerRadius) weggeschnitten. So bleiben die
     /// Ecken nie über Bar 2 hinaus sichtbar („unter Bar 2 geclipt", wie Bar 2 unter Bar 1).
+    /// V209 (#3): Rahmen-Layer für maskierte Bars — `layer.borderWidth` wird von der
+    /// Top-Clip-Maske oben abgeschnitten („KEINEN grauen Rand mehr in der Abrundung").
+    private var borderedBar3Strokes: [CAShapeLayer] = []
+
+    private func applyBar3Stroke(to view: UIView, size: CGSize) {
+        let path = dockedBar3TopClippedPath(
+            size: CGSize(width: max(1, size.width - 1), height: max(1, size.height - 1)))
+        path.apply(CGAffineTransform(translationX: 0.5, y: 0.5))
+        let stroke: CAShapeLayer
+        if let existing = borderedBar3Strokes.first(where: { $0.superlayer === view.layer }) {
+            stroke = existing
+        } else {
+            stroke = CAShapeLayer()
+            view.layer.addSublayer(stroke)
+            borderedBar3Strokes.append(stroke)
+        }
+        stroke.frame = view.bounds
+        stroke.path = path.cgPath
+        stroke.fillColor = nil
+        stroke.strokeColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
+        stroke.lineWidth = 1
+    }
+
+    private func removeBar3Strokes() {
+        borderedBar3Strokes.forEach { $0.removeFromSuperlayer() }
+        borderedBar3Strokes.removeAll()
+    }
+
     private func dockedBar3TopClippedPath(size: CGSize) -> UIBezierPath {
         let w = size.width
         let h = size.height
@@ -14490,16 +14533,34 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             mask.path = path.cgPath
             floatingBar.layer.mask = mask
             floatingBar.layer.shadowPath = path.cgPath
+            // V209 (#3): Border folgt der Rundung — als Stroke-Layer AM Maskenpfad.
+            floatingBar.layer.borderWidth = 0
+            applyBar3Stroke(to: floatingBar, size: floatingBar.bounds.size)
+        } else if floatingBar.superview === self {
+            floatingBar.layer.mask = nil
+            floatingBar.layer.borderWidth = 1
+            if let idx = borderedBar3Strokes.firstIndex(where: { $0.superlayer === floatingBar.layer }) {
+                borderedBar3Strokes.remove(at: idx).removeFromSuperlayer()
+            }
         }
         if historyBar.superview === self, topDocked, !restoringHistoryBar {
             let size = historyBar.bounds.size
-            guard size.width > 20, size.height > 20 else { return }
-            let path = dockedBar3TopClippedPath(size: size)
-            let mask = CAShapeLayer()
-            mask.frame = historyBar.bounds
-            mask.path = path.cgPath
-            historyBar.layer.mask = mask
-            historyBar.layer.shadowPath = path.cgPath
+            if size.width > 20, size.height > 20 {
+                let path = dockedBar3TopClippedPath(size: size)
+                let mask = CAShapeLayer()
+                mask.frame = historyBar.bounds
+                mask.path = path.cgPath
+                historyBar.layer.mask = mask
+                historyBar.layer.shadowPath = path.cgPath
+                historyBar.layer.borderWidth = 0
+                applyBar3Stroke(to: historyBar, size: size)
+            }
+        } else if historyBar.superview === self {
+            historyBar.layer.mask = nil
+            historyBar.layer.borderWidth = 1
+            if let idx = borderedBar3Strokes.firstIndex(where: { $0.superlayer === historyBar.layer }) {
+                borderedBar3Strokes.remove(at: idx).removeFromSuperlayer()
+            }
         }
     }
 
@@ -17022,11 +17083,29 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         let show = hasVisibleBar3Content && !isTopBarsHidden && !isReadOnlyMode
-        floatingBar.isHidden = !show
-        floatingBar.alpha = show ? 1 : 0
+        // V209 (#4): Sichtbarkeits-Wechsel werden animiert (Fade + Slide) — ein
+        // instantanes `alpha = show ? 1 : 0` poppte Bar 3 bei Objekt-/Bild→Werkzeug rein.
+        let currentlyVisible = !floatingBar.isHidden && floatingBar.alpha > 0.5
+        guard show != currentlyVisible else {
+            if show { floatingBar.center = dockCenter(floatingDock) }
+            return
+        }
         floatingBar.isUserInteractionEnabled = show
         if show {
-            floatingBar.center = dockCenter(floatingDock)
+            floatingBar.isHidden = false
+            floatingBar.layer.removeAllAnimations()
+            UIView.animate(withDuration: 0.22, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.floatingBar.alpha = 1
+                self.floatingBar.center = self.dockCenter(self.floatingDock)
+            }
+        } else {
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           options: [.beginFromCurrentState]) {
+                self.floatingBar.alpha = 0
+            } completion: { _ in
+                if self.floatingBar.alpha < 0.05 { self.floatingBar.isHidden = true }
+            }
         }
     }
 
@@ -17599,7 +17678,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // ownPan (cancelsTouchesInView = false) kämpfte gegen den Thumb-Drag und
             // verhinderte das Ziehen. Touches im rechten Randband (28 pt) überlassen wir
             // dem nativen Indikator, solange er sichtbar/aktiv ist.
-            if gestureRecognizer === ownedPan, fingerScrollView.showsVerticalScrollIndicator {
+            if gestureRecognizer === ownedPan { // V209 (#1): 28-pt-Band gilt IMMER (auch ohne sichtbare Scrollbar)
                 let band: CGFloat = 28
                 if pt.x >= bounds.width - band, pt.x <= bounds.width + 4 {
                     return false
@@ -20046,7 +20125,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 fingerScrollView.frame = canvasRect
                 fingerScrollView.minimumZoomScale = 0.15
                 fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.30 + 0.1)
-                fingerScrollView.panGestureRecognizer.isEnabled = false
+                fingerScrollView.panGestureRecognizer.isEnabled = true // V209 (#1): Pan NIE dauerhaft sperren
                 fingerScrollView.pinchGestureRecognizer?.isEnabled = false
                 fingerScrollView.contentInset = shouldGlide ? glideInsets : insets
                 fingerScrollView.contentOffset = shouldGlide ? preservedOffset : targetOffset
@@ -20115,7 +20194,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 fingerScrollView.frame = canvasRect
                 fingerScrollView.minimumZoomScale = 0.15
                 fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.30 + 0.1)
-                fingerScrollView.panGestureRecognizer.isEnabled = false
+                fingerScrollView.panGestureRecognizer.isEnabled = true // V209 (#1): Pan NIE dauerhaft sperren
                 fingerScrollView.pinchGestureRecognizer?.isEnabled = false
                 fingerScrollView.contentInset = insets
                 fingerScrollView.contentOffset = preservedOffset
@@ -20153,7 +20232,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             fingerScrollView.frame = canvasRect
             fingerScrollView.minimumZoomScale = 0.15
             fingerScrollView.maximumZoomScale = effectiveMaximumZoom + max(3, effectiveMaximumZoom * 0.30 + 0.1)
-            fingerScrollView.panGestureRecognizer.isEnabled = false
+            fingerScrollView.panGestureRecognizer.isEnabled = true // V209 (#1): Pan NIE dauerhaft sperren
             fingerScrollView.pinchGestureRecognizer?.isEnabled = false
             if contentSizeChanged {
                 let activeLocal = layout.localRect(forPage: activePageIndex)
@@ -20940,10 +21019,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // ewig sichtbar. Jetzt zählen nur echte Eingaben (Drag/Deceleration/Pinch/ownPan/
         // Maus/Motion-Glide).
         let panActive = ownedPan?.state == .began || ownedPan?.state == .changed
+        // V209 (#1): NUR echter Touch-Input verlängert die Sichtbarkeit. `ownedMotionLink`/
+        // `ownedGlideLink` sind ZUSTÄNDE (Settle-/Glide-Loops) und verlängerten die Deadline
+        // endlos — bei Blatt-Stand blieb die Leiste „EWIG" sichtbar.
         let userDriven = fingerScrollView.isDragging || fingerScrollView.isDecelerating ||
             fingerScrollView.isTracking || panActive ||
-            (ownedPinch?.state == .began || ownedPinch?.state == .changed) ||
-            ownedMotionLink != nil || ownedGlideLink != nil
+            (ownedPinch?.state == .began || ownedPinch?.state == .changed)
         if userDriven { lastIndicatorUserActivityAt = now }
         if fingerScrollView.contentSize.height <= fingerScrollView.bounds.height + 2 { return }
         // V208 (#1b): „bei Stand des Blatts bleibt sie ewig sichtbar" — Settle-Loops riefen
@@ -31263,7 +31344,8 @@ extension NotebookView: UIDropInteractionDelegate {
             ownedPinch?.isEnabled = true
             externalDropLockedOffset = nil
             fingerScrollView.isScrollEnabled = true
-            fingerScrollView.panGestureRecognizer.isEnabled = false
+            // V209 (#1): Unlock stellt die Policy WIEDER her (Pan an — war `false` = tot).
+            fingerScrollView.panGestureRecognizer.isEnabled = true
             fingerScrollView.pinchGestureRecognizer?.isEnabled = false
         }
     }
@@ -33420,6 +33502,15 @@ extension NotebookView: UITextViewDelegate {
         }
         if zoomViewPanel.superview === self && zoomOverviewOverlay.superview === self {
             insertSubview(zoomViewPanel, aboveSubview: zoomOverviewOverlay)
+        }
+        // V209 (#8c): Weltkugel-Fenster liegt ÜBER dem Canvas, aber UNTER der Lasso-Bar
+        // (selectionBar), Bar 3 & Squeeze-Ring (die canonical chain darüber).
+        if let globe = globeWindow, globe.superview === self {
+            if selectionBar.superview === self {
+                insertSubview(globe, belowSubview: selectionBar)
+            } else if zoomViewPanel.superview === self {
+                insertSubview(globe, aboveSubview: zoomViewPanel)
+            }
         }
         if selectionBar.superview === self && zoomViewPanel.superview === self {
             insertSubview(selectionBar, aboveSubview: zoomViewPanel)
