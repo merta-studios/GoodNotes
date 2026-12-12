@@ -536,12 +536,12 @@ private final class NotebookChoiceCard: UIControl {
 
         // V205 (#8): rechts der typische Seiten-Schatten wie auf dem Home-Bildschirm
         // (heller Verlaufstreifen am rechten Rand = Blatttiefe).
-        previewDepth.layer.colors = [
+        previewDepth.colors = [
             UIColor.black.withAlphaComponent(0.16).cgColor,
             UIColor.black.withAlphaComponent(0.0).cgColor
         ]
-        previewDepth.layer.startPoint = CGPoint(x: 1, y: 0.5)
-        previewDepth.layer.endPoint = CGPoint(x: 0, y: 0.5)
+        previewDepth.startPoint = CGPoint(x: 1, y: 0.5)
+        previewDepth.endPoint = CGPoint(x: 0, y: 0.5)
         previewShadow.layer.addSublayer(previewDepth)
 
         titleLabel.text = title

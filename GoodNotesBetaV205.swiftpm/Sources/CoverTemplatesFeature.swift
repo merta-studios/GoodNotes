@@ -2390,12 +2390,12 @@ private final class CoverCardControl: UIControl {
         shadowWrap.addSubview(imageView)
 
         // V205 (#8): Blatt-Tiefe rechts (Verlaufsstreifen wie Home-Tiles).
-        previewDepth.layer.colors = [
+        previewDepth.colors = [
             UIColor.black.withAlphaComponent(0.16).cgColor,
             UIColor.black.withAlphaComponent(0.0).cgColor
         ]
-        previewDepth.layer.startPoint = CGPoint(x: 1, y: 0.5)
-        previewDepth.layer.endPoint = CGPoint(x: 0, y: 0.5)
+        previewDepth.startPoint = CGPoint(x: 1, y: 0.5)
+        previewDepth.endPoint = CGPoint(x: 0, y: 0.5)
         shadowWrap.layer.addSublayer(previewDepth)
 
         badgeView.contentMode = .scaleAspectFit
