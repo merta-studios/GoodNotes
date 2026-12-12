@@ -327,11 +327,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         multiSelectActionsScroll.alwaysBounceHorizontal = true
         multiSelectActionsScroll.delaysContentTouches = false
         multiSelectActionsScroll.canCancelContentTouches = true
-        // V204 (#4): Fixiert wie `gridScrollView` im Auswahl-Modus — ein Ziehen, das auf
-        // einem Aktions-Button (Kopieren/Drehen/Bewegen/…) beginnt, darf NICHT im
-        // Hintergrund scrollen. `isScrollEnabled = false` deaktiviert den Pan komplett;
-        // alle 5 Buttons werden in die Breite eingepasst (siehe layoutSubviews).
-        multiSelectActionsScroll.isScrollEnabled = false
+        // V205 (#4): V204-Rücknahme („So wollte ich es aber gar nicht") — der Strip ist
+        // wieder SEITLICH SCROLLBAR („Löschen war zu weit rechts"), die Buttons wieder
+        // größer wie vorher. Ziehen auf einem Button scrollt wie gewohnt (ButtonScrollView).
+        multiSelectActionsScroll.isScrollEnabled = true
         multiSelectActionsScroll.isHidden = true
         addSubview(multiSelectActionsScroll)
 
@@ -1508,16 +1507,16 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let multiBarY = topPad + closeSide + 12
         let multiBarH: CGFloat = 54
         applyRestingRect(multiSelectActionsScroll, CGRect(x: 0, y: multiBarY, width: w, height: multiBarH))
-        // V204 (#4): alle Aktions-Buttons passgenau in die Breite einpassen (Scroll ist
-        // fixiert) — Mindestgröße 54 pt, sonst gestaucht bis sie alle erreichbar bleiben.
-        let count = CGFloat(max(1, multiSelectActionButtons.count))
-        let itemW: CGFloat = max(54, min(72, (w - pad * 2 - (count - 1) * 8) / count))
+        // V205 (#4): Buttons wieder GRÖSSER wie vorher (78 pt, V204 hatte sie auf 54–72
+        // gestaucht) — der Strip scrollt horizontal weiter, bis alles erreichbar ist.
+        let itemW: CGFloat = 78
         var ax = pad
         for btn in multiSelectActionButtons {
             applyRestingRect(btn, CGRect(x: ax, y: 0, width: itemW, height: multiBarH))
-            ax += itemW + 8
+            ax += itemW + 10
         }
-        multiSelectActionsScroll.contentSize = CGSize(width: w, height: multiBarH)
+        multiSelectActionsScroll.contentSize = CGSize(width: max(w, ax - 10 + pad),
+                                                      height: multiBarH)
 
         // Header divider stays stationary between "Seiten" and "Gliederung" so the slide
         // transition matches PenSettingsViewController 1:1.

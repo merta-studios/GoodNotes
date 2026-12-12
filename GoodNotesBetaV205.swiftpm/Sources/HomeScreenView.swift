@@ -508,7 +508,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
             ? UIColor(white: 0.78, alpha: 1.0)
             : UIColor(white: 0.36, alpha: 1.0)
 
-        let searchAsset = dark ? "B04SearchWhite" : "B04SearchBlack"
+        // V205 (#11): echtes Lupe-Icon aus BlattwerkIcons B04 (kein Apple-Symbol mehr).
+        let searchAsset = dark ? "B04LupeSearchWhite" : "B04LupeSearchBlack"
         searchIconView.image = UIImage(named: searchAsset, in: .module, compatibleWith: traitCollection)?
             .withRenderingMode(.alwaysOriginal)
             ?? UIImage(systemName: "magnifyingglass")?.withTintColor(dark ? .white : .black, renderingMode: .alwaysOriginal)
@@ -2675,23 +2676,29 @@ private final class HomeLabeledIconButton: UIControl {
         } else {
             bg = .clear
         }
-        // V204 (#2b): DEUTLICHER Größen-Puls — beim Drücken klar kleiner (0.84), beim
-        // Loslassen federnd wieder größer (Überschwingen sichtbar).
-        let sc: CGFloat = isHighlighted ? 0.84 : 1.0
+        // V205 (#2a/#6): sanfter Puls (0.92 statt 0.84), beim NORMALEN Klick sichtbar
+        // (0.12 s hinein — vorher haben sich beide 0.38-s-Animationen ausgelöscht), und
+        // das GRAU blendet beim Loslassen LANGSAMER aus (0.55 s) als die Größe zurückspringt
+        // (0.32 s, kaum Überschwingen statt Feder 0.52).
+        let sc: CGFloat = isHighlighted ? 0.92 : 1.0
         let target = pressScaleView ?? self
-        let apply = {
-            self.highlightLayer.backgroundColor = bg
+        let applyTransform = {
             target.transform = CGAffineTransform(scaleX: sc, y: sc)
             self.iconView.transform = .identity
         }
+        let applyBg = { self.highlightLayer.backgroundColor = bg }
         if animated {
-            UIView.animate(withDuration: 0.38, delay: 0,
-                           usingSpringWithDamping: isHighlighted ? 0.55 : 0.52,
-                           initialSpringVelocity: isHighlighted ? 0.6 : 0.9,
+            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.32, delay: 0,
+                           usingSpringWithDamping: isHighlighted ? 1.0 : 0.82,
+                           initialSpringVelocity: isHighlighted ? 0 : 0.18,
                            options: [.beginFromCurrentState, .allowUserInteraction],
-                           animations: apply)
+                           animations: applyTransform)
+            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.55, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut],
+                           animations: applyBg)
         } else {
-            apply()
+            applyTransform()
+            applyBg()
         }
     }
 
@@ -2799,22 +2806,27 @@ private final class HomeSquareIconButton: UIControl {
         } else {
             bg = .clear
         }
-        // V204 (#2b): DEUTLICHER Größen-Puls — 0.84 beim Drücken, federnd zurück.
-        let sc: CGFloat = isHighlighted ? 0.84 : 1.0
+        // V205 (#2a/#6): siehe HomeLabeledIconButton — sanft (0.92), schnell sichtbar,
+        // Grau-Ausblendung 0.55 s, kein starkes Ausschwingen.
+        let sc: CGFloat = isHighlighted ? 0.92 : 1.0
         let target = pressScaleView ?? self
-        let apply = {
-            self.highlightLayer.backgroundColor = bg
+        let applyTransform = {
             target.transform = CGAffineTransform(scaleX: sc, y: sc)
             self.iconView.transform = .identity
         }
+        let applyBg = { self.highlightLayer.backgroundColor = bg }
         if animated {
-            UIView.animate(withDuration: 0.38, delay: 0,
-                           usingSpringWithDamping: isHighlighted ? 0.55 : 0.52,
-                           initialSpringVelocity: isHighlighted ? 0.6 : 0.9,
+            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.32, delay: 0,
+                           usingSpringWithDamping: isHighlighted ? 1.0 : 0.82,
+                           initialSpringVelocity: isHighlighted ? 0 : 0.18,
                            options: [.beginFromCurrentState, .allowUserInteraction],
-                           animations: apply)
+                           animations: applyTransform)
+            UIView.animate(withDuration: isHighlighted ? 0.12 : 0.55, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut],
+                           animations: applyBg)
         } else {
-            apply()
+            applyTransform()
+            applyBg()
         }
     }
 
@@ -3316,12 +3328,14 @@ final class ImportModalOverlayView: UIView {
     private let stepBadgeLabel = UILabel()
     private let questionLabel = UILabel()
     private let selectionDivider = UIView()
-    private let currentDocButton = ImportSourceOptionRow(title: "Aktuelles Dokument")
-    private let pickDocButton = ImportSourceOptionRow(title: "Dokument auswählen")
+    private let currentDocButton = ImportSourceOptionRow(title: "Aktuelles Dokument",
+                                                         assetName: "B06ImportDocumentGreen")
+    private let pickDocButton = ImportSourceOptionRow(title: "Dokument auswählen",
+                                                      assetName: "B06ImportIntoDocumentGreen")
     private let activitySpinner = UIActivityIndicatorView(style: .large)
-    // Fehler-Overlay (Design exakt wie HandwritingConvertOverlayView: Card radius 24,
-    // Statuszeile mittig, "Okay"-Knopf).
-    private let failureCard = UIView()
+    // V205 (#9): Fehler EXAKT wie „In Text umwandeln" (HandwritingConvertOverlayView):
+    // Statuszeile + Okay direkt im Fenster-Body, großzügige Abstände — KEIN eigener
+    // Rahmen/Kasten mehr.
     private let failureStatusLabel = UILabel()
     private let okayButton = RoundedActionButton(frame: .zero)
     private var shareAnalysisDone = false
@@ -3404,30 +3418,21 @@ final class ImportModalOverlayView: UIView {
         activitySpinner.hidesWhenStopped = true
         panelClip.addSubview(activitySpinner)
 
-        // V204 (#8d): Fehler-Design EXAKT wie im "In Text umwandeln"-Fenster
-        // (HandwritingConvertOverlayView): Card radius 24, Statuszeile, "Okay"-Knopf.
-        failureCard.backgroundColor = AppTheme.surface
-        failureCard.layer.cornerRadius = 24
-        failureCard.layer.cornerCurve = .continuous
-        failureCard.layer.borderWidth = 0.8
-        failureCard.layer.borderColor = AppTheme.border.cgColor
-        failureCard.layer.shadowColor = UIColor.black.cgColor
-        failureCard.layer.shadowOpacity = 0.24
-        failureCard.layer.shadowRadius = 22
-        failureCard.layer.shadowOffset = CGSize(width: 0, height: 10)
-        failureCard.isHidden = true
-        addSubview(failureCard)
-
+        // V205 (#9): Fehler-Body EXAKT wie „In Text umwandeln" — Statuszeile + Okay
+        // direkt im Panel (kein innerer Rahmen), wie dort: Label zentriert, 22 pt Abstand,
+        // Okay 180×44 mittig.
         failureStatusLabel.text = "Diese Datei kann nicht importiert werden"
         failureStatusLabel.font = AppTheme.futuraDemi(15)
         failureStatusLabel.textColor = AppTheme.ink
         failureStatusLabel.textAlignment = .center
         failureStatusLabel.numberOfLines = 0
-        failureCard.addSubview(failureStatusLabel)
+        failureStatusLabel.isHidden = true
+        panelClip.addSubview(failureStatusLabel)
 
         okayButton.setLabel("Okay", destructive: false)
         okayButton.addTarget(self, action: #selector(okayTapped), for: .touchUpInside)
-        failureCard.addSubview(okayButton)
+        okayButton.isHidden = true
+        panelClip.addSubview(okayButton)
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.panelClip.backgroundColor = AppTheme.surface
@@ -3501,10 +3506,23 @@ final class ImportModalOverlayView: UIView {
     }
 
     private func showFailureCard() {
-        failureCard.isHidden = false
+        // V205 (#9): Fehler-Body wie „In Text umwandeln" — Schritt-Inhalt weg, Status +
+        // Okay zentriert im Panel.
+        stepBadge.isHidden = true
+        questionLabel.isHidden = true
+        selectionDivider.isHidden = true
+        currentDocButton.isHidden = true
+        pickDocButton.isHidden = true
+        activitySpinner.stopAnimating()
+        failureStatusLabel.isHidden = false
+        okayButton.isHidden = false
         setNeedsLayout()
-        failureCard.alpha = 0
-        UIView.animate(withDuration: 0.22) { self.failureCard.alpha = 1 }
+        failureStatusLabel.alpha = 0
+        okayButton.alpha = 0
+        UIView.animate(withDuration: 0.22) {
+            self.failureStatusLabel.alpha = 1
+            self.okayButton.alpha = 1
+        }
     }
 
     @objc private func okayTapped() {
@@ -3544,31 +3562,34 @@ final class ImportModalOverlayView: UIView {
         // V204 (#8c): Spinner mittig im Panel.
         activitySpinner.center = CGPoint(x: panelClip.bounds.midX, y: panelClip.bounds.midY)
 
-        // Divider über den beiden Optionen.
-        selectionDivider.frame = CGRect(x: sidePad, y: badgeY + 28 + 26,
+        // V205 (#9a/#12): zwei Typ-Auswahl-Karten nebeneinander (Design wie
+        // EraserModeChoice), Auswahl löst weiterhin nichts aus (nur Schritt 1).
+        let optY = badgeY + 28 + 34
+        let optH: CGFloat = 122
+        let optW = (side - sidePad * 2 - 14) * 0.5
+        currentDocButton.setRestingFrame(CGRect(x: sidePad, y: optY, width: optW, height: optH))
+        pickDocButton.setRestingFrame(CGRect(x: sidePad + optW + 14, y: optY,
+                                             width: optW, height: optH))
+        // V205 (#9b): die Trennlinie UNTER den Optionen (nicht darüber).
+        selectionDivider.frame = CGRect(x: sidePad, y: optY + optH + 26,
                                         width: side - sidePad * 2, height: 0.8)
-
-        // Zwei Importort-Optionen (Auswahl löst weiterhin nichts aus — nur Schritt 1).
-        let optY = selectionDivider.frame.maxY + 24
-        let optH: CGFloat = 62
-        currentDocButton.frame = CGRect(x: sidePad, y: optY,
-                                        width: side - sidePad * 2, height: optH)
-        pickDocButton.frame = CGRect(x: sidePad, y: optY + optH + 14,
-                                     width: side - sidePad * 2, height: optH)
         headerDivider.frame = CGRect(x: 0, y: headerH, width: side,
                                      height: 1.0 / max(1, traitCollection.displayScale))
 
-        // V204 (#8d): Fehlerkarte mittig (Design wie "In Text umwandeln").
-        let failW = min(360, bounds.width - 64)
-        let failH: CGFloat = 172
-        failureCard.frame = CGRect(x: round((bounds.width - failW) * 0.5),
-                                   y: round((bounds.height - failH) * 0.5),
-                                   width: failW, height: failH)
-        failureCard.layer.shadowPath = UIBezierPath(
-            roundedRect: failureCard.bounds, cornerRadius: 24).cgPath
-        failureStatusLabel.frame = CGRect(x: 22, y: 40, width: failW - 44, height: 52)
-        okayButton.frame = CGRect(x: round((failW - 136) * 0.5), y: failH - 62,
-                                  width: 136, height: 42)
+        // V205 (#9c): Fehler-Body EXAKT wie „In Text umwandeln" (layoutStatusPhase):
+        // Label-Höhe dynamisch, 22 pt Abstand, Okay min(180)×44 mittig, pad 28.
+        let bodyH = max(120, side - headerH)
+        let padF: CGFloat = 28
+        let labelWF = max(120, side - padF * 2)
+        let labelHF = ceil(failureStatusLabel.sizeThatFits(
+            CGSize(width: labelWF, height: bodyH * 0.6)).height)
+        let btnWF: CGFloat = min(180, labelWF)
+        let btnHF: CGFloat = 44
+        let totalHF = labelHF + 22 + btnHF
+        let topYF = headerH + (bodyH - totalHF) * 0.5
+        failureStatusLabel.frame = CGRect(x: padF, y: topYF, width: labelWF, height: labelHF)
+        okayButton.setRestingFrame(CGRect(x: (side - btnWF) * 0.5, y: topYF + labelHF + 22,
+                                          width: btnWF, height: btnHF))
     }
 
     func presentAnimated() {
@@ -3649,58 +3670,43 @@ private final class ImportTypeChoiceButton: AccessoryButton {
 
 /// Source option row with a placeholder icon — looks selectable, the tap intentionally
 /// triggers nothing yet (V203 (#9) is step 1 only).
-private final class ImportSourceOptionRow: UIControl {
-    private let bg = UIView()
-    private let iconWrap = UIView()
-    private let iconView = UIImageView()
-    private let titleLabel = UILabel()
+/// V205 (#9/#12): Typ-Auswahl-Karte im Design von `EraserModeChoice` (großes Icon oben,
+/// Name darunter) auf `AccessoryButton`-Basis — damit sind Hover/Press endlich RICHTIG
+/// animiert (die alte UIControl-Version hatte hässliches hartes Umfärben). Icons aus
+/// BlattwerkIcons B06 („Dokument importieren" / „in anderem Dokument importieren").
+private final class ImportSourceOptionRow: AccessoryButton {
+    private let glyph = UIImageView()
+    private let caption = UILabel()
 
-    init(title: String) {
+    init(title: String, assetName: String) {
         super.init(frame: .zero)
-        bg.backgroundColor = AppTheme.modeRest
-        bg.layer.cornerRadius = 16
-        bg.layer.cornerCurve = .continuous
-        bg.layer.borderWidth = 0.7
-        bg.layer.borderColor = AppTheme.border.cgColor
-        bg.isUserInteractionEnabled = false
-        addSubview(bg)
-
-        iconWrap.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.14)
-        iconWrap.layer.cornerRadius = 11
-        iconWrap.isUserInteractionEnabled = false
-        addSubview(iconWrap)
-        iconView.contentMode = .scaleAspectFit
-        iconView.isUserInteractionEnabled = false
-        let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
-        iconView.image = UIImage(systemName: "square.dashed", withConfiguration: cfg)?
-            .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
-        iconWrap.addSubview(iconView)
-
-        titleLabel.text = title
-        titleLabel.font = AppTheme.futuraDemi(15)
-        titleLabel.textColor = AppTheme.ink
-        titleLabel.isUserInteractionEnabled = false
-        addSubview(titleLabel)
+        restingColor = AppTheme.modeRest
+        selectedSurfaceColor = AppTheme.penSelection
+        animatePressScale = true
+        layer.cornerRadius = 16
+        layer.cornerCurve = .continuous
+        glyph.contentMode = .scaleAspectFit
+        glyph.isUserInteractionEnabled = false
+        glyph.image = UIImage(named: assetName, in: .module, compatibleWith: traitCollection)?
+            .withRenderingMode(.alwaysOriginal)
+        caption.font = AppTheme.futuraDemi(14.5)
+        caption.textAlignment = .center
+        caption.textColor = AppTheme.ink
+        caption.text = title
+        caption.adjustsFontSizeToFitWidth = true
+        caption.minimumScaleFactor = 0.8
+        [glyph, caption].forEach { addSubview($0) }
+        accessibilityLabel = title
     }
 
-    required init?(coder: NSCoder) { fatalError("Use init(title:)") }
-
-    override var isHighlighted: Bool {
-        didSet {
-            UIView.animate(withDuration: 0.16, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.bg.backgroundColor = self.isHighlighted
-                    ? AppTheme.penSelection.withAlphaComponent(0.16)
-                    : AppTheme.modeRest
-            }
-        }
-    }
+    required init?(coder: NSCoder) { fatalError("Use init(title:assetName:)") }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        bg.frame = bounds
-        iconWrap.frame = CGRect(x: 14, y: round((bounds.height - 38) * 0.5), width: 38, height: 38)
-        iconView.frame = iconWrap.bounds
-        titleLabel.frame = CGRect(x: 64, y: 0, width: max(40, bounds.width - 80), height: bounds.height)
+        let glyphSide: CGFloat = min(62, max(40, bounds.height - 46))
+        glyph.frame = CGRect(x: (bounds.width - glyphSide) * 0.5, y: 12,
+                             width: glyphSide, height: glyphSide)
+        caption.frame = CGRect(x: 8, y: bounds.height - 32,
+                               width: bounds.width - 16, height: 26)
     }
 }

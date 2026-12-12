@@ -38,7 +38,16 @@ final class HomeMoveModalOverlay: UIView {
     private let summaryTitleLabel = UILabel()
     /// V204 (#3c): bei GENAU EINER Auswahl zeigt die Kopfzeile Art + grauen Namen
     /// (z. B. „Seite" + grau „Seite 5" bzw. „Notizbuch" + grau „Unbenanntes Notizbuch").
-    var singleItemName: String?
+    // V205 (#3c): der Name wird NACH `init(mode:)` gesetzt — ohne didSet blieb die
+    // Zusammenfassung bei „1 Seite"/„1 Ordner" stehen („oben rechts … zeigen, wie der Name lautet").
+    var singleItemName: String? {
+        didSet {
+            if oldValue != singleItemName {
+                configureSummary()
+                setNeedsLayout()
+            }
+        }
+    }
     private let summaryDivider = UIView()
 
     // Collapsible tree list
@@ -767,9 +776,8 @@ final class MoveTreeRowControl: UIControl {
         super.init(frame: frame)
         layer.cornerRadius = 13
         layer.cornerCurve = .continuous
-        // V204 (#3a): die Zeilen dürfen NUR rechts abgerundet sein („haben links abgerundete
-        // Ecken … sollen aber nur rechts abgerundete Ecken haben").
-        layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+        // V205 (#3b): der KLICK-EFFEKT (Hintergrund/Blitz) behält die linken Rundungen —
+        // nur die NOTIZBUCH-Darstellung (Thumbnail) darin ist links eckig (siehe docThumb).
         clipsToBounds = true // V198 (#6f): rows collapse via height animation
         addTarget(self, action: #selector(rowTapped), for: .touchUpInside)
 
@@ -780,12 +788,15 @@ final class MoveTreeRowControl: UIControl {
         docThumbWrap.backgroundColor = .white
         docThumbWrap.layer.cornerRadius = 4
         docThumbWrap.layer.cornerCurve = .continuous
+        // V205 (#3b): die NOTIZBÜCHER-Darstellung links eckig (nur rechts abgerundet).
+        docThumbWrap.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         docThumbWrap.layer.borderWidth = 0.6
         docThumbWrap.layer.borderColor = UIColor.black.withAlphaComponent(0.16).cgColor
         addSubview(docThumbWrap)
 
         docThumbView.contentMode = .scaleAspectFill
         docThumbView.layer.cornerRadius = 4
+        docThumbView.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         docThumbView.clipsToBounds = true
         docThumbWrap.addSubview(docThumbView)
 
@@ -969,7 +980,11 @@ final class MoveTreeRowControl: UIControl {
     override func layoutSubviews() {
         super.layoutSubviews()
         flashView.frame = bounds
-        let h = bounds.height
+        // V205 (#3a): der Inhalt wird IMMER aus der RUHEHÖHE (46 pt) positioniert, nie aus
+        // bounds.height. Während der Höhen-Animation (Einklappen) schrumpft die Zeile von
+        // unten her um den Inhalt herum — exakt das Aufklappen rückwärts. Vorher zentrierte
+        // `(h - iconH) * 0.5` den Inhalt mit und ließ ihn „dünn/halb" werden und springen.
+        let h: CGFloat = 46
         let indent: CGFloat = 12 + CGFloat(min(6, depth)) * 20
         var x = indent
         if showsIcon {
