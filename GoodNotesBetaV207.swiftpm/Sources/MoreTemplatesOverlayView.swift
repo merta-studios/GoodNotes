@@ -217,10 +217,8 @@ final class TemplateCardButton: AccessoryButton {
 
         previewShadowWrap.isUserInteractionEnabled = false
         previewShadowWrap.backgroundColor = .clear
-        previewShadowWrap.layer.shadowColor = UIColor.black.cgColor
-        previewShadowWrap.layer.shadowOpacity = 0.14
-        previewShadowWrap.layer.shadowRadius = 7
-        previewShadowWrap.layer.shadowOffset = CGSize(width: 0, height: 3)
+        // V207 (#6b): Schatten NUR am Umschlag — Papier-Kacheln bleiben schattenlos.
+        previewShadowWrap.layer.shadowOpacity = 0
         addSubview(previewShadowWrap)
 
         previewImageView.image = preview
@@ -283,7 +281,7 @@ final class TemplateCardButton: AccessoryButton {
         previewImageView.layer.borderColor = dark
             ? UIColor.white.withAlphaComponent(0.15).cgColor
             : UIColor.black.withAlphaComponent(0.09).cgColor
-        previewShadowWrap.layer.shadowOpacity = dark ? 0.30 : 0.14
+        previewShadowWrap.layer.shadowOpacity = 0  // V207 (#6b): kein Schatten am Papier
     }
 
     private func updateBadges() {
@@ -805,8 +803,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         paperCoverSegment.addTarget(self, action: #selector(segmentChanged),
                                     for: .valueChanged)
         updateSegmentChrome()
-        // V206 (#6): Segment IN den grauen Frame ÜBER „Papier und Papier-Einstellungen".
-        heroGraySection.addSubview(paperCoverSegment)
+        // V207 (#6f): Segment als FESTES Element auf bodyScrollView — es darf beim
+        // Seiten-Wechsel NICHT mitschieben/verrutschen („das Segment nicht mehr verrutschen").
+        bodyScrollView.addSubview(paperCoverSegment)
         bodyScrollView.addSubview(heroGraySection)
 
         heroTopCaptionLabel.text = "Papier"
@@ -1856,6 +1855,20 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             // erscheint"). Erst/slided NUR transformiert; gelayoutet wird IMMER bei
             // Transform == .identity.
             let travel = max(bounds.width, 760)
+            // V207 (#6e): Gleichzeitige Push-Animation OHNE weißes Loch — der alte Stand
+            // liegt als fester Snapshot unter der schiebenden Ebene und blendet beim
+            // Einblenden der neuen Seite sanft aus.
+            let snapHolder = UIView(frame: bodyScrollView.bounds)
+            snapHolder.isUserInteractionEnabled = false
+            if let hs = heroGraySection.snapshotView(afterScreenUpdates: false) {
+                hs.frame = heroGraySection.frame
+                snapHolder.addSubview(hs)
+            }
+            if let ts = templatesLightSection.snapshotView(afterScreenUpdates: false) {
+                ts.frame = templatesLightSection.frame
+                snapHolder.addSubview(ts)
+            }
+            bodyScrollView.insertSubview(snapHolder, belowSubview: heroGraySection)
             UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseInOut]) {
                 self.templatesLightSection.transform = CGAffineTransform(translationX: -travel * dir, y: 0)
                 self.heroGraySection.transform = CGAffineTransform(translationX: -travel * dir, y: 0)
@@ -1874,7 +1887,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                                options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
                     self.templatesLightSection.transform = .identity
                     self.heroGraySection.transform = .identity
+                    snapHolder.alpha = 0
                 } completion: { _ in
+                    snapHolder.removeFromSuperview()
                     // V205 (#7g): Abschluss-Zwangszustand — nie in einem Zwischenstand festsitzen.
                     self.templatesLightSection.layer.removeAllAnimations()
                     self.heroGraySection.layer.removeAllAnimations()
@@ -3017,15 +3032,18 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         var cursorY: CGFloat = 0
         let sidePad: CGFloat = 22
 
-        // V206 (#6): Segment IM grauen Frame oben — „Papier und Papier-Einstellungen"
-        // rutschen dafür ein Stück runter (segShift). Nur im Editor sichtbar.
+        // V207 (#6d): Segment so NAH WIE MÖGLICH NACH UNTEN Richtung Mitte — an den
+        // unteren Rand des grauen Frames („ist es zu hoch … das sollte so nah wie möglich
+        // nach unten Richtung Mitte"). Kein segShift mehr, die Inhalte rücken hoch.
         let segNowVisible = (mode == .browse) && !isEmbeddedInModal
         paperCoverSegment.isHidden = !segNowVisible
         let segH2: CGFloat = 32
-        let segShift: CGFloat = segNowVisible ? (segH2 + 20) : 0
+        let segShift: CGFloat = 0
         if segNowVisible {
             let segW2: CGFloat = min(300, panelW - sidePad * 2)
-            paperCoverSegment.frame = CGRect(x: round((panelW - segW2) * 0.5), y: 12,
+            let grayHForSeg: CGFloat = panelW < 520 ? 564 : 382
+            paperCoverSegment.frame = CGRect(x: round((panelW - segW2) * 0.5),
+                                             y: grayHForSeg - segH2 - 14,
                                              width: segW2, height: segH2)
         }
         let heroShift: CGFloat = 0
@@ -3065,7 +3083,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 heroBottomTypeLabel.frame = CGRect(x: sidePad, y: previewArea.maxY + 8, width: panelW - sidePad * 2, height: 18)
 
                 let settingsBandTop = heroBottomTypeLabel.frame.maxY + 10
-                let settingsBandH = max(120, grayH - settingsBandTop - 12)
+                // V207 (#6d): unten Platz für das Segment (am unteren Rahmen).
+                let segReserve: CGFloat = segNowVisible ? (segH2 + 14) : 0
+                let settingsBandH = max(120, grayH - settingsBandTop - 12 - segReserve)
                 let settingsBlockH = isCustomItem ? 0 : (22 + rowsTotalH)
                 let setY = round(settingsBandTop + (settingsBandH - settingsBlockH) * 0.5)
                 noSettingsLabel.frame = CGRect(x: sidePad,

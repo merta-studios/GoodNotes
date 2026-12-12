@@ -513,11 +513,15 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
             ? UIColor(white: 0.78, alpha: 1.0)
             : UIColor(white: 0.36, alpha: 1.0)
 
-        // V205 (#11): echtes Lupe-Icon aus BlattwerkIcons B04 (kein Apple-Symbol mehr).
+        // V207 (#9): echtes Blattwerk-Lupe-Icon. `compatibleWith: nil` (wie die Bar-2-Icons,
+        // die funktionieren) — mit `compatibleWith: traitCollection` lief der Lookup zur
+        // Init-Zeit ins Leere und der APPLE-Fallback erschien („immer noch ein Apple Icon").
+        // KEIN Apple-Symbol mehr: erst Farbvarianten, dann Notfall-Grün-Lupe.
         let searchAsset = dark ? "B04LupeSearchWhite" : "B04LupeSearchBlack"
-        searchIconView.image = UIImage(named: searchAsset, in: .module, compatibleWith: traitCollection)?
+        searchIconView.image = (UIImage(named: searchAsset, in: .module, compatibleWith: nil)
+            ?? UIImage(named: "B04LupeSearchGreen", in: .module, compatibleWith: nil)
+            ?? UIImage(named: "B04LupeSearchBlack", in: .module, compatibleWith: nil))?
             .withRenderingMode(.alwaysOriginal)
-            ?? UIImage(systemName: "magnifyingglass")?.withTintColor(dark ? .white : .black, renderingMode: .alwaysOriginal)
         searchIconView.alpha = dark ? 0.78 : 0.56
         searchField.textColor = dark ? UIColor(white: 0.96, alpha: 1.0) : UIColor(white: 0.11, alpha: 1.0)
         searchField.tintColor = AppTheme.penSelection
@@ -1617,14 +1621,17 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         let fullNewW = newButton.fullPreferredWidth
         let labelsButtonsW = fullSelectW + fullFilterW + fullNewW + pillGap * 3
 
+        // V207 (#5): FESTE Breiten — kein Reflow bei Titelwechsel (Filter-Titel, Auswahl-
+        // Haken, Such-Zustand). Die rechte Kante (Neu) bleibt immer gleich; die Suche
+        // wächst NACH LINKS.
         let iconOnlyMode: Bool
         let searchW: CGFloat
         if isSearchExpandedInCompact {
             iconOnlyMode = true
-            searchW = min(195, max(128, stripAvailW - (pillH * 3 + pillGap * 3)))
+            searchW = 195
         } else if labelsButtonsW + 140 <= stripAvailW {
             iconOnlyMode = false
-            searchW = min(226, max(140, stripAvailW - labelsButtonsW))
+            searchW = 226
         } else {
             iconOnlyMode = true
             searchW = pillH
@@ -1796,7 +1803,19 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         // V191 (#12): Selection mode toolbar layout (left select-all, center count + actions scroll, far right green ✓).
         let compactSel = w < 690
         selectAllButton.isIconOnly = w < 450
-        let allW: CGFloat = selectAllButton.isIconOnly ? pillH : selectAllButton.fullPreferredWidth
+        // V207 (#5): feste Breite über BEIDE Titel-Varianten gemessen („Alle auswählen" /
+        // „Alle abwählen") — sonst rutscht beim Umschalten alles nach rechts.
+        let allW: CGFloat = {
+            guard !selectAllButton.isIconOnly else { return pillH }
+            let probe = UILabel()
+            probe.font = AppTheme.futuraDemi(14.0)
+            var maxW: CGFloat = 0
+            for t in ["Alle auswählen", "Alle abwählen"] {
+                probe.text = t
+                maxW = max(maxW, ceil(probe.sizeThatFits(CGSize(width: 220, height: 24)).width))
+            }
+            return max(selectAllButton.fullPreferredWidth, 14 + 19 + 7 + maxW + 15)
+        }()
         placePill(selectAllPillContainer, CGRect(x: sidePad, y: 0, width: allW, height: pillH))
         selectAllGlassView?.frame = selectAllPillContainer.bounds
         selectAllButton.frame = selectAllPillContainer.bounds
@@ -1808,9 +1827,9 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         let showCountText = w >= 540
         selectionCountLabel.isHidden = !showCountText
         let countX = selectAllPillContainer.frame.maxX + 12
-        let countFitW = showCountText
-            ? min(136, ceil(selectionCountLabel.sizeThatFits(CGSize(width: 160, height: pillH)).width) + 4)
-            : 0
+        // V207 (#5): EXAKT feste Zähler-Breite — Titelwechsel („1 ausgewählt" → „23
+        // ausgewählt") darf die Aktions-Buttons nicht verschieben.
+        let countFitW: CGFloat = showCountText ? 128 : 0
         selectionCountLabel.frame = CGRect(x: countX, y: 0, width: countFitW, height: pillH)
 
         selCopyButton.isIconOnly = compactSel
@@ -2649,7 +2668,11 @@ private final class HomeLabeledIconButton: UIControl {
     }
 
     override var isHighlighted: Bool {
-        didSet { updateState(animated: true) }
+        didSet {
+            // V207 (#5): Presse-Feedback SOFORT beim Klick (wie der Einstellungen-
+            // Button): Drücken = sofort sichtbar, Loslassen = federnd animiert.
+            updateState(animated: !isHighlighted)
+        }
     }
 
     @objc private func handleHover(_ g: UIHoverGestureRecognizer) {
@@ -2785,7 +2808,11 @@ private final class HomeSquareIconButton: UIControl {
     required init?(coder: NSCoder) { fatalError("Use init(assetName:tintWithInk:)") }
 
     override var isHighlighted: Bool {
-        didSet { updateState(animated: true) }
+        didSet {
+            // V207 (#5): Presse-Feedback SOFORT beim Klick (wie der Einstellungen-
+            // Button): Drücken = sofort sichtbar, Loslassen = federnd animiert.
+            updateState(animated: !isHighlighted)
+        }
     }
 
     @objc private func handleHover(_ g: UIHoverGestureRecognizer) {
@@ -3471,7 +3498,7 @@ final class ImportModalOverlayView: UIView {
         didSet {
             currentDocButton.alpha = isInDocument ? 1 : 0.38
             currentDocButton.isUserInteractionEnabled = isInDocument
-            if !isInDocument, currentDocButton.isSelected {
+            if !isInDocument, currentDocButton.isSelectedMode {
                 currentDocButton.isSelected = false
                 updateImportSelectionChrome()
             }
@@ -3482,14 +3509,17 @@ final class ImportModalOverlayView: UIView {
 
     @objc private func importOptionTapped(_ sender: UIControl) {
         // Radio: genau ein Typ auswähltbar, Abwählen geht nicht per Tap.
+        // V207 (#8d): `AccessoryButton` kennt `isSelectedMode` — `isSelected` (UIControl-
+        // Basis) ließ die Auswahl nie GRÜN werden („lassen sich immer noch keine Typen
+        // auswählen die dann grün werden wie bei den Radierer Typen").
         selectedImportOption = sender
-        currentDocButton.isSelected = (sender === currentDocButton)
-        pickDocButton.isSelected = (sender === pickDocButton)
+        currentDocButton.isSelectedMode = (sender === currentDocButton)
+        pickDocButton.isSelectedMode = (sender === pickDocButton)
         updateImportSelectionChrome()
     }
 
     private func updateImportSelectionChrome() {
-        let anySelected = currentDocButton.isSelected || pickDocButton.isSelected
+        let anySelected = currentDocButton.isSelectedMode || pickDocButton.isSelectedMode
         selectionDivider.backgroundColor = anySelected ? AppTheme.penSelection : AppTheme.border
     }
 
@@ -3739,7 +3769,9 @@ private final class ImportSourceOptionRow: AccessoryButton {
         layer.cornerCurve = .continuous
         glyph.contentMode = .scaleAspectFit
         glyph.isUserInteractionEnabled = false
-        glyph.image = UIImage(named: assetName, in: .module, compatibleWith: traitCollection)?
+        // V207 (#8d): `compatibleWith: nil` — mit traitCollection zur Init-Zeit blieb der
+        // Icon-Lookup leer (wie beim Such-Icon).
+        glyph.image = UIImage(named: assetName, in: .module, compatibleWith: nil)?
             .withRenderingMode(.alwaysOriginal)
         caption.font = AppTheme.futuraDemi(14.5)
         caption.textAlignment = .center

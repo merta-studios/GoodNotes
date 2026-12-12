@@ -65,10 +65,11 @@ final class GlobeWindowView: UIView {
         let resizePan = UIPanGestureRecognizer(target: self, action: #selector(handleResizePan(_:)))
         resizeGrabber.addGestureRecognizer(resizePan)
 
-        // Ziehen per Halten (überall neben dem Kreuz) und dann Ziehen.
-        let dragLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleDragLongPress(_:)))
-        dragLongPress.minimumPressDuration = 0.12
-        addGestureRecognizer(dragLongPress)
+        // V207 (#10d): ECHTER Pan statt Halten+Ziehen — sofort zuverlässig, kein langes
+        // Pressen nötig („es soll einfacher und zuverlässiger funktionieren").
+        let dragPan = UIPanGestureRecognizer(target: self, action: #selector(handleDragPan(_:)))
+        dragPan.maximumNumberOfTouches = 1
+        addGestureRecognizer(dragPan)
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(clampOnScreen),
@@ -119,34 +120,31 @@ final class GlobeWindowView: UIView {
         onClose?()
     }
 
-    // MARK: - Drag (Halten neben dem Kreuz, dann Ziehen — darf über die Ränder)
+    // MARK: - Drag (überall neben dem Kreuz — darf über die Ränder)
 
-    @objc private func handleDragLongPress(_ g: UILongPressGestureRecognizer) {
+    @objc private func handleDragPan(_ g: UIPanGestureRecognizer) {
         guard let superview else { return }
-        // „Halten und Ziehen geht überall" — aber NICHT auf ✕ oder Greifer.
-        let local = g.location(in: self)
-        if closeButton.frame.contains(local) || resizeGrabber.frame.contains(local) { return }
-        switch g.state {
-        case .began:
+        // „Ziehen geht überall" — aber NICHT auf ✕ oder Greifer.
+        if g.state == .began {
+            let local = g.location(in: self)
+            if closeButton.frame.contains(local) || resizeGrabber.frame.contains(local) {
+                g.state = .cancelled
+                return
+            }
             panStartFrame = frame
-            dragStartLocation = g.location(in: superview)
-        case .changed:
-            // UILongPressGestureRecognizer kennt kein `translation` — Delta manuell.
-            let now = g.location(in: superview)
-            let t = CGPoint(x: now.x - dragStartLocation.x, y: now.y - dragStartLocation.y)
-            var f = panStartFrame.offsetBy(dx: t.x, dy: t.y)
-            // Darf über die Ränder hinaus — aber der Ziehbereich (Kopfzeile mit ✕,
-            // mindestens 120×44) bleibt sichtbar.
-            let visibleW: CGFloat = 120
-            let visibleH: CGFloat = 44
-            f.origin.x = max(min(f.origin.x, superview.bounds.width - visibleW),
-                             visibleW - f.width)
-            f.origin.y = max(min(f.origin.y, superview.bounds.height - visibleH),
-                             visibleH - f.height)
-            frame = f
-        default:
-            break
         }
+        guard g.state == .changed else { return }
+        let t = g.translation(in: superview)
+        var f = panStartFrame.offsetBy(dx: t.x, dy: t.y)
+        // Darf über die Ränder hinaus — aber der Ziehbereich (Kopfzeile mit ✕,
+        // mindestens 120×44) bleibt sichtbar.
+        let visibleW: CGFloat = 120
+        let visibleH: CGFloat = 44
+        f.origin.x = max(min(f.origin.x, superview.bounds.width - visibleW),
+                         visibleW - f.width)
+        f.origin.y = max(min(f.origin.y, superview.bounds.height - visibleH),
+                         visibleH - f.height)
+        frame = f
     }
 
     // MARK: - Resize (oben bleibt fix — der Greifer behält den Abstand nach oben)

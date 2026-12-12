@@ -1672,7 +1672,8 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
             categoriesStack.addSubview(scroll)
 
             var cards: [CoverCardControl] = []
-            for item in cat.items {
+            // V207 (#6c): „Kein Umschlag" taucht NIRGENDS mehr auf — komplett ausgefiltert.
+            for item in cat.items where !item.isNoCover {
                 let card = CoverCardControl(title: item.title)
                 card.itemID = item.id
                 let previewDesc = (item.id == selectedCover.id && !editing) ? selectedCover : item
@@ -2365,8 +2366,7 @@ private final class CoverCardControl: UIControl {
 
     private let shadowWrap = UIView()
     private let imageView = UIImageView()
-    /// V205 (#8): rechter Blatt-Schatten wie Home-Bildschirm.
-    private let previewDepth = CAGradientLayer()
+    // V207 (#6b): previewDepth (Innen-Schatten-Gradient) ENTFERNEN.
     private let badgeView = UIImageView()
     private let titleLabel = UILabel()
     private let renameBtn = UIButton(type: .system)
@@ -2374,29 +2374,23 @@ private final class CoverCardControl: UIControl {
     init(title: String) {
         super.init(frame: .zero)
         shadowWrap.isUserInteractionEnabled = false
+        // V207 (#6b): Schatten EXAKT Home-Werte (0.24 / 8.5 / 7.5·3.5).
         shadowWrap.layer.shadowColor = UIColor.black.cgColor
-        shadowWrap.layer.shadowOpacity = 0.14
-        shadowWrap.layer.shadowRadius = 6
-        shadowWrap.layer.shadowOffset = CGSize(width: 0, height: 3)
+        shadowWrap.layer.shadowOpacity = 0.24
+        shadowWrap.layer.shadowRadius = 8.5
+        shadowWrap.layer.shadowOffset = CGSize(width: 7.5, height: 3.5)
         addSubview(shadowWrap)
 
         imageView.contentMode = .scaleToFill
-        imageView.layer.cornerRadius = 8
+        // V207 (#6b): Ecken perfekt rund wie Home (8.5 continuous), LINKS ECKIG,
+        // rechts abgerundet.
+        imageView.layer.cornerRadius = 8.5
         imageView.layer.cornerCurve = .continuous
-        // V205 (#8): Umschlag-Previews LINKS ECKIG, rechts abgerundet — rechts der
-        // typische Blatt-Schatten wie auf dem Home-Bildschirm (kehrt V204 all4 um).
         imageView.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         imageView.clipsToBounds = true
+        imageView.layer.borderWidth = 0.65
+        imageView.layer.borderColor = UIColor.black.withAlphaComponent(0.10).cgColor
         shadowWrap.addSubview(imageView)
-
-        // V205 (#8): Blatt-Tiefe rechts (Verlaufsstreifen wie Home-Tiles).
-        previewDepth.colors = [
-            UIColor.black.withAlphaComponent(0.16).cgColor,
-            UIColor.black.withAlphaComponent(0.0).cgColor
-        ]
-        previewDepth.startPoint = CGPoint(x: 1, y: 0.5)
-        previewDepth.endPoint = CGPoint(x: 0, y: 0.5)
-        shadowWrap.layer.addSublayer(previewDepth)
 
         badgeView.contentMode = .scaleAspectFit
         badgeView.isUserInteractionEnabled = false
@@ -2476,10 +2470,10 @@ private final class CoverCardControl: UIControl {
             shadowWrap.frame = previewArea
         }
         imageView.frame = shadowWrap.bounds
-        previewDepth.frame = CGRect(x: max(0, shadowWrap.bounds.width - 12), y: 0,
-                                    width: min(12, shadowWrap.bounds.width),
-                                    height: shadowWrap.bounds.height)
-        shadowWrap.layer.shadowPath = UIBezierPath(roundedRect: shadowWrap.bounds, cornerRadius: 8).cgPath
+        shadowWrap.layer.shadowPath = UIBezierPath(
+            roundedRect: shadowWrap.bounds,
+            byRoundingCorners: [.topRight, .bottomRight],
+            cornerRadii: CGSize(width: 8.5, height: 8.5)).cgPath
         badgeView.frame = CGRect(x: round(shadowWrap.frame.midX - 14),
                                  y: round(shadowWrap.frame.maxY - 34),
                                  width: 28, height: 28)

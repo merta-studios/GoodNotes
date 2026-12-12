@@ -3291,14 +3291,19 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
     }
 
     private func refreshTheme() {
+        // V207 (#7): Der Menü-Hintergrund (Bubble-Fläche) war von deckend weißen Zeilen
+        // verdeckt — „die Optionen sind nicht mehr richtig, der Hintergrund fehlt".
+        // Jetzt wie im Ordner-Menü: ZEILEN TRANSPARENT auf der sichtbaren Bubble-Fläche,
+        // Hover/Druck zeigt den Zeilen-Hintergrund.
         let dark = traitCollection.userInterfaceStyle == .dark
-        let rowBg = dark ? UIColor(white: 0.19, alpha: 0.96) : UIColor(white: 1.0, alpha: 0.96)
-        titleField.backgroundColor = rowBg
+        titleField.backgroundColor = AppTheme.hover.resolvedColor(with: traitCollection)
         titleField.textColor = AppTheme.ink.resolvedColor(with: traitCollection)
         titleField.tintColor = AppTheme.penSelection
         for btn in [newWindowButton, exportButton, moveButton, copyButton, pasteButton, deleteButton] {
-            btn.restingColor = rowBg
-            btn.backgroundColor = rowBg
+            btn.restingColor = .clear
+            btn.backgroundColor = .clear
+            btn.hoverSurfaceColor = AppTheme.hover
+            btn.pressedSurfaceColor = AppTheme.pressed
         }
         let divColor = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.12 : 0.09)
         g1Divider.backgroundColor = divColor
