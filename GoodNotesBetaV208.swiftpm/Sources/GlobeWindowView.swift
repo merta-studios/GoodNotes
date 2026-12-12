@@ -5,7 +5,7 @@ import UIKit
 // transparent-weißer Rand, ganz leichter kurzer Schatten. Kein Liquid Glass am ✕.
 // Z-Index: über ALLES. Harte Ausnahme: die Lasso-Bar und die Apple-Pencil-Squeeze-Bar
 // dürfen darüber liegen (sie leben in NotebookView — dokumentierte Ausnahme).
-final class GlobeWindowView: UIView {
+final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
 
     static let defaultSize = CGSize(width: 360, height: 300)
     private static let minSize = CGSize(width: 220, height: 170)
@@ -67,8 +67,11 @@ final class GlobeWindowView: UIView {
 
         // V207 (#10d): ECHTER Pan statt Halten+Ziehen — sofort zuverlässig, kein langes
         // Pressen nötig („es soll einfacher und zuverlässiger funktionieren").
+        // V208 (#9b): Ziehen NUR über den Teil OBEN LINKS neben dem ✕ („das Fenster kann
+        // man überall ziehen, darf man nicht") — nicht mehr über die ganze Fläche.
         let dragPan = UIPanGestureRecognizer(target: self, action: #selector(handleDragPan(_:)))
         dragPan.maximumNumberOfTouches = 1
+        dragPan.delegate = self
         addGestureRecognizer(dragPan)
 
         NotificationCenter.default.addObserver(
@@ -77,6 +80,19 @@ final class GlobeWindowView: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    /// V208 (#9b): Der Drag-Bereich = das Feld oben links neben dem ✕ (obere Leiste links
+    /// vom Close-Button). Touches anderswo (Inhalt, Karte, Greifer) ziehen das Fenster nicht.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is UIPanGestureRecognizer, gestureRecognizer.view === self {
+            let pt = gestureRecognizer.location(in: self)
+            let closeSide: CGFloat = 30
+            let closeMinX = bounds.width - closeSide - 8
+            let dragZone = CGRect(x: 0, y: 0, width: max(0, closeMinX - 4), height: 46)
+            return dragZone.contains(pt)
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
 
     // MARK: - Lifecycle
 

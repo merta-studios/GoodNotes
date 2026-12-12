@@ -264,6 +264,17 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         // V206 (#5): UIScrollView verzögert Content-Touches per Default — deshalb kam der
         // Klick-Puls der Pill-Buttons NUR beim Gedrückt-Halten (der Einstellungen-Knopf
         // liegt nicht in dieser Scroll-View und wirkte „sofort"). Sofort-Registrierung:
+        // V208 (#5): DIE Haupt-ScrollView des Home-Screens verzögerte per Default JEDE
+        // Touch-Weitergabe (delaysContentTouches = true) — deshalb kam das Presse-Feedback
+        // aller Buttons (Toolbar-Pills UND Dokument-Kacheln) erst beim Gedrückt-Halten,
+        // während der Einstellungen-Knopf (AUSSERHALB dieser Scroll-View) sofort reagierte.
+        // V206 fixte nur die kleine toolbarScrollView — die große oben war die Ursache.
+        scrollView.delaysContentTouches = false
+        scrollView.canCancelContentTouches = true
+        breadcrumbScrollView.delaysContentTouches = false
+        breadcrumbScrollView.canCancelContentTouches = true
+        selectionActionsScroll.delaysContentTouches = false
+        selectionActionsScroll.canCancelContentTouches = true
         toolbarScrollView.delaysContentTouches = false
         toolbarScrollView.canCancelContentTouches = true
         normalToolbarHost.addSubview(toolbarScrollView)
@@ -1600,14 +1611,21 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         // V206 (#5): EINHEITLICHE Positionen für ALLE — die Kopfzeile misst nicht mehr mit
         // (ihr Text wechselt je Modus/Ordner → alle Knöpfe rutschten nach links/rechts),
         // und die Pillen bekommen feste Breiten (der Filter-Titel variiert!).
-        let headingW = max(112, w * 0.36)
+        // V208 (#5): EINHEITLICHE FESTE PLÄTZE FÜR ALLE — „behalte alle Buttons da wo sie
+        // sind, wie im Bild, oder einheitlich als feste Plätze für ALLE Buttons". Die
+        // Buttons stehen IMMER direkt neben „Dokumente" (linker Anker, kein Right-Anchoring
+        // mehr — das ließ alles „wackeln"), die Breiten sind KONSTANT über alle Zustände
+        // (auch „Ausgewählt" im Auswahl-Modus!), und es gibt KEINEN Icon-only-Wechsel mehr,
+        // der die Pillen „vergrößern/verkleinern nach rechts" ließ. Bei zu wenig Platz
+        // scrollt die Leiste horizontal — Positionen bleiben identisch.
+        let headingW: CGFloat = 150
         documentsHeadingLabel.frame = CGRect(x: sidePad, y: 0, width: headingW, height: pillH)
 
         let stripX = sidePad + headingW + 14
         let stripAvailW = max(44, w - sidePad - stripX)
 
         let fullSelectW = selectButton.fullPreferredWidth
-        // Feste Filter-Breite = breitester Filtername („Alle", „Zuletzt bearbeitet", …).
+        // Feste Filter-Breite = breitester Filtername über ALLE Zustände (auch „Ausgewählt").
         let filterMeasure = UILabel()
         filterMeasure.font = AppTheme.futuraDemi(14.0)
         let fullFilterW: CGFloat = {
@@ -1616,46 +1634,30 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
                 filterMeasure.text = f.rawValue
                 maxW = max(maxW, ceil(filterMeasure.sizeThatFits(CGSize(width: 220, height: 24)).width))
             }
+            filterMeasure.text = "Ausgewählt"
+            maxW = max(maxW, ceil(filterMeasure.sizeThatFits(CGSize(width: 220, height: 24)).width))
             return max(filterButton.fullPreferredWidth, 14 + 19 + 7 + maxW + 15)
         }()
         let fullNewW = newButton.fullPreferredWidth
-        let labelsButtonsW = fullSelectW + fullFilterW + fullNewW + pillGap * 3
 
-        // V207 (#5): FESTE Breiten — kein Reflow bei Titelwechsel (Filter-Titel, Auswahl-
-        // Haken, Such-Zustand). Die rechte Kante (Neu) bleibt immer gleich; die Suche
-        // wächst NACH LINKS.
-        let iconOnlyMode: Bool
-        let searchW: CGFloat
-        if isSearchExpandedInCompact {
-            iconOnlyMode = true
-            searchW = 195
-        } else if labelsButtonsW + 140 <= stripAvailW {
-            iconOnlyMode = false
-            searchW = 226
-        } else {
-            iconOnlyMode = true
-            searchW = pillH
-        }
+        // Immer volle Breiten, immer dieselben Positionen.
+        isCompactToolbarIcons = false
+        selectButton.isIconOnly = false
+        filterButton.isIconOnly = false
+        newButton.isIconOnly = false
 
-        if iconOnlyMode != isCompactToolbarIcons {
-            isCompactToolbarIcons = iconOnlyMode
-        }
-        selectButton.isIconOnly = iconOnlyMode
-        filterButton.isIconOnly = iconOnlyMode
-        newButton.isIconOnly = iconOnlyMode
+        let searchW: CGFloat = 226
+        let selW = fullSelectW
+        let filW = fullFilterW
+        let newW = fullNewW
 
-        let selW: CGFloat = iconOnlyMode ? pillH : fullSelectW
-        let filW: CGFloat = iconOnlyMode ? pillH : fullFilterW
-        let newW: CGFloat = iconOnlyMode ? pillH : fullNewW
-
-        let showSearchInput = !iconOnlyMode || isSearchExpandedInCompact
-        searchIconView.isHidden = !showSearchInput
-        searchField.isHidden = !showSearchInput
-        searchCompactButton.isHidden = showSearchInput
+        searchIconView.isHidden = false
+        searchField.isHidden = false
+        searchCompactButton.isHidden = true
 
         let totalStripW = searchW + pillGap + selW + pillGap + filW + pillGap + newW
         toolbarScrollView.frame = CGRect(x: stripX, y: 0, width: stripAvailW, height: pillH)
-        let startOffsetX = max(0, stripAvailW - totalStripW)
+        let startOffsetX: CGFloat = 0
         var cx = startOffsetX
         placePill(searchPillContainer, CGRect(x: cx, y: 0, width: searchW, height: pillH))
         searchGlassView?.frame = searchPillContainer.bounds
@@ -2687,7 +2689,8 @@ private final class HomeLabeledIconButton: UIControl {
         titleLabel.textColor = isDestructive
             ? UIColor.systemRed
             : (dark ? UIColor(white: 0.96, alpha: 1.0) : UIColor(white: 0.11, alpha: 1.0))
-        if !assetName.isEmpty, let img = UIImage(named: assetName, in: .module, compatibleWith: traitCollection) {
+        // V208 (#8): wie HomeSquareIconButton — `compatibleWith: nil` statt traitCollection.
+        if !assetName.isEmpty, let img = UIImage(named: assetName, in: .module, compatibleWith: nil) {
             iconView.image = img.withRenderingMode(.alwaysOriginal)
         } else if let sym = systemSymbol {
             let cfg = UIImage.SymbolConfiguration(pointSize: 16.5, weight: .semibold)
@@ -2824,7 +2827,10 @@ private final class HomeSquareIconButton: UIControl {
 
     func refreshTheme() {
         let dark = traitCollection.userInterfaceStyle == .dark
-        if !assetName.isEmpty, let img = UIImage(named: assetName, in: .module, compatibleWith: traitCollection) {
+        // V208 (#8): `compatibleWith: traitCollection` scheitert beim Init (Trait-Wechsel-
+        // Fall wie V207 #9) — der Such-Knopf blieb leer bzw. zeigte das Apple-Symbol.
+        // Jetzt IMMER `compatibleWith: nil` — bewiesen funktionsfähig (Bar-2-Icons).
+        if !assetName.isEmpty, let img = UIImage(named: assetName, in: .module, compatibleWith: nil) {
             let mode: UIImage.RenderingMode = tintWithInk ? .alwaysTemplate : .alwaysOriginal
             iconView.image = img.withRenderingMode(mode)
             if tintWithInk {
@@ -3377,6 +3383,31 @@ final class ImportModalOverlayView: UIView {
     private let pickDocButton = ImportSourceOptionRow(title: "Dokument auswählen",
                                                       assetName: "B06ImportIntoDocumentGreen")
     private let activitySpinner = UIActivityIndicatorView(style: .large)
+    // V208 (#7): SCHRITT 2 unter der Trennlinie — „2" + Folgefrage + Inhalt.
+    // Bei „Dokument auswählen" die EXAKTE Auswahl wie im Bewegen-Fenster (Baum aus
+    // Ordnern/Notizbüchern, auf-/zuklappbar, auswählbar). Bei „Aktuelles Dokument" die
+    // Typ-Auswahl „Als neue Seite einfügen"/„Als Bild einfügen" (B06-Icons). Mehr passiert
+    // nicht („Mach mehr erstmal nicht").
+    private let step2Badge = UIView()
+    private let step2BadgeLabel = UILabel()
+    private let step2QuestionLabel = UILabel()
+    private let insertAsPageButton = ImportSourceOptionRow(title: "Als neue Seite einfügen",
+                                                           assetName: "B06InsertAsNewPageGreen")
+    private let insertAsImageButton = ImportSourceOptionRow(title: "Als Bild einfügen",
+                                                            assetName: "B06InsertAsImageGreen")
+    private let docTreeScroll = UIScrollView()
+    private var docTreeRows: [MoveTreeRowControl] = []
+    private var hasMultipleShareItems = false
+    private enum Step2TreeKind {
+        case root
+        case folder(HomeFolderItem)
+        case document(HomeDocumentItem)
+    }
+    private var treeKind: [Step2TreeKind] = []
+    private var treeDepth: [Int] = []
+    private var treeExpanded: [Bool] = []
+    private var treeHasChildren: [Bool] = []
+    private var selectedDocID: UUID?
     // V205 (#9): Fehler EXAKT wie „In Text umwandeln" (HandwritingConvertOverlayView):
     // Statuszeile + Okay direkt im Fenster-Body, großzügige Abstände — KEIN eigener
     // Rahmen/Kasten mehr.
@@ -3462,6 +3493,44 @@ final class ImportModalOverlayView: UIView {
         panelClip.addSubview(pickDocButton)
         updateImportSelectionChrome()
 
+        // V208 (#7): Schritt-2-Elemente (unter der Trennlinie).
+        step2Badge.backgroundColor = .clear
+        step2Badge.layer.borderWidth = 1.6
+        step2Badge.layer.borderColor = AppTheme.penSelection.cgColor
+        step2Badge.layer.cornerRadius = 14
+        step2Badge.isUserInteractionEnabled = false
+        step2Badge.isHidden = true
+        panelClip.addSubview(step2Badge)
+        step2BadgeLabel.text = "2"
+        step2BadgeLabel.font = AppTheme.futuraDemi(14)
+        step2BadgeLabel.textColor = AppTheme.penSelection
+        step2BadgeLabel.textAlignment = .center
+        step2BadgeLabel.isUserInteractionEnabled = false
+        step2Badge.addSubview(step2BadgeLabel)
+        step2QuestionLabel.font = AppTheme.futuraDemi(16)
+        step2QuestionLabel.textColor = AppTheme.ink
+        step2QuestionLabel.textAlignment = .left
+        step2QuestionLabel.isUserInteractionEnabled = false
+        step2QuestionLabel.isHidden = true
+        panelClip.addSubview(step2QuestionLabel)
+
+        insertAsPageButton.isUserInteractionEnabled = true
+        insertAsPageButton.addTarget(self, action: #selector(insertTypeTapped(_:)),
+                                     for: .touchUpInside)
+        insertAsPageButton.isHidden = true
+        panelClip.addSubview(insertAsPageButton)
+        insertAsImageButton.isUserInteractionEnabled = true
+        insertAsImageButton.addTarget(self, action: #selector(insertTypeTapped(_:)),
+                                      for: .touchUpInside)
+        insertAsImageButton.isHidden = true
+        panelClip.addSubview(insertAsImageButton)
+
+        docTreeScroll.showsVerticalScrollIndicator = true
+        docTreeScroll.showsHorizontalScrollIndicator = false
+        docTreeScroll.backgroundColor = .clear
+        docTreeScroll.isHidden = true
+        panelClip.addSubview(docTreeScroll)
+
         // V204 (#8c): Apple-Lade-Spinner mittig während der Share-Inhalt-Analyse.
         activitySpinner.color = AppTheme.ink
         activitySpinner.hidesWhenStopped = true
@@ -3516,6 +3585,169 @@ final class ImportModalOverlayView: UIView {
         currentDocButton.isSelectedMode = (sender === currentDocButton)
         pickDocButton.isSelectedMode = (sender === pickDocButton)
         updateImportSelectionChrome()
+        updateStep2()
+    }
+
+    // MARK: - V208 (#7): Schritt 2
+
+    @objc private func insertTypeTapped(_ sender: UIControl) {
+        // V208 (#7c): Typ-Auswahl „Als neue Seite einfügen"/„Als Bild einfügen" — Radio.
+        guard sender !== insertAsImageButton || !hasMultipleShareItems else { return }
+        insertAsPageButton.isSelectedMode = (sender === insertAsPageButton)
+        insertAsImageButton.isSelectedMode = (sender === insertAsImageButton)
+    }
+
+    private func updateStep2() {
+        let selCurrent = currentDocButton.isSelectedMode
+        let selPick = pickDocButton.isSelectedMode
+        step2Badge.isHidden = !(selCurrent || selPick)
+        step2QuestionLabel.isHidden = !(selCurrent || selPick)
+        insertAsPageButton.isHidden = !selCurrent
+        insertAsImageButton.isHidden = !selCurrent
+        docTreeScroll.isHidden = !selPick
+        if selCurrent {
+            step2QuestionLabel.text = "Als neue Seite oder als Bild?"
+            // V208 (#7d): „Als Bild einfügen" abgedunkelt transparent, wenn der geteilte
+            // Inhalt aus mehreren Seiten/Bildern besteht.
+            insertAsImageButton.alpha = hasMultipleShareItems ? 0.35 : 1.0
+            insertAsImageButton.isUserInteractionEnabled = !hasMultipleShareItems
+            if hasMultipleShareItems {
+                insertAsImageButton.isSelectedMode = false
+                insertAsPageButton.isSelectedMode = true
+            }
+        } else if selPick {
+            step2QuestionLabel.text = "Welches Dokument?"
+            buildDocTreeIfNeeded()
+        }
+        setNeedsLayout()
+    }
+
+    private func buildDocTreeIfNeeded() {
+        guard docTreeRows.isEmpty else { return }
+        // V208 (#7b): EXAKTE Dokument-Auswahl wie im Bewegen-Fenster — gleiche
+        // `MoveTreeRowControl`-Zeilen (Ordner auf-/zuklappbar, Notizbücher auswählbar).
+        treeKind = [.root]
+        treeDepth = [0]
+        treeExpanded = [true]
+        treeHasChildren = [true]
+        appendChildren(of: nil, depth: 1)
+        for (i, _) in treeKind.enumerated() {
+            let row = MoveTreeRowControl()
+            row.onTapRow = { [weak self, weak row] in
+                guard let self, let row else { return }
+                self.handleTreeRowTap(at: self.docTreeRows.firstIndex(of: row) ?? 0)
+            }
+            docTreeScroll.addSubview(row)
+            docTreeRows.append(row)
+            configureTreeRow(row, at: i)
+        }
+    }
+
+    private func appendChildren(of folderID: UUID?, depth: Int) {
+        let folders = HomeFolderStore.shared.allFolders
+            .filter { $0.parentID == folderID }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let docs = DocumentLibraryStore.shared.documents
+            .filter { $0.parentID == folderID && !$0.isTrashed }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        for f in folders {
+            treeKind.append(.folder(f))
+            treeDepth.append(depth)
+            treeExpanded.append(false)
+            let hasKids = HomeFolderStore.shared.allFolders.contains { $0.parentID == f.id } ||
+                DocumentLibraryStore.shared.documents.contains { $0.parentID == f.id }
+            treeHasChildren.append(hasKids)
+        }
+        for d in docs {
+            treeKind.append(.document(d))
+            treeDepth.append(depth)
+            treeExpanded.append(false)
+            treeHasChildren.append(false)
+        }
+    }
+
+    private func configureTreeRow(_ row: MoveTreeRowControl, at index: Int) {
+        let depth = treeDepth[index]
+        let expanded = treeExpanded[index]
+        let hasKids = treeHasChildren[index]
+        switch treeKind[index] {
+        case .root:
+            row.configureRoot(title: "Dokumente", fits: true, selected: false)
+        case .folder(let f):
+            row.configureFolder(f, depth: depth, hasChildren: hasKids,
+                                expanded: expanded, fits: true, selected: false)
+        case .document(let d):
+            row.configureDocument(d, depth: depth, fits: true, selected: selectedDocID == d.id)
+        }
+    }
+
+    private func handleTreeRowTap(at index: Int) {
+        guard index >= 0 && index < treeKind.count else { return }
+        switch treeKind[index] {
+        case .root:
+            treeExpanded[index].toggle()
+            rebuildTreeRows()
+        case .folder(let f):
+            folderExpandedState[f.id] = !(folderExpandedState[f.id] ?? false)
+            rebuildTreeRows()
+        case .document(let d):
+            selectedDocID = (selectedDocID == d.id) ? nil : d.id
+            for (i, row) in docTreeRows.enumerated() { configureTreeRow(row, at: i) }
+        }
+    }
+
+    private func rebuildTreeRows() {
+        treeKind = [.root]
+        treeDepth = [0]
+        treeExpanded = [treeExpanded.first ?? true]
+        treeHasChildren = [true]
+        rebuildAppendChildren(of: nil, depth: 1)
+        while docTreeRows.count < treeKind.count {
+            let row = MoveTreeRowControl()
+            row.onTapRow = { [weak self, weak row] in
+                guard let self, let row else { return }
+                self.handleTreeRowTap(at: self.docTreeRows.firstIndex(of: row) ?? 0)
+            }
+            docTreeScroll.addSubview(row)
+            docTreeRows.append(row)
+        }
+        for (i, _) in treeKind.enumerated() {
+            docTreeRows[i].isHidden = false
+            configureTreeRow(docTreeRows[i], at: i)
+        }
+        for i in treeKind.count..<docTreeRows.count { docTreeRows[i].isHidden = true }
+        setNeedsLayout()
+    }
+
+    private func rebuildAppendChildren(of folderID: UUID?, depth: Int) {
+        // Sichtbare Zeilen gemäß Expanded-Zuständen neu aufbauen (Rekursion über Tiefe).
+        let folders = HomeFolderStore.shared.allFolders
+            .filter { $0.parentID == folderID }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let docs = DocumentLibraryStore.shared.documents
+            .filter { $0.parentID == folderID && !$0.isTrashed }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        for f in folders {
+            let hasKids = HomeFolderStore.shared.allFolders.contains { $0.parentID == f.id } ||
+                DocumentLibraryStore.shared.documents.contains { $0.parentID == f.id }
+            let expanded = expandedStateForFolder(f.id)
+            treeKind.append(.folder(f))
+            treeDepth.append(depth)
+            treeExpanded.append(expanded)
+            treeHasChildren.append(hasKids)
+            if expanded { rebuildAppendChildren(of: f.id, depth: depth + 1) }
+        }
+        for d in docs {
+            treeKind.append(.document(d))
+            treeDepth.append(depth)
+            treeExpanded.append(false)
+            treeHasChildren.append(false)
+        }
+    }
+
+    private var folderExpandedState: [UUID: Bool] = [:]
+    private func expandedStateForFolder(_ id: UUID) -> Bool {
+        folderExpandedState[id] ?? false
     }
 
     private func updateImportSelectionChrome() {
@@ -3541,11 +3773,12 @@ final class ImportModalOverlayView: UIView {
         activitySpinner.startAnimating()
         setNeedsLayout()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let detected = Self.analyzeSharedContent(at: shareURL)
+            let itemCount = Self.analyzeSharedContent(at: shareURL)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.activitySpinner.stopAnimating()
-                if detected {
+                if let itemCount {
+                    self.hasMultipleShareItems = itemCount > 1
                     self.stepBadge.isHidden = false
                     self.questionLabel.isHidden = false
                     self.selectionDivider.isHidden = false
@@ -3560,29 +3793,31 @@ final class ImportModalOverlayView: UIView {
     }
 
     /// Erkennt PDFs (auch mehrseitige), einzelne/mehrere Bilder und Ordner mit Bildern.
-    /// Sonderformate/Nichts-Erkennung = false.
-    private static func analyzeSharedContent(at url: URL) -> Bool {
+    /// V208 (#7d): liefert die ANZAHL der Seiten/Bilder (nil = nicht erkannt) — „Als Bild
+    /// einfügen" wird bei mehreren Seiten/Bildern abgedunkelt transparent.
+    private static func analyzeSharedContent(at url: URL) -> Int? {
         let fm = FileManager.default
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return false }
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return nil }
         if isDir.boolValue {
             let imgs = (try? fm.contentsOfDirectory(atPath: url.path))?.filter {
                 ["png", "jpg", "jpeg", "heic", "webp", "tiff", "gif"].contains(
                     ($0 as NSString).pathExtension.lowercased())
             } ?? []
-            return !imgs.isEmpty
+            return imgs.isEmpty ? nil : imgs.count
         }
         let ext = url.pathExtension.lowercased()
         if ext == "pdf" {
-            return CGPDFDocument(url as CFURL) != nil
+            guard let doc = CGPDFDocument(url as CFURL) else { return nil }
+            return max(1, doc.numberOfPages)
         }
         let imgExts = ["png", "jpg", "jpeg", "heic", "webp", "tiff", "gif", "bmp"]
         if imgExts.contains(ext) {
-            return CGImageSourceCreateWithURL(url as CFURL, nil) != nil
+            return CGImageSourceCreateWithURL(url as CFURL, nil) != nil ? 1 : nil
         }
-        return false
+        return nil
     }
 
     private func showFailureCard() {
@@ -3657,6 +3892,34 @@ final class ImportModalOverlayView: UIView {
                                         height: 1.0 / max(1, traitCollection.displayScale))
         headerDivider.frame = CGRect(x: 0, y: headerH, width: side,
                                      height: 1.0 / max(1, traitCollection.displayScale))
+
+        // V208 (#7): Schritt 2 direkt unter der Trennlinie — „2" + Folgefrage + Inhalt.
+        let divY = optY + optH + 26
+        let s2Y = divY + 18
+        step2Badge.frame = CGRect(x: sidePad, y: s2Y, width: 28, height: 28)
+        step2BadgeLabel.frame = step2Badge.bounds
+        step2QuestionLabel.frame = CGRect(x: sidePad + 28 + 12, y: s2Y - 3,
+                                          width: max(60, side - sidePad * 2 - 40), height: 34)
+        let s2ContentY = s2Y + 28 + 14
+        let s2Bottom = side - 22
+        if !insertAsPageButton.isHidden {
+            let optH2: CGFloat = 110
+            let optW2 = (side - sidePad * 2 - 14) * 0.5
+            insertAsPageButton.setRestingFrame(CGRect(x: sidePad, y: s2ContentY,
+                                                      width: optW2, height: optH2))
+            insertAsImageButton.setRestingFrame(CGRect(x: sidePad + optW2 + 14, y: s2ContentY,
+                                                       width: optW2, height: optH2))
+        }
+        if !docTreeScroll.isHidden {
+            docTreeScroll.frame = CGRect(x: 0, y: s2ContentY, width: side,
+                                         height: max(46, s2Bottom - s2ContentY))
+            var ry: CGFloat = 0
+            for row in docTreeRows where !row.isHidden {
+                row.frame = CGRect(x: 0, y: ry, width: side, height: 46)
+                ry += 46
+            }
+            docTreeScroll.contentSize = CGSize(width: side, height: ry)
+        }
 
         // V205 (#9c): Fehler-Body EXAKT wie „In Text umwandeln" (layoutStatusPhase):
         // Label-Höhe dynamisch, 22 pt Abstand, Okay min(180)×44 mittig, pad 28.

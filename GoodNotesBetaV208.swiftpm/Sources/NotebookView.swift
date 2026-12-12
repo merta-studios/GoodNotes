@@ -2812,7 +2812,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.minimumZoomScale = 0.15
         fingerScrollView.scrollsToTop = false // V105 (#2): Tapping Bar 1 / status bar must NEVER scroll page to top!
         fingerScrollView.delegate = self
-        fingerScrollView.panGestureRecognizer.isEnabled = false
+        // V208 (#1a): nativer Pan aktiv (Randband-Gate in FingerCanvasScrollView) — nur so
+        // kann der native Scrollbar-Thumb gezogen werden.
+        fingerScrollView.panGestureRecognizer.isEnabled = true
         fingerScrollView.pinchGestureRecognizer?.isEnabled = false
         let ownPan = UIPanGestureRecognizer(target: self, action: #selector(handleOwnedPan(_:)))
         ownPan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
@@ -2962,7 +2964,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.addSubview(fingerScrollContent)
         // Reassert single ownership after the zoomable content is installed.
         // UIKit may configure its native recognizers while the zoom view is attached.
-        fingerScrollView.panGestureRecognizer.isEnabled = false
+        fingerScrollView.panGestureRecognizer.isEnabled = true // V208 (#1a): Thumb-Drag
         fingerScrollView.pinchGestureRecognizer?.isEnabled = false
         insertSubview(fingerScrollView, at: 0)
         // V136: invisible animation surface. It never draws or receives
@@ -4094,9 +4096,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // A new tool always restores the dock, but its visibility is NOT saved.
         let barWasVisibleBeforeSwitch = !floatingBar.isHidden && !floatingHidden
         if floatingHidden {
-            floatingHidden = false
-            floatingBar.isHidden = false
-            floatingBar.alpha = 1 // V203 (#4): restore paths must fix alpha too.
+            // V208 (#4): Bar 3 beim Werkzeugwechsel (z. B. von Objekte-/Bild-Werkzeug)
+            // NICHT mehr ohne Animation neu einblenden — der Restore-Path poppte sie
+            // instant rein (`isHidden = false; alpha = 1`). Jetzt über die animierte
+            // Sichtbarkeits-Routine (0.24 s Slide + Fade wie überall sonst).
+            setFloatingHidden(false)
         }
         closePopover(animated: false)
         closePenPanel(animated: true)
@@ -6022,7 +6026,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 activeBtn.frame = target
             }
         }
-        // V207 (#4): Undo-Scrub verschiebt historyBar → Biss-Clips erneuern.
+        // V208 (#3): Undo-Scrub verschiebt historyBar → Bar-Clips erneuern.
         updateBar3CornerClips()
     }
 
@@ -12462,7 +12466,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // auch) — nicht mehr schwarz. V207 (#10b): kein Hover-Halo solange die weiße
         // Auswahl-Kachel sichtbar ist.
         let globeOpen = globeWindow != nil
-        let worldName = globeOpen ? "B01WorldColor" : "B01WorldBlack"
+        // V208 (#9a): das GEFÄRBTE Icon ist der Normalfall („gefärbtes Icon … immer noch
+        // schwarz") — nicht nur bei offenem Fenster.
+        let worldName = "B01WorldColor"
         bar2Left[0].setArtwork(UIImage(named: sidebarName, in: .module, compatibleWith: nil))
         bar2Left[1].setArtwork(UIImage(named: "B01SearchBlack", in: .module, compatibleWith: nil))
         bar2Left[2].setArtwork(UIImage(named: worldName, in: .module, compatibleWith: nil))
@@ -14310,7 +14316,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             compactStickyScroll.contentOffset = .zero
         }
         updateCompactStickyScrollMask()
-        // V207 (#4): Biss-Clips auch nach Sticky-Sync (falls wieder top-docked).
+        // V208 (#3): Bar-Clips auch nach Sticky-Sync (falls wieder top-docked).
         updateBar3CornerClips()
     }
 
@@ -14469,52 +14475,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return path
     }
 
-    /// V207 (#4): BISS-CLIP für top-dockte Bar-3-Teile (historyBar + floatingBar). Die
-    /// Fuß-Viertelkreise von Bar 2 (r = barCornerRadius, Zentren 23 pt von den Fenster-
-    /// rändern entfernt) laufen EXAKT durch die oberen Ecken dieser Balken — „der Fuß-Bogen
-    /// geht durch die Ecke". Frühere Versuche rundeten nur die Ecken (wirkungslos). Jetzt
-    /// wird pro Ecke der Kasten (r × r) MINUS der Fuß-Disc weggeschnitten (evenOdd):
-    /// Kontur = Eckenpunkt → Kastenkante → Bogen → zurück. Der Bar-Dock darf weit rechts
-    /// liegen — der Clip übernimmt (KEIN Margin).
-    private func topDockBiteClipPath(size: CGSize, viewFrame: CGRect,
-                                     base: UIBezierPath) -> UIBezierPath {
-        let radius = barCornerRadius
-        let footCenterYPage = upperGreenBaseHeight + resolvedStatusInset()
-            + secondBarHeight + radius
-        let footY = footCenterYPage - viewFrame.minY
-        let candidates: [(footX: CGFloat, boxX: CGFloat)] = [
-            (23, 0),
-            (bounds.width - 23, size.width - radius)
-        ]
-        for cand in candidates {
-            let box = CGRect(x: cand.boxX, y: 0, width: radius, height: radius)
-            let closestX = max(box.minX, min(cand.footX, box.maxX))
-            let closestY = max(box.minY, min(footY, box.maxY))
-            let dx = closestX - cand.footX
-            let dy = closestY - footY
-            // Nur wenn die Fuß-Disc den Eckenkasten wirklich schneidet.
-            guard dx * dx + dy * dy < radius * radius - 1 else { continue }
-            base.append(UIBezierPath(rect: box))
-            base.append(UIBezierPath(ovalIn: CGRect(x: cand.footX - radius,
-                                                   y: footY - radius,
-                                                   width: radius * 2,
-                                                   height: radius * 2)))
-        }
-        return base
-    }
-
-    /// V207 (#4): Biss-Clips für historyBar + floatingBar erneuern. Wird bei JEDEM Layout,
-    /// Dock-Wechsel, Undo-Scrub und Floating-Drag-Ende gerufen — die Ecken liegen dann
-    /// dauerhaft unter Bar 2s Schulter-Füßen.
+    /// V208 (#3): SAUBERE Bar-3-Ecken ohne Biss-Clip. Der V207-Biss (evenOdd: Kasten +
+    /// Fuß-Disc) erzeugte den „Dreiviertelkreis" über dem Rückgängig-Button und in Bar 3
+    /// und machte oben rechts die Rundung kaputt — die Disc-Teile AUSSERHALB des r×r-
+    /// Kastens wurden mit weggeschnitten (2 Kreuzungen → Kreis-Loch). Jetzt maskieren
+    /// BEIDE Balken einfach mit `dockedBar3TopClippedPath` (oben r=23, unten r=12) —
+    /// keine Subtraktion, kein Loch, exakt die gewünschte Kontur.
     private func updateBar3CornerClips() {
         let topDocked = (floatingDock == .top) && !compactStickyActive && !floatingHidden
         if floatingBar.superview === self, topDocked, floatingBar.bounds.width > 40 {
-            let size = floatingBar.bounds.size
-            let base = dockedBar3TopClippedPath(size: size)
-            let path = topDockBiteClipPath(size: size, viewFrame: floatingBar.frame, base: base)
+            let path = dockedBar3TopClippedPath(size: floatingBar.bounds.size)
             let mask = CAShapeLayer()
             mask.frame = floatingBar.bounds
-            mask.fillRule = .evenOdd
             mask.path = path.cgPath
             floatingBar.layer.mask = mask
             floatingBar.layer.shadowPath = path.cgPath
@@ -14522,11 +14494,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if historyBar.superview === self, topDocked, !restoringHistoryBar {
             let size = historyBar.bounds.size
             guard size.width > 20, size.height > 20 else { return }
-            let base = UIBezierPath(roundedRect: historyBar.bounds, cornerRadius: 12)
-            let path = topDockBiteClipPath(size: size, viewFrame: historyBar.frame, base: base)
+            let path = dockedBar3TopClippedPath(size: size)
             let mask = CAShapeLayer()
             mask.frame = historyBar.bounds
-            mask.fillRule = .evenOdd
             mask.path = path.cgPath
             historyBar.layer.mask = mask
             historyBar.layer.shadowPath = path.cgPath
@@ -14546,7 +14516,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.floatingBar.center = center
             CATransaction.commit()
         }
-        // V207 (#4): Frame/Center-Änderung → Biss-Clips erneuern.
+        // V208 (#3): Frame/Center-Änderung → Bar-Clips erneuern.
         updateBar3CornerClips()
     }
 
@@ -18611,7 +18581,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             zoomOverviewOverlay.setNavigationEnabled(true)
             ownedPan?.isEnabled = zoomAreaGestureRect == nil
             ownedPinch?.isEnabled = zoomAreaGestureRect == nil
-            fingerScrollView.panGestureRecognizer.isEnabled = false
+            fingerScrollView.panGestureRecognizer.isEnabled = true // V208 (#1a): Thumb-Drag
             fingerScrollView.pinchGestureRecognizer?.isEnabled = false
             rulerGesture?.isEnabled = true
             barContainer.isUserInteractionEnabled = true
@@ -20976,10 +20946,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ownedMotionLink != nil || ownedGlideLink != nil
         if userDriven { lastIndicatorUserActivityAt = now }
         if fingerScrollView.contentSize.height <= fingerScrollView.bounds.height + 2 { return }
-        // Harte Deadline: der Indikator endet spätestens 2.8 s nach dem letzten echten
-        // Input („nach dem Stand des Blattes soll die Leiste ausgehen").
+        // V208 (#1b): „bei Stand des Blatts bleibt sie ewig sichtbar" — Settle-Loops riefen
+        // `immediate: true` und verlängerten die Deadline endlos. OHNE echten Input in den
+        // letzten 2.8 s sind `immediate`-Flashes jetzt WIRKUNGLOS (kein Anzeigen, keine
+        // Verlängerung). Nur echtes Ziehen/Halten/Scrollen zeigt und hält die Leiste.
         let deadline = lastIndicatorUserActivityAt + 2.8
-        if userDriven || immediate {
+        let immediateAllowed = immediate && now - lastIndicatorUserActivityAt < 2.8
+        if userDriven || immediateAllowed {
             scrollIndicatorVisibleUntil = max(scrollIndicatorVisibleUntil, deadline)
             if !fingerScrollView.showsVerticalScrollIndicator {
                 fingerScrollView.showsVerticalScrollIndicator = true
@@ -21002,8 +20975,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let remaining = max(0.1, scrollIndicatorVisibleUntil - CACurrentMediaTime())
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
+            let panActive = self.ownedPan?.state == .began || self.ownedPan?.state == .changed
+            let pinchActive = self.ownedPinch?.state == .began || self.ownedPinch?.state == .changed
             if self.fingerScrollView.isDragging || self.fingerScrollView.isDecelerating ||
-                self.fingerScrollView.isTracking {
+                self.fingerScrollView.isTracking || panActive || pinchActive {
+                // V208 (#1a): „wehe" — Mitten im Ziehen/Gedrückt-Halten wird die Leiste
+                // NIEMALS ausgeblendet (das tötete Dicker-bei-Drücken + den Thumb-Drag).
                 self.scheduleIndicatorDeadline()
                 return
             }
@@ -30421,14 +30398,23 @@ private final class FingerCanvasScrollView: UIScrollView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        panGestureRecognizer.isEnabled = false
+        // V208 (#1a): der native Pan BLEIBT aktiv — er treibt den Scrollbar-Thumb-Drag
+        // („man kann sie NOCH IMMER nicht ziehen"). `gestureRecognizerShouldBegin` unten
+        // begrenzt ihn auf das rechte Randband; anderswo bleibt alles beim ownedPan.
         pinchGestureRecognizer?.isEnabled = false
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === panGestureRecognizer ||
-           gestureRecognizer === pinchGestureRecognizer {
+        if gestureRecognizer === pinchGestureRecognizer {
             return false
+        }
+        if gestureRecognizer === panGestureRecognizer {
+            // V208 (#1a): Apple-nativer Scroll/Thumb-Drag NUR im rechten Randband (28 pt) —
+            // da gehört der Indikator dem System (ziehen + Verdicken beim Drücken = nativ).
+            guard !shouldBlockFingerNavigation, !shouldPassThroughAllTouches else { return false }
+            let pt = gestureRecognizer.location(in: self)
+            let band: CGFloat = 28
+            return pt.x >= bounds.width - band
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }

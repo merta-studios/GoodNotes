@@ -198,9 +198,10 @@ final class HomeMoveModalOverlay: UIView {
         previewCard.layer.shadowOffset = CGSize(width: 0, height: 3)
         previewStackWrap.addSubview(previewCard)
 
-        // V207 (#2): Vorschau zeigt die Seite/Umschlag UNBESCHNITTEN — Ecken LINKS eckig,
-        // rechts rund wie im Home-Bildschirm (V206s „alle Ecken rund" war falsch).
-        previewImageView.contentMode = .scaleAspectFit
+        // V208 (#2): EXAKT wie im Home-Bildschirm — `scaleAspectFill` + rechts abgerundet.
+        // Mit `scaleAspectFit` zeigte die Vorschau die Ecken der Umschlag-Graphik oben links
+        // rund („hat die Vorschau oben links abgerundete Ecken, darf nicht").
+        previewImageView.contentMode = .scaleAspectFill
         previewImageView.layer.cornerRadius = 8.5
         previewImageView.layer.cornerCurve = .continuous
         previewImageView.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
