@@ -331,6 +331,12 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         // wieder SEITLICH SCROLLBAR („Löschen war zu weit rechts"), die Buttons wieder
         // größer wie vorher. Ziehen auf einem Button scrollt wie gewohnt (ButtonScrollView).
         multiSelectActionsScroll.isScrollEnabled = true
+        // V206 (#3): das Ziehen BEGINNT sehr oft auf einem Button — der Strip MUSS dann
+        // scrollen können („man kann nicht scrollen, wenn man auf einem Button zieht").
+        // `MultiSelectPlaceholderActionButton` ist ein UIControl (kein UIButton), und die
+        // Standard-Regel in ButtonScrollView cancelt UIControl-Tracking nie → Drag = nie
+        // Scroll. alwaysCancelsControlTracking cancelt jeden Button-Press beim Ziehen.
+        multiSelectActionsScroll.alwaysCancelsControlTracking = true
         multiSelectActionsScroll.isHidden = true
         addSubview(multiSelectActionsScroll)
 
@@ -1507,15 +1513,16 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let multiBarY = topPad + closeSide + 12
         let multiBarH: CGFloat = 54
         applyRestingRect(multiSelectActionsScroll, CGRect(x: 0, y: multiBarY, width: w, height: multiBarH))
-        // V205 (#4): Buttons wieder GRÖSSER wie vorher (78 pt, V204 hatte sie auf 54–72
-        // gestaucht) — der Strip scrollt horizontal weiter, bis alles erreichbar ist.
-        let itemW: CGFloat = 78
+        // V206 (#3): Größe wie am Anfang (60 pt — V205-78 war „zu groß"): 4 Buttons passen
+        // ganz rein, der 5. (Löschen) lugt als SCROLL-HINWEIS heraus („So denken Leute, ich
+        // kann hier nicht mal scrollen"). Der Strip scrollt weiter horizontal.
+        let itemW: CGFloat = 60
         var ax = pad
         for btn in multiSelectActionButtons {
             applyRestingRect(btn, CGRect(x: ax, y: 0, width: itemW, height: multiBarH))
-            ax += itemW + 10
+            ax += itemW + 8
         }
-        multiSelectActionsScroll.contentSize = CGSize(width: max(w, ax - 10 + pad),
+        multiSelectActionsScroll.contentSize = CGSize(width: max(w, ax - 8 + pad),
                                                       height: multiBarH)
 
         // Header divider stays stationary between "Seiten" and "Gliederung" so the slide
