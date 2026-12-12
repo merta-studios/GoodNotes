@@ -958,6 +958,10 @@ final class DocumentLibraryStore: @unchecked Sendable {
         // V195 (#15): A brand-new notebook's initial page list IS the complete truth (this
         // process just created it), so unlock structural writes before the first manifest write.
         markDocumentPagesLoaded(docID)
+        // V205 (#7e): die ERSTEN Seiten (Umschlag = Seite 1 + Papier) SYNCHRON persistieren —
+        // ein unmittelbar folgendes Öffnen darf das Manifest nie verfehlen (Fallback war
+        // „eine leere Seite" statt Umschlag + Papier).
+        let writeDone = DispatchSemaphore(value: 0)
         ioQueue.async {
             for (aid, img) in initialAssets {
                 self.writeAssetIfMissing(img, id: aid)
@@ -968,7 +972,9 @@ final class DocumentLibraryStore: @unchecked Sendable {
                                   documentID: docID,
                                   revision: 1,
                                   updatedAt: now)
+            writeDone.signal()
         }
+        writeDone.wait()
         postLibraryChanged(sourceWindowID: sourceWindowID, documentID: docID)
         return item
     }

@@ -15,10 +15,27 @@ fit = (project / "Sources/ShapeRecognition.swift").read_text()
 
 # The user's sketch is a quarter arc UNDER the center baseline, never a
 # normal roundedRect (cutting inside the bar) or an oversized 270-degree arc.
-assert view.count("path.addArc(withCenter:") == 2
+# V205 (#5): two ADDITIONAL quarter arcs clip the sticky Bar-3 top corners under
+# Bar 2's shoulders ("unter Bar 2 geclipt") — never over Bar 2.
+assert view.count("path.addArc(withCenter:") == 4
 assert view.count("clockwise: false") == 2
+assert view.count("clockwise: true") >= 2  # V205-Schulter-Clip + bestehende Kurven
 assert "startAngle: 0, endAngle: -.pi / 2" in view
 assert "startAngle: -.pi / 2, endAngle: -.pi" in view
+assert "startAngle: -.pi, endAngle: -.pi / 2, clockwise: true" in view
+assert "startAngle: -.pi / 2, endAngle: 0, clockwise: true" in view
+assert "clipTopLeftUnderArc" in view and "clipTopRightUnderArc" in view
+# The shoulder clip arcs stay exactly in Bar 2's corner cutout boxes.
+for w, r in [(768, 23), (320, 23)]:
+    c = (w - r, r)
+    pts = [(c[0]+r*cos(-pi/2 + pi/2*t), c[1]+r*sin(-pi/2 + pi/2*t))
+           for t in [i/64 for i in range(65)]]
+    assert hypot(pts[0][0]-c[0], pts[0][1]-(c[1]-r)) < 1e-8
+    assert hypot(pts[-1][0]-w, pts[-1][1]-r) < 1e-8
+    assert all(w-r-1e-9 <= x <= w+1e-9 and -1e-9 <= y <= r+1e-9 for x, y in pts)
+    cl = (r, r)
+    ptsl = [(cl[0]+r*cos(-pi-pi/2*t*-1), cl[1]+r*sin(-pi + pi/2*t)) for t in [i/64 for i in range(65)]]
+    assert all(-1e-9 <= x <= r+1e-9 and -1e-9 <= y <= r+1e-9 for x, y in ptsl)
 for w, h, r in [(768, 76.4, 23), (1366, 46, 23)]:
     right = (w-r, h+r)
     left = (r, h+r)

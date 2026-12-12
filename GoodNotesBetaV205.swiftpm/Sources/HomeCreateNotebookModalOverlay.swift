@@ -32,6 +32,8 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
     private let headerDivider = UIView()
 
     // Element 1: Name
+    /// V205 (#7d): Umschlag-Vorschau im „Ordner erstellen"-Vorschau-Slot.
+    private let topPreviewCard = UIImageView()
     private let nameCard = UIView()
     private let nameCaption = UILabel()
     private let nameField = UITextField()
@@ -156,6 +158,20 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
         )
         nameCard.addSubview(nameField)
 
+        // V205 (#7d): Umschlag-Vorschau im Vorschau-Slot wie „Ordner erstellen".
+        topPreviewCard.backgroundColor = .white
+        topPreviewCard.layer.cornerRadius = 8
+        topPreviewCard.layer.cornerCurve = .continuous
+        topPreviewCard.layer.shadowColor = UIColor.black.cgColor
+        topPreviewCard.layer.shadowOpacity = 0.16
+        topPreviewCard.layer.shadowRadius = 8
+        topPreviewCard.layer.shadowOffset = CGSize(width: 0, height: 4)
+        topPreviewCard.contentMode = .scaleAspectFit
+        topPreviewCard.clipsToBounds = true
+        topPreviewCard.layer.borderWidth = 0.6
+        topPreviewCard.layer.borderColor = UIColor.black.withAlphaComponent(0.10).cgColor
+        summaryContainer.addSubview(topPreviewCard)
+
         // Item 2: Umschlag
         coverChoiceCard.addTarget(self, action: #selector(openCoverPicker), for: .touchUpInside)
         summaryContainer.addSubview(coverChoiceCard)
@@ -175,6 +191,7 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
         // V203 (#8b): just the chosen name under the card ("unter Papier steht Leer").
         let coverSub = selectedCover.isNoCover ? "Ohne Umschlag" : selectedCover.title
         coverChoiceCard.update(image: coverImg, subtitle: coverSub)
+        topPreviewCard.image = coverImg
 
         let paperImg = PageTemplateRenderer.previewImage(
             for: selectedPaperTemplate,
@@ -381,17 +398,27 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
     }
 
     @objc private func confirmTapped() {
-        // V203 (#8): cover selection is Pflicht ("ohne geht nicht").
-        guard !selectedCover.isNoCover else { return }
+        // V205 (#7e): der Umschlag MUSS als Seite 1 entstehen („Mir reicht's: Umschlag =
+        // Seite 1. Dann Schreibblatt."). Kein stiller Abbruch und KEIN nil-Cover mehr —
+        // im Zweigefall greift der Default „Grün", damit createNotebook IMMER
+        // Umschlag + Papier (2 Seiten) anlegt.
         HomePencilHaptics.confirmImpact(in: confirmButton)
         let rawName = (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = rawName.isEmpty ? "Unbenanntes Notizbuch" : rawName
         let tpl = selectedPaperTemplate
-        let coverDesc = selectedCover
+        var coverDesc = selectedCover
+        if coverDesc.isNoCover {
+            coverDesc = CoverTemplateDescriptor(title: "Grün", kind: .editorialMinimal,
+                                                colorHex1: "2E7D32", colorHex2: "66BB6A",
+                                                colorHex3: "F2F5EE")
+        }
         DocumentLibraryStore.shared.lastUsedNotebookTemplate = tpl
         PageTemplateStore.shared.recordUsed(tpl)
         CoverTemplateStore.shared.recordUsed(coverDesc)
         let coverImage = CoverTemplateRenderer.renderNotebookCoverImage(for: coverDesc)
+            ?? CoverTemplateRenderer.previewImage(for: coverDesc,
+                                                  boundingBox: CGSize(width: 1400, height: 1980),
+                                                  scale: 1.0)
         dismissAnimated { [weak self] in
             self?.onCreateNotebook?(finalName, tpl, coverImage)
             self?.onDismiss?()
@@ -437,15 +464,22 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
 
         let pad: CGFloat = min(28, max(16, panelW * 0.045))
         let innerW = panelW - pad * 2
-        // V204 (#7g): alles etwas TIEFER, Textbox DÜNNER — exakt wie „Ordner erstellen".
-        let nameY = headerH + 92
-        let nameH: CGFloat = 38
+        // V205 (#7d): Name EXAKT wie „Ordner erstellen" (Höhe/Position identisch):
+        // Vorschau 24 pt unter dem Header (124 hoch), Feld 34 pt darunter, Höhe 44.
+        let compactLayout = panelH < 490
+        let previewH: CGFloat = compactLayout ? 92 : 124
+        let previewY: CGFloat = headerH + (compactLayout ? 14 : 24)
+        topPreviewCard.frame = CGRect(x: round((panelW - round(previewH * 0.75)) * 0.5),
+                                      y: previewY,
+                                      width: round(previewH * 0.75), height: previewH)
+        let nameY = topPreviewCard.frame.maxY + (compactLayout ? 22 : 34)
+        let nameH: CGFloat = 44
         let fieldW = min(innerW, 380)
         nameCard.frame = CGRect(x: pad, y: nameY, width: innerW, height: nameH)
         nameField.frame = CGRect(x: round((innerW - fieldW) * 0.5), y: 0, width: fieldW, height: nameH)
 
-        // V204 (#7h): die Papier-/Umschlag-Kacheln WIRKLICH exakt mittig + Design wie im
-        // Vorlagen-Fenster (Schrift kleiner als bisher, Kacheln größer).
+        // V205 (#7a): die Papier-/Umschlag-Kacheln „etwas tiefer" — sie folgen dem tieferen
+        // Namen, weiter exakt mittig.
         let cardsTop = nameCard.frame.maxY + 42
         let cardW: CGFloat = 160
         let cardH: CGFloat = 216
@@ -468,6 +502,8 @@ private final class NotebookChoiceCard: UIControl {
     private let bgCard = UIView()
     private let previewShadow = UIView()
     private let previewImage = UIImageView()
+    /// V205 (#8): rechter Blatt-Schatten wie Home-Bildschirm.
+    private let previewDepth = CAGradientLayer()
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
     private let chevronView = UIImageView()
@@ -488,17 +524,25 @@ private final class NotebookChoiceCard: UIControl {
         addSubview(previewShadow)
 
         previewImage.contentMode = .scaleToFill
-        // V204 (#7h/#7i): Vorlagen-Fenster-Design (Preview corner 6) — UND alle Ecken
-        // abgerundet, ausdrücklich AUCH links („nicht links abgerundet … was eigentlich
-        // sein sollte").
+        // V205 (#8): die Umschlag-/Papier-Previews sind LINKS ECKIG, rechts abgerundet —
+        // genau wie die Home-Bildschirm-Kacheln (kehrt V204-maskedCorners-all4 um).
         previewImage.layer.cornerRadius = 6
         previewImage.layer.cornerCurve = .continuous
-        previewImage.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
-                                            .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        previewImage.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         previewImage.clipsToBounds = true
         previewImage.layer.borderWidth = 0.6
         previewImage.layer.borderColor = UIColor.black.withAlphaComponent(0.10).cgColor
         previewShadow.addSubview(previewImage)
+
+        // V205 (#8): rechts der typische Seiten-Schatten wie auf dem Home-Bildschirm
+        // (heller Verlaufstreifen am rechten Rand = Blatttiefe).
+        previewDepth.colors = [
+            UIColor.black.withAlphaComponent(0.16).cgColor,
+            UIColor.black.withAlphaComponent(0.0).cgColor
+        ]
+        previewDepth.startPoint = CGPoint(x: 1, y: 0.5)
+        previewDepth.endPoint = CGPoint(x: 0, y: 0.5)
+        previewShadow.layer.addSublayer(previewDepth)
 
         titleLabel.text = title
         titleLabel.font = AppTheme.futuraDemi(11.5)
@@ -516,6 +560,22 @@ private final class NotebookChoiceCard: UIControl {
 
         // V203 (#8b): no chevron — the paper window's cards have none.
         chevronView.isHidden = true
+
+        // V205 (#7b): grauer Hover-Hintergrund mit Animation (Pencil/Look).
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
+    }
+
+    private var isHovered = false
+    @objc private func handleHover(_ g: UIHoverGestureRecognizer) {
+        let now = (g.state == .began || g.state == .changed)
+        if now && !isHovered { HomePencilHaptics.hoverEntered(in: self) }
+        isHovered = now
+        UIView.animate(withDuration: isHovered ? 0.14 : 0.26, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+            self.bgCard.backgroundColor = self.isHovered
+                ? UIColor.black.withAlphaComponent(0.055)
+                : .clear
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(title:)") }
@@ -568,7 +628,21 @@ private final class NotebookChoiceCard: UIControl {
             previewShadow.frame = area
         }
         previewImage.frame = previewShadow.bounds
-        previewShadow.layer.shadowPath = UIBezierPath(roundedRect: previewShadow.bounds, cornerRadius: 8).cgPath
+        // V205 (#8): Schatten folgt der Form links eckig/rechts gerundet + Blatttiefe rechts.
+        let shapeRect = previewShadow.bounds
+        let shape = UIBezierPath()
+        shape.move(to: CGPoint(x: 0, y: 0))
+        shape.addLine(to: CGPoint(x: shapeRect.width - 6, y: 0))
+        shape.addArc(withCenter: CGPoint(x: shapeRect.width - 6, y: 6), radius: 6,
+                     startAngle: -.pi / 2, endAngle: 0, clockwise: true)
+        shape.addLine(to: CGPoint(x: shapeRect.width, y: shapeRect.height - 6))
+        shape.addArc(withCenter: CGPoint(x: shapeRect.width - 6, y: shapeRect.height - 6), radius: 6,
+                     startAngle: 0, endAngle: .pi / 2, clockwise: true)
+        shape.addLine(to: CGPoint(x: 0, y: shapeRect.height))
+        shape.close()
+        previewShadow.layer.shadowPath = shape.cgPath
+        previewDepth.frame = CGRect(x: max(0, shapeRect.width - 14), y: 0,
+                                    width: min(14, shapeRect.width), height: shapeRect.height)
         subtitleLabel.frame = CGRect(x: 4, y: h - subH - 1, width: max(20, w - 8), height: subH)
     }
 }

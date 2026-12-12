@@ -3342,7 +3342,9 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
         newWindowButton.setRestingFrame(CGRect(x: pad, y: g1Y, width: listW, height: rowH))
         exportButton.setRestingFrame(CGRect(x: pad, y: g1Y + rowH, width: listW, height: rowH))
         // V191 (#11): Full-width edge-to-edge menu separators.
-        g1Divider.frame = CGRect(x: pad, y: g1Y + rowH * 2 - 0.35, width: listW, height: 0.7)
+        // V205 (#2): die Trennlinie ZWISCHEN „In neuem Fenster öffnen" und „Exportieren"
+        // war eine Zeile zu tief (unter der ganzen Gruppe) — sie rutschte nach unten.
+        g1Divider.frame = CGRect(x: pad, y: g1Y + rowH - 0.35, width: listW, height: 0.7)
 
         moveButton.setRestingFrame(CGRect(x: pad, y: g2Y, width: listW, height: rowH))
         g2MoveDivider.frame = CGRect(x: pad, y: g2Y + rowH - 0.35, width: listW, height: 0.7)

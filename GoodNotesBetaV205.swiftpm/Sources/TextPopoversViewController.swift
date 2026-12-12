@@ -4119,18 +4119,26 @@ private final class ExportFormatOptionCard: UIControl {
 
     init(option: ExportFormatOption) {
         self.option = option
-        let cfg = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
+        // V205 (#10): GRÖSSERE Icons (36 statt 28/22) für alle vier Typen; nicht ausgewählte
+        // Typen sind IMMER grau (auch „Bild" — die alte Graustufen-Malerei ließ Gelb
+        // hartkodiert); „GoodNotes"/„GoodNotes Advanced" nutzen die neuen
+        // BlattwerkIcons-JPEGs statt Apple-Symbole.
+        let big = CGSize(width: 36, height: 36)
         if option == .pdf {
-            let tpl = Self.makePDFRibbonIcon(size: CGSize(width: 28, height: 28))
+            let tpl = Self.makePDFRibbonIcon(size: big)
             self.selectedIconImage = tpl
             self.unselectedIconImage = tpl
         } else if option == .image {
-            self.selectedIconImage = Self.makeExportPhotoIcon(size: CGSize(width: 28, height: 28), grayscale: false)
-            self.unselectedIconImage = Self.makeExportPhotoIcon(size: CGSize(width: 28, height: 28), grayscale: true)
+            let photo = Self.makeExportPhotoIcon(size: big, grayscale: false)
+            self.selectedIconImage = photo
+            self.unselectedIconImage = Self.grayScaled(photo) ?? photo
         } else {
-            let sym = UIImage(systemName: option.symbolName, withConfiguration: cfg)
-            self.selectedIconImage = sym
-            self.unselectedIconImage = sym
+            let assetName = (option == .goodnotesAdvanced)
+                ? "B07ExportGoodNotesAdvanced" : "B07ExportGoodNotes"
+            let img = UIImage(named: assetName, in: .module, compatibleWith: nil)?
+                .withRenderingMode(.alwaysOriginal)
+            self.selectedIconImage = img
+            self.unselectedIconImage = img.flatMap { Self.grayScaled($0) } ?? img
         }
         super.init(frame: .zero)
         layer.cornerRadius = 22
@@ -4169,7 +4177,8 @@ private final class ExportFormatOptionCard: UIControl {
         guard w > 1, h > 1 else { return }
         let padX: CGFloat = 15
         let padY: CGFloat = 13
-        let iconSize: CGFloat = (option == .pdf || option == .image) ? 28 : 22
+        // V205 (#10): alle vier Export-Icons größer.
+        let iconSize: CGFloat = 36
         let maxTitleW = max(40, w - padX * 2)
         let titleFit = titleLabel.sizeThatFits(CGSize(width: maxTitleW, height: max(20, h - padY * 2 - 12)))
         let titleH = min(max(18, ceil(titleFit.height)), max(20, h - padY * 2 - 12))
@@ -4236,6 +4245,19 @@ private final class ExportFormatOptionCard: UIControl {
 
     /// V189 (#15) / V190 (#7): Refined layered gallery photo icon — warm amber-gold when selected,
     /// neutral gray when unselected.
+    /// V205 (#10): echte Graustufen-Variante eines beliebigen Icons (CoreImage Mono) —
+    /// ungewählte Export-Typen sind damit garantiert grau.
+    private static func grayScaled(_ image: UIImage) -> UIImage? {
+        guard let cg = image.cgImage else { return nil }
+        let ci = CIImage(cgImage: cg)
+        guard let filter = CIFilter(name: "CIPhotoEffectMono") else { return nil }
+        filter.setValue(ci, forKey: kCIInputImageKey)
+        guard let out = filter.outputImage else { return nil }
+        let context = CIContext(options: nil)
+        guard let outCG = context.createCGImage(out, from: out.extent) else { return nil }
+        return UIImage(cgImage: outCG, scale: image.scale, orientation: image.imageOrientation)
+    }
+
     private static func makeExportPhotoIcon(size: CGSize, grayscale: Bool = false) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = UIScreen.main.scale

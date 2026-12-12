@@ -460,7 +460,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     // completely normal page template — applying one bakes the cover artwork into the page.
     private var coverModeActive = false
     private var selectedCoverItem: CoverTemplateDescriptor?
-    private let paperCoverSegment = UIView()
+    private let paperCoverSegment = UISegmentedControl(items: ["Papier", "Umschlag"])
     private let paperCoverSlider = UIView()
     private let segPapierButton = UIButton(type: .custom)
     private let segUmschlagButton = UIButton(type: .custom)
@@ -799,31 +799,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
         // --- Upper Gray Section (Browse mode only) ---
         heroGraySection.backgroundColor = heroGrayColor
-        // V203 (#7): segmented "Papier" | "Umschlag" selector (sliding pill).
-        paperCoverSegment.backgroundColor = AppTheme.modeRest.withAlphaComponent(0.9)
-        paperCoverSegment.layer.cornerRadius = 19
-        paperCoverSegment.layer.cornerCurve = .continuous
-        paperCoverSegment.layer.borderWidth = 0.7
-        paperCoverSegment.layer.borderColor = AppTheme.border.cgColor
-        // V204 (#7f): die gewählte Pille bleibt Apple-segmented IM Frame (nie außerhalb).
-        paperCoverSegment.clipsToBounds = true
-        paperCoverSlider.backgroundColor = AppTheme.surface
-        paperCoverSlider.layer.cornerRadius = 16
-        paperCoverSlider.layer.cornerCurve = .continuous
-        paperCoverSlider.layer.shadowColor = UIColor.black.cgColor
-        paperCoverSlider.layer.shadowOpacity = 0.14
-        paperCoverSlider.layer.shadowRadius = 5
-        paperCoverSlider.layer.shadowOffset = CGSize(width: 0, height: 2)
-        paperCoverSegment.addSubview(paperCoverSlider)
-        segPapierButton.setTitle("Papier", for: .normal)
-        segPapierButton.titleLabel?.font = AppTheme.futuraDemi(14)
-        segPapierButton.addTarget(self, action: #selector(segPapierTapped), for: .touchUpInside)
-        segUmschlagButton.setTitle("Umschlag", for: .normal)
-        segUmschlagButton.titleLabel?.font = AppTheme.futuraDemi(14)
-        segUmschlagButton.addTarget(self, action: #selector(segUmschlagTapped), for: .touchUpInside)
-        paperCoverSegment.addSubview(segPapierButton)
-        paperCoverSegment.addSubview(segUmschlagButton)
-        segPapierButton.isSelected = true
+        // V205 (#7h): APPLE-seitiges UISegmentedControl statt selbstgebauter Pille —
+        // sitzt IM Frame, „darunter" (zwischen Hero und Vorlagen), nicht oben als Extra.
+        paperCoverSegment.selectedSegmentIndex = 0
+        paperCoverSegment.addTarget(self, action: #selector(segmentChanged),
+                                    for: .valueChanged)
         updateSegmentChrome()
         bodyScrollView.addSubview(paperCoverSegment)
         bodyScrollView.addSubview(heroGraySection)
@@ -1835,14 +1815,12 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     // MARK: - V203 (#7) Papier / Umschlag segmented selector
 
     private func updateSegmentChrome() {
-        let sel = AppTheme.ink
-        let unsel = AppTheme.muted
-        segPapierButton.setTitleColor(coverModeActive ? unsel : sel, for: .normal)
-        segUmschlagButton.setTitleColor(coverModeActive ? sel : unsel, for: .normal)
+        paperCoverSegment.selectedSegmentIndex = coverModeActive ? 1 : 0
     }
 
-    @objc private func segPapierTapped() { setCoverMode(false, animated: true) }
-    @objc private func segUmschlagTapped() { setCoverMode(true, animated: true) }
+    @objc private func segmentChanged() {
+        setCoverMode(paperCoverSegment.selectedSegmentIndex == 1, animated: true)
+    }
 
     /// Slides between the "Papier" and "Umschlag" pages (hero + catalog slide horizontally)
     /// while the segmented pill itself glides to its new slot.
@@ -1867,15 +1845,19 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         updateSegmentChrome()
         let dir: CGFloat = cover ? 1 : -1
         if animated {
-            // V204 (#7d): ECHTE Rechts-nach-links-Rutsch-Animation — der alte Inhalt fährt
-            // über die volle Breite nach links hinaus, der neue kommt von rechts hinterher.
+            // V205 (#7g): NIE layoutIfNeeded, während Transforms liegen — Frame-Schreibs auf
+            // transformierten Views korruptieren die Sections („Seite komplett LEER, nichts
+            // erscheint"). Erst/slided NUR transformiert; gelayoutet wird IMMER bei
+            // Transform == .identity.
             let travel = max(bounds.width, 760)
-            UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseInOut]) {
-                self.setNeedsLayout()
-                self.layoutIfNeeded() // gleitet die Segment-Pille an ihren Platz
+            UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseIn]) {
                 self.templatesLightSection.transform = CGAffineTransform(translationX: -travel * dir, y: 0)
                 self.heroGraySection.transform = CGAffineTransform(translationX: -travel * dir, y: 0)
             } completion: { _ in
+                self.templatesLightSection.layer.removeAllAnimations()
+                self.heroGraySection.layer.removeAllAnimations()
+                self.templatesLightSection.transform = .identity
+                self.heroGraySection.transform = .identity
                 self.rebuildCategorySections()
                 self.refreshHeroAndSettings(animated: false)
                 self.setNeedsLayout()
@@ -1888,11 +1870,14 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                     self.templatesLightSection.transform = .identity
                     self.heroGraySection.transform = .identity
                 } completion: { _ in
-                    // V204 (#7e): Abschluss-Zwangszustand — nie in einem Zwischenstand festsitzen.
+                    // V205 (#7g): Abschluss-Zwangszustand — nie in einem Zwischenstand festsitzen.
+                    self.templatesLightSection.layer.removeAllAnimations()
+                    self.heroGraySection.layer.removeAllAnimations()
                     self.templatesLightSection.transform = .identity
                     self.heroGraySection.transform = .identity
                     self.templatesLightSection.alpha = 1
                     self.heroGraySection.alpha = 1
+                    self.setNeedsLayout()
                 }
             }
         } else {
@@ -2963,23 +2948,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         var cursorY: CGFloat = 0
         let sidePad: CGFloat = 22
 
-        // V203 (#7): the segmented "Papier"/"Umschlag" selector ABOVE the hero — the
-        // "Papier und Einstellungen" block is pushed down a bit for it ("leicht
-        // runtergeschoben und darüber die seitliche Auswahl").
-        let segVisible = (mode == .browse)
-        paperCoverSegment.isHidden = !segVisible
-        let heroShift: CGFloat = segVisible ? 62 : 0
-        if segVisible {
-            let segW: CGFloat = min(320, panelW - sidePad * 2)
-            let segRowH: CGFloat = 38
-            paperCoverSegment.frame = CGRect(
-                x: round((panelW - segW) * 0.5), y: 12, width: segW, height: segRowH)
-            segPapierButton.frame = CGRect(x: 0, y: 0, width: segW / 2, height: segRowH)
-            segUmschlagButton.frame = CGRect(x: segW / 2, y: 0, width: segW / 2, height: segRowH)
-            paperCoverSlider.frame = CGRect(
-                x: (coverModeActive ? segW / 2 : 0) + 3, y: 3,
-                width: segW / 2 - 6, height: segRowH - 6)
-        }
+        // V205 (#7c/#7h): das Segment existiert NUR im Editor (Vorlage-Wechseln /
+        // Seite-Hinzufügen) — im Erstellen-Fenster (isEmbeddedInModal) leben Papier und
+        // Umschlag in den eigenen Kacheln, dort WEG. Kein heroShift mehr (nicht „oben extra").
+        let heroShift: CGFloat = 0
 
         // --- Upper Gray Section (Browse Mode Only) ---
         if mode == .browse {
@@ -3081,6 +3053,16 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 cursorY = grayH + heroShift
             }
             hasCompletedInitialHeroLayout = true
+        }
+
+        // V205 (#7h): UISegmentedControl IM Frame, direkt UNTER dem Hero (nicht oben extra).
+        let segNowVisible = (mode == .browse) && !isEmbeddedInModal
+        paperCoverSegment.isHidden = !segNowVisible
+        if segNowVisible {
+            let segW: CGFloat = min(300, panelW - sidePad * 2)
+            paperCoverSegment.frame = CGRect(x: round((panelW - segW) * 0.5), y: cursorY + 10,
+                                             width: segW, height: 32)
+            cursorY += 54
         }
 
         // --- Lower Light Section ("Papier Vorlagen" + "Bearbeiten" + Categories) ---

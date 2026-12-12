@@ -14253,7 +14253,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let stickyLeft = activeSidebarWidth
         let stickyWidth = max(120, bounds.width - stickyLeft)
         compactStickyBar3.frame = CGRect(x: stickyLeft, y: topY, width: stickyWidth, height: barHeight + radius)
-        let stickyPath = outwardBarPath(width: stickyWidth, height: barHeight, radius: radius).cgPath
+        // V205 (#5): sticky Bar 3 wird an den Ecken entlang von Bar 2s Schulter-Bogen
+        // geklippt — sie reicht bis zum Bildschirmrand und füllte dort Bar 2s Ausschnitt.
+        let stickyPath = outwardBarPath(width: stickyWidth, height: barHeight, radius: radius,
+                                        clipTopLeftUnderArc: stickyLeft <= 0.5,
+                                        clipTopRightUnderArc: stickyLeft + stickyWidth >= bounds.width - 0.5).cgPath
         compactStickyShape.frame = compactStickyBar3.bounds
         compactStickyShape.path = stickyPath
         compactStickyShape.fillColor = AppTheme.surface.resolvedColor(with: traitCollection).cgColor
@@ -14300,11 +14304,29 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // The user's sketch: the flat bottom ends at x=r. A genuine circular
     // QUARTER ARC then descends to the screen edge at y=height+r. No arbitrary
     // Bézier control points, S-bends, or radius-dependent pointed tails.
-    private func outwardBarPath(width: CGFloat, height: CGFloat, radius: CGFloat) -> UIBezierPath {
+    /// V205 (#5): Bar-Form mit AUSWÄRTIGEN Bogen an der Unterkante. OPTIONAL werden die
+    /// oberen Ecken entlang von Bar 2s Schulter-Viertelkreisen weggeschnitten — so liegt
+    /// Bar 3 sichtbar UNTER Bar 2 („nicht über Bar 2 hinausgehen … sondern unter Bar 2
+    /// geclipt wird"). Die markierte Z-Order-Stelle war falsch: die Ecke füllte Bar 2s
+    /// Bogen-Ausschnitt und wirkte wie „über Bar 2".
+    private func outwardBarPath(width: CGFloat, height: CGFloat, radius: CGFloat,
+                                clipTopLeftUnderArc: Bool = false,
+                                clipTopRightUnderArc: Bool = false) -> UIBezierPath {
         let r: CGFloat = min(radius, min(height, width / 2))
         let path = UIBezierPath()
-        path.move(to: .zero)
-        path.addLine(to: CGPoint(x: width, y: 0))
+        if clipTopLeftUnderArc {
+            path.move(to: CGPoint(x: 0, y: r))
+            path.addArc(withCenter: CGPoint(x: r, y: r), radius: r,
+                        startAngle: -.pi, endAngle: -.pi / 2, clockwise: true)
+        } else {
+            path.move(to: .zero)
+        }
+        let topRightX = width - (clipTopRightUnderArc ? r : 0)
+        path.addLine(to: CGPoint(x: topRightX, y: 0))
+        if clipTopRightUnderArc {
+            path.addArc(withCenter: CGPoint(x: width - r, y: r), radius: r,
+                        startAngle: -.pi / 2, endAngle: 0, clockwise: true)
+        }
         path.addLine(to: CGPoint(x: width, y: height + r))
         path.addArc(withCenter: CGPoint(x: width - r, y: height + r), radius: r,
                     startAngle: 0, endAngle: -.pi / 2, clockwise: false)
@@ -14313,6 +14335,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     startAngle: -.pi / 2, endAngle: -.pi, clockwise: false)
         path.close()
         return path
+    }
+
+    /// V205 (#5): wie breit ein Top-Dock höchstens sein darf, ohne die Bar-2-Schultern
+    /// (Viertelkreise r=23) zu erreichen — zu breite Docks scrollen dann horizontal.
+    private func maxTopDockVisibleWidth() -> CGFloat {
+        let historyRight = workspaceLeft + 12 + 2 * barHeight
+        let margin = barCornerRadius + 6
+        return max(180, bounds.width - (historyRight + 12) - margin)
     }
 
     private func maxSideDockVisibleLength() -> CGFloat {
@@ -14327,10 +14357,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .top:
             // V103 (#8): Push top Bar 3 smoothly right before merging into sticky Bar 3
             // whenever centering would touch the Undo/Redo bar on the left!
-            let barW = dockSize(for: .top).width
+            // V205 (#5): Mindest-Abstand = Bar-2-Schulter-Radius + Luft — die Dock-Ecke
+            // darf Bar 2s Bogen-Ausschnitt nie erreichen („Bar 3 geht über Bar 2").
+            let margin = barCornerRadius + 6
+            let barW = min(dockSize(for: .top).width, maxTopDockVisibleWidth())
             let historyRight = workspaceLeft + 12 + 2 * barHeight
             let minX = historyRight + 12 + barW * 0.5
-            let maxX = max(minX, bounds.maxX - 12 - barW * 0.5)
+            let maxX = max(minX, bounds.maxX - margin - barW * 0.5)
             let targetX = min(maxX, max(minX, workspaceMidX))
             return CGPoint(x: targetX, y: top + 3 + barHeight / 2)
         case .bottom:
@@ -14435,6 +14468,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else if isSideEdge && !compactStickyActive {
             let clampedLen = min(fullSize.width, maxSideDockVisibleLength())
             visibleSize = CGSize(width: clampedLen, height: fullSize.height)
+        } else if edge == .top && !compactStickyActive {
+            // V205 (#5): auch Top-Docks werden begrenzt (Schulter-Abstand) und scrollen.
+            visibleSize = CGSize(width: min(fullSize.width, maxTopDockVisibleWidth()),
+                                 height: fullSize.height)
         } else {
             visibleSize = fullSize
         }
@@ -14446,7 +14483,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         floatingBarScroll.isHidden = square
         floatingBarScroll.frame = floatingBar.bounds
         let contentBounds = CGRect(origin: .zero, size: fullSize)
-        let needsSideScroll = !square && isSideEdge && !compactStickyActive && (fullSize.width > visibleSize.width + 1)
+        let needsSideScroll = !square && (isSideEdge || edge == .top) && !compactStickyActive &&
+            (fullSize.width > visibleSize.width + 1)
         floatingBarScroll.contentSize = fullSize
         floatingBarScroll.isScrollEnabled = needsSideScroll
         floatingBarScroll.alwaysBounceHorizontal = needsSideScroll
@@ -20872,21 +20910,36 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// flash is now throttled to one gentle refresh every 0.4 s during a hold (indicator stays
     /// visible the whole time, no flicker) and start/end events flash immediately.
     private var lastScrollIndicatorFlashAt: CFTimeInterval = 0
+    /// V205 (#1): ECHTE User-Aktivität (Ziehen/Pinch/Scrollbar-Griff). Nur sie darf das
+    /// Sichtbarkeits-Fenster verlängern — Idle-Layouts/„flash"-Aufrufe aus Settle-Loops
+    /// haben es vorher endlos verlängert („verschwindet manchmal ewig nicht, obwohl das
+    /// Blatt stillsteht").
+    private var lastIndicatorUserActivityAt: CFTimeInterval = 0
     private func flashDocumentScrollIndicators(immediate: Bool = false) {
         guard fingerScrollView.showsVerticalScrollIndicator,
-              fingerScrollView.contentSize.height * fingerScrollView.zoomScale >
-                fingerScrollView.bounds.height + 2 else { return }
+              fingerScrollView.contentSize.height > fingerScrollView.bounds.height + 2 else { return }
         let now = CACurrentMediaTime()
-        if !immediate, now - lastScrollIndicatorFlashAt < 0.4 {
-            // V201 (#2): even throttled flashes extend the visibility window + keep the
-            // grab strip glued to the thumb band.
-            scrollIndicatorVisibleUntil = max(scrollIndicatorVisibleUntil, now + 3.2)
-            updateScrollbarGrabStripFrame()
-            return
+        let userDriven = fingerScrollView.isDragging || fingerScrollView.isDecelerating ||
+            ownedNavigationActive ||
+            (indicatorPan?.state == .began || indicatorPan?.state == .changed) ||
+            (ownedPinch?.state == .began || ownedPinch?.state == .changed)
+        if userDriven { lastIndicatorUserActivityAt = now }
+        // V205 (#1): harte Deadline — max 2.8 s ab dem letzten echten Input, NIE verlängerbar
+        // durch nicht-interaktive Aufrufe.
+        let deadline = min(now + 2.8, lastIndicatorUserActivityAt + 3.2)
+        if userDriven || immediate {
+            scrollIndicatorVisibleUntil = max(scrollIndicatorVisibleUntil, deadline)
+        } else {
+            scrollIndicatorVisibleUntil = min(scrollIndicatorVisibleUntil, deadline)
         }
-        lastScrollIndicatorFlashAt = now
-        scrollIndicatorVisibleUntil = now + 3.2
-        fingerScrollView.flashScrollIndicators()
+        if userDriven || immediate {
+            if !immediate, now - lastScrollIndicatorFlashAt < 0.4 {
+                updateScrollbarGrabStripFrame()
+                return
+            }
+            lastScrollIndicatorFlashAt = now
+            fingerScrollView.flashScrollIndicators()
+        }
         updateScrollbarGrabStripFrame()
     }
 
@@ -20915,17 +20968,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return byClass
     }
 
+    private var nativeScrollbarThickened = false
     private func setNativeScrollbarIndicatorThickened(_ thick: Bool) {
-        let target: CGAffineTransform = thick
+        nativeScrollbarThickened = thick
+        applyNativeScrollbarThickness(animated: true)
+    }
+    /// V205 (#1): KEINE Feder mehr (Dämpfung 0.72 hat die Breite sichtbar wackeln lassen —
+    /// „flackert rum") und ein kurzer Ease-Out. `applyNativeScrollbarThickness` läuft bei
+    /// Bedarf erneut (UIKit baut die Indikator-View während des Scrollens manchmal neu),
+    /// der no-op-Guard macht pro Frame-Aufruf nichts.
+    private func applyNativeScrollbarThickness(animated: Bool) {
+        let target: CGAffineTransform = nativeScrollbarThickened
             ? CGAffineTransform(scaleX: 2.3, y: 1.0)
             : .identity
         for sub in nativeVerticalScrollIndicatorViews() {
             guard sub.transform != target else { continue }
-            UIView.animate(
-                withDuration: thick ? 0.22 : 0.30, delay: 0,
-                usingSpringWithDamping: thick ? 0.72 : 0.82,
-                initialSpringVelocity: 0.25,
-                options: [.beginFromCurrentState, .allowUserInteraction]) {
+            if animated {
+                UIView.animate(
+                    withDuration: nativeScrollbarThickened ? 0.14 : 0.22, delay: 0,
+                    options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+                    sub.transform = target
+                }
+            } else {
                 sub.transform = target
             }
         }
@@ -21052,6 +21116,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V198 (#2): Dragging the REAL Apple vertical scrollbar (V197 #5) — its thumb can finally be
     /// grabbed on the right edge strip and scrolls the document 1:1 like Safari/Notes. Strictly
     /// clamped (NO rubber band, no pull-to-add), release simply settles the owned navigation.
+    private var indicatorDragThumbH: CGFloat = 40
     @objc private func handleIndicatorPan(_ gesture: UIPanGestureRecognizer) {
         switch gesture.state {
         case .began:
@@ -21060,24 +21125,37 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             beginOwnedNavigation()
             ownedRebasePan()
             indicatorDragBaseOffsetY = fingerScrollView.contentOffset.y
+            // V205 (#1): die ECHTE Daumenhöhe messen (UIKit weicht von boundsH²/scaledH ab —
+            // der Formel-Daumen machte den Griff „langsamer als der Input").
+            let bh = fingerScrollView.bounds.height
+            let ch = fingerScrollView.contentSize.height
+            let formulaThumb = max(40, bh * bh / max(1, ch))
+            indicatorDragThumbH = nativeVerticalScrollIndicatorViews().first?.bounds.height ?? formulaThumb
+            if indicatorDragThumbH < 8 || indicatorDragThumbH > bh { indicatorDragThumbH = formulaThumb }
             flashDocumentScrollIndicators()
             setNativeScrollbarIndicatorThickened(true)
         case .changed:
             guard ownedNavigationActive else { return }
             let z = fingerScrollView.zoomScale
-            let scaledH = documentLayout.contentSize.height * z
+            let contentH = fingerScrollView.contentSize.height
             let boundsH = fingerScrollView.bounds.height
-            guard scaledH > boundsH + 2, boundsH > 1 else { return }
-            // Scroll-thumb math: the thumb moves 1:1 with the finger while the content travels
-            // scaledH/boundsH screen points per point of thumb travel.
+            guard contentH > boundsH + 2, boundsH > 1 else { return }
+            // V205 (#1): echtes 1:1-Thumb-Tracking — der Daumen klebt am Finger; der Inhalt
+            // legt track/thumbTravel Punkte pro Fingerpunkt zurück (echte Scroll-Metriken!).
+            let minOffsetY = -fingerScrollView.adjustedContentInset.top
+            let maxOffsetY = max(minOffsetY,
+                contentH - boundsH + fingerScrollView.adjustedContentInset.bottom)
+            let track = max(1, maxOffsetY - minOffsetY)
+            let thumbTravel = max(1, boundsH - indicatorDragThumbH)
             let dy = gesture.translation(in: self).y
             gesture.setTranslation(.zero, in: self)
-            indicatorDragBaseOffsetY += dy * scaledH / boundsH
+            indicatorDragBaseOffsetY += dy * track / thumbTravel
             let proposed = CGPoint(x: fingerScrollView.contentOffset.x, y: indicatorDragBaseOffsetY)
             let clamped = ownedLimits(z, proposed)
             ownedRawOffset = clamped
             applyOwnedFrame(offset: clamped, zoom: z)
             flashDocumentScrollIndicators()
+            applyNativeScrollbarThickness(animated: false)
         case .ended, .cancelled, .failed:
             setNativeScrollbarIndicatorThickened(false)
             guard ownedNavigationActive else { return }
