@@ -4131,7 +4131,7 @@ private final class ExportFormatOptionCard: UIControl {
         } else if option == .image {
             let photo = Self.makeExportPhotoIcon(size: big, grayscale: false)
             self.selectedIconImage = photo
-            self.unselectedIconImage = photo.flatMap { Self.grayScaled($0) } ?? photo
+            self.unselectedIconImage = Self.grayScaled(photo) ?? photo
         } else {
             let assetName = (option == .goodnotesAdvanced)
                 ? "B07ExportGoodNotesAdvanced" : "B07ExportGoodNotes"
