@@ -17,7 +17,9 @@ fit = (project / "Sources/ShapeRecognition.swift").read_text()
 # normal roundedRect (cutting inside the bar) or an oversized 270-degree arc.
 # V205 (#5): two ADDITIONAL quarter arcs clip the sticky Bar-3 top corners under
 # Bar 2's shoulders ("unter Bar 2 geclipt") — never over Bar 2.
-assert view.count("path.addArc(withCenter:") == 4
+# V206 (#4): four MORE quarter arcs cut the docked Bar-3 top corners along Bar 2's
+# shoulder arcs (dockedBar3TopClippedPath) — the clip mask, not a margin.
+assert view.count("path.addArc(withCenter:") == 8
 assert view.count("clockwise: false") == 2
 assert view.count("clockwise: true") >= 2  # V205-Schulter-Clip + bestehende Kurven
 assert "startAngle: 0, endAngle: -.pi / 2" in view

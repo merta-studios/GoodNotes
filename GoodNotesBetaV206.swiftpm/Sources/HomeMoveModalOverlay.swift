@@ -196,9 +196,13 @@ final class HomeMoveModalOverlay: UIView {
         previewCard.layer.shadowOffset = CGSize(width: 0, height: 3)
         previewStackWrap.addSubview(previewCard)
 
-        previewImageView.contentMode = .scaleAspectFill
+        // V206 (#2): Vorschau zeigt die Seite/Umschlag UNBESCHNITTEN und RUND — alle
+        // Ecken abgerundet (auch links), exakt wie die Home-Darstellung.
+        previewImageView.contentMode = .scaleAspectFit
         previewImageView.layer.cornerRadius = 6
         previewImageView.layer.cornerCurve = .continuous
+        previewImageView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                                .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         previewImageView.clipsToBounds = true
         previewCard.addSubview(previewImageView)
 
@@ -695,8 +699,10 @@ final class HomeMoveModalOverlay: UIView {
         summaryBox.frame = CGRect(x: 0, y: headerH, width: panelW, height: summaryH)
         summaryDivider.frame = CGRect(x: 0, y: summaryH - 0.6, width: panelW, height: 0.6)
 
-        let prevW: CGFloat = 40
+        // V206 (#2): korrektes Seitenverhältnis A4 (1:1,414) — vorher 38×44 (0,86) wurde
+        // das Cover falsch beschnitten („generell nicht im richtigen Seitenverhältnis").
         let prevH: CGFloat = 48
+        let prevW: CGFloat = 34
         previewStackWrap.frame = CGRect(x: 20, y: (summaryH - prevH) * 0.5, width: prevW + 10, height: prevH)
         previewCard.frame = CGRect(x: 0, y: 2, width: prevW - 2, height: prevH - 4)
         previewImageView.frame = previewCard.bounds

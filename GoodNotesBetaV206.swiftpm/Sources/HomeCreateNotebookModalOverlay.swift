@@ -32,8 +32,6 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
     private let headerDivider = UIView()
 
     // Element 1: Name
-    /// V205 (#7d): Umschlag-Vorschau im „Ordner erstellen"-Vorschau-Slot.
-    private let topPreviewCard = UIImageView()
     private let nameCard = UIView()
     private let nameCaption = UILabel()
     private let nameField = UITextField()
@@ -158,20 +156,6 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
         )
         nameCard.addSubview(nameField)
 
-        // V205 (#7d): Umschlag-Vorschau im Vorschau-Slot wie „Ordner erstellen".
-        topPreviewCard.backgroundColor = .white
-        topPreviewCard.layer.cornerRadius = 8
-        topPreviewCard.layer.cornerCurve = .continuous
-        topPreviewCard.layer.shadowColor = UIColor.black.cgColor
-        topPreviewCard.layer.shadowOpacity = 0.16
-        topPreviewCard.layer.shadowRadius = 8
-        topPreviewCard.layer.shadowOffset = CGSize(width: 0, height: 4)
-        topPreviewCard.contentMode = .scaleAspectFit
-        topPreviewCard.clipsToBounds = true
-        topPreviewCard.layer.borderWidth = 0.6
-        topPreviewCard.layer.borderColor = UIColor.black.withAlphaComponent(0.10).cgColor
-        summaryContainer.addSubview(topPreviewCard)
-
         // Item 2: Umschlag
         coverChoiceCard.addTarget(self, action: #selector(openCoverPicker), for: .touchUpInside)
         summaryContainer.addSubview(coverChoiceCard)
@@ -191,7 +175,6 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
         // V203 (#8b): just the chosen name under the card ("unter Papier steht Leer").
         let coverSub = selectedCover.isNoCover ? "Ohne Umschlag" : selectedCover.title
         coverChoiceCard.update(image: coverImg, subtitle: coverSub)
-        topPreviewCard.image = coverImg
 
         let paperImg = PageTemplateRenderer.previewImage(
             for: selectedPaperTemplate,
@@ -464,15 +447,11 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
 
         let pad: CGFloat = min(28, max(16, panelW * 0.045))
         let innerW = panelW - pad * 2
-        // V205 (#7d): Name EXAKT wie „Ordner erstellen" (Höhe/Position identisch):
-        // Vorschau 24 pt unter dem Header (124 hoch), Feld 34 pt darunter, Höhe 44.
+        // V206 (#7): der Umschlag war DOPPELT (oben Vorschau + unten Kachel) — die obere
+        // Vorschau ist WEG, der Name rutscht oben in die freie Stelle (Höhe 44 wie „Ordner
+        // erstellen").
         let compactLayout = panelH < 490
-        let previewH: CGFloat = compactLayout ? 92 : 124
-        let previewY: CGFloat = headerH + (compactLayout ? 14 : 24)
-        topPreviewCard.frame = CGRect(x: round((panelW - round(previewH * 0.75)) * 0.5),
-                                      y: previewY,
-                                      width: round(previewH * 0.75), height: previewH)
-        let nameY = topPreviewCard.frame.maxY + (compactLayout ? 22 : 34)
+        let nameY = headerH + (compactLayout ? 14 : 24)
         let nameH: CGFloat = 44
         let fieldW = min(innerW, 380)
         nameCard.frame = CGRect(x: pad, y: nameY, width: innerW, height: nameH)
@@ -517,20 +496,22 @@ private final class NotebookChoiceCard: UIControl {
         addSubview(bgCard)
 
         previewShadow.isUserInteractionEnabled = false
+        // V206 (#7): Schatten EXAKT wie die Home-Kacheln (7.5/3.5, radius 8.5, 0.24).
         previewShadow.layer.shadowColor = UIColor.black.cgColor
-        previewShadow.layer.shadowOpacity = 0.18
-        previewShadow.layer.shadowRadius = 12
-        previewShadow.layer.shadowOffset = CGSize(width: 0, height: 6)
+        previewShadow.layer.shadowOpacity = 0.24
+        previewShadow.layer.shadowRadius = 8.5
+        previewShadow.layer.shadowOffset = CGSize(width: 7.5, height: 3.5)
         addSubview(previewShadow)
 
         previewImage.contentMode = .scaleToFill
         // V205 (#8): die Umschlag-/Papier-Previews sind LINKS ECKIG, rechts abgerundet —
         // genau wie die Home-Bildschirm-Kacheln (kehrt V204-maskedCorners-all4 um).
-        previewImage.layer.cornerRadius = 6
+        // V206 (#7): Rundung EXAKT wie die Home-Kacheln (8.5/0.65, nur rechts rund).
+        previewImage.layer.cornerRadius = 8.5
         previewImage.layer.cornerCurve = .continuous
         previewImage.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         previewImage.clipsToBounds = true
-        previewImage.layer.borderWidth = 0.6
+        previewImage.layer.borderWidth = 0.65
         previewImage.layer.borderColor = UIColor.black.withAlphaComponent(0.10).cgColor
         previewShadow.addSubview(previewImage)
 
@@ -561,7 +542,11 @@ private final class NotebookChoiceCard: UIControl {
         // V203 (#8b): no chevron — the paper window's cards have none.
         chevronView.isHidden = true
 
-        // V205 (#7b): grauer Hover-Hintergrund mit Animation (Pencil/Look).
+        // V206 (#7): Hover/Klick EXAKT wie die Home-Bildschirm-Kacheln — grauer,
+        // abgerundeter Vollflächen-Overlay (Ecken 14 wie `cellPressOverlay`), KEINE
+        // Größenänderung („no size change anywhere on click").
+        bgCard.layer.cornerRadius = 14
+        bgCard.layer.cornerCurve = .continuous
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:))))
     }
 
@@ -570,26 +555,33 @@ private final class NotebookChoiceCard: UIControl {
         let now = (g.state == .began || g.state == .changed)
         if now && !isHovered { HomePencilHaptics.hoverEntered(in: self) }
         isHovered = now
-        UIView.animate(withDuration: isHovered ? 0.14 : 0.26, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-            self.bgCard.backgroundColor = self.isHovered
-                ? UIColor.black.withAlphaComponent(0.055)
-                : .clear
-        }
+        refreshCardAppearance(animated: true)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(title:)") }
 
     override var isHighlighted: Bool {
-        didSet {
-            UIView.animate(withDuration: 0.18, delay: 0,
-                           usingSpringWithDamping: 0.76, initialSpringVelocity: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.96, y: 0.96) : .identity
-                self.bgCard.layer.borderColor = self.isHighlighted
-                    ? AppTheme.penSelection.cgColor
-                    : AppTheme.border.cgColor
-            }
+        didSet { refreshCardAppearance(animated: true) }
+    }
+
+    /// V206 (#7): Home-Werte — Press grauer (0.20 hell / 0.26 dunkel), Hover dezenter
+    /// (0.06 / 0.10); Press-Ausblend 0.16 s wie `refreshUnifiedAppearance` auf Home.
+    private func refreshCardAppearance(animated: Bool) {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let bg: UIColor
+        if isHighlighted {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.26 : 0.20)
+        } else if isHovered {
+            bg = (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.10 : 0.06)
+        } else {
+            bg = .clear
+        }
+        let apply = { self.bgCard.backgroundColor = bg }
+        if animated {
+            UIView.animate(withDuration: isHighlighted ? 0.14 : 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
+        } else {
+            apply()
         }
     }
 
@@ -632,11 +624,11 @@ private final class NotebookChoiceCard: UIControl {
         let shapeRect = previewShadow.bounds
         let shape = UIBezierPath()
         shape.move(to: CGPoint(x: 0, y: 0))
-        shape.addLine(to: CGPoint(x: shapeRect.width - 6, y: 0))
-        shape.addArc(withCenter: CGPoint(x: shapeRect.width - 6, y: 6), radius: 6,
+        shape.addLine(to: CGPoint(x: shapeRect.width - 8.5, y: 0))
+        shape.addArc(withCenter: CGPoint(x: shapeRect.width - 8.5, y: 8.5), radius: 8.5,
                      startAngle: -.pi / 2, endAngle: 0, clockwise: true)
-        shape.addLine(to: CGPoint(x: shapeRect.width, y: shapeRect.height - 6))
-        shape.addArc(withCenter: CGPoint(x: shapeRect.width - 6, y: shapeRect.height - 6), radius: 6,
+        shape.addLine(to: CGPoint(x: shapeRect.width, y: shapeRect.height - 8.5))
+        shape.addArc(withCenter: CGPoint(x: shapeRect.width - 8.5, y: shapeRect.height - 8.5), radius: 8.5,
                      startAngle: 0, endAngle: .pi / 2, clockwise: true)
         shape.addLine(to: CGPoint(x: 0, y: shapeRect.height))
         shape.close()

@@ -805,7 +805,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         paperCoverSegment.addTarget(self, action: #selector(segmentChanged),
                                     for: .valueChanged)
         updateSegmentChrome()
-        bodyScrollView.addSubview(paperCoverSegment)
+        // V206 (#6): Segment IN den grauen Frame ÜBER „Papier und Papier-Einstellungen".
+        heroGraySection.addSubview(paperCoverSegment)
         bodyScrollView.addSubview(heroGraySection)
 
         heroTopCaptionLabel.text = "Papier"
@@ -1816,6 +1817,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private func updateSegmentChrome() {
         paperCoverSegment.selectedSegmentIndex = coverModeActive ? 1 : 0
+        // V206 (#6): Titel wechseln MIT dem Modus — „Papier Vorlagen"/„Umschlag Vorlagen".
+        templatesTitleLabel.text = coverModeActive ? "Umschlag Vorlagen" : "Papier Vorlagen"
+        if isEmbeddedInModal, mode == .browse {
+            titleLabel.text = coverModeActive ? "Umschlag" : "Papier"
+        }
     }
 
     @objc private func segmentChanged() {
@@ -1850,7 +1856,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             // erscheint"). Erst/slided NUR transformiert; gelayoutet wird IMMER bei
             // Transform == .identity.
             let travel = max(bounds.width, 760)
-            UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseIn]) {
+            UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseInOut]) {
                 self.templatesLightSection.transform = CGAffineTransform(translationX: -travel * dir, y: 0)
                 self.heroGraySection.transform = CGAffineTransform(translationX: -travel * dir, y: 0)
             } completion: { _ in
@@ -1864,9 +1870,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 self.layoutIfNeeded()
                 self.templatesLightSection.transform = CGAffineTransform(translationX: travel * dir, y: 0)
                 self.heroGraySection.transform = CGAffineTransform(translationX: travel * dir, y: 0)
-                UIView.animate(withDuration: 0.30, delay: 0,
-                               usingSpringWithDamping: 0.88, initialSpringVelocity: 0.12,
-                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                UIView.animate(withDuration: 0.38, delay: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
                     self.templatesLightSection.transform = .identity
                     self.heroGraySection.transform = .identity
                 } completion: { _ in
@@ -1904,28 +1909,56 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     private func rebuildCoverCategorySections() {
+        // V206 (#6): die Umschlag-Vorlagen liegen in ihren EIGENEN Kategorien (vorher alle
+        // nebeneinander in einer Reihe — „nicht alle Vorlagen in ihren Kategorien") und
+        // werden im Bearbeiten-Modus am UMSCHLAG-Store bearbeitet (vorher wurden die
+        // Papier-Vorlagen gelöscht/umbenannt!). Die Bearbeitung läuft über dieselben
+        // Edit-Variablen (IDs als Strings = UUID-Strings der Covers).
         let scale = UIScreen.main.scale
-        let entry = CategorySectionEntry(categoryID: "__covers__")
-        entry.containerView.backgroundColor = .clear
-        categoriesContainer.addSubview(entry.containerView)
-        entry.selectCircle.isHidden = true
-        entry.titleLabel.text = "Umschläge"
-        entry.titleLabel.font = AppTheme.futuraDemi(15.5)
-        entry.titleLabel.textColor = AppTheme.ink
-        entry.headerView.addSubview(entry.titleLabel)
-        entry.renameButton.isHidden = true
-        entry.dragHandleButton.isHidden = true
-        entry.headerView.addSubview(entry.renameButton)
-        entry.headerView.addSubview(entry.dragHandleButton)
-        entry.cardsScroll.showsHorizontalScrollIndicator = false
-        entry.cardsScroll.showsVerticalScrollIndicator = false
-        entry.cardsScroll.alwaysBounceHorizontal = true
-        entry.cardsScroll.delaysContentTouches = true
-        entry.cardsScroll.canCancelContentTouches = true
-        entry.cardsScroll.alwaysCancelsControlTracking = true
-        entry.containerView.addSubview(entry.cardsScroll)
-        for cat in CoverTemplateStore.shared.categories {
-            for cover in cat.items where !cover.isNoCover {
+        let editing = (mode == .edit)
+        for (catIdx, cat) in CoverTemplateStore.shared.categories.enumerated() {
+            let covers = cat.items.filter { !$0.isNoCover }
+            guard !covers.isEmpty else { continue }
+            let entry = CategorySectionEntry(categoryID: cat.id)
+            entry.containerView.backgroundColor = .clear
+            entry.containerView.layer.cornerRadius = 14
+            categoriesContainer.addSubview(entry.containerView)
+
+            entry.selectCircle.browseSelectedStyle = false
+            entry.selectCircle.isHidden = !editing
+            entry.selectCircle.isChecked = selectedEditCategoryIDs.contains(cat.id)
+            entry.selectCircle.addAction(UIAction { [weak self] _ in
+                self?.toggleCategorySelection(catID: cat.id)
+            }, for: .touchUpInside)
+            entry.headerView.addSubview(entry.selectCircle)
+
+            entry.titleLabel.text = cat.name
+            entry.titleLabel.font = AppTheme.futuraDemi(15.5)
+            entry.titleLabel.textColor = AppTheme.ink
+            entry.titleLabel.lineBreakMode = .byTruncatingTail
+            entry.headerView.addSubview(entry.titleLabel)
+
+            let pencilCfg = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+            entry.renameButton.setImage(UIImage(systemName: "pencil", withConfiguration: pencilCfg), for: .normal)
+            entry.renameButton.tintColor = AppTheme.muted
+            entry.renameButton.isHidden = !editing
+            entry.renameButton.addAction(UIAction { [weak self] _ in
+                self?.promptRenameCategory(catID: cat.id, currentName: cat.name)
+            }, for: .touchUpInside)
+            entry.headerView.addSubview(entry.renameButton)
+
+            entry.dragHandleButton.isHidden = true
+            entry.headerView.addSubview(entry.dragHandleButton)
+
+            entry.cardsScroll.showsHorizontalScrollIndicator = false
+            entry.cardsScroll.showsVerticalScrollIndicator = false
+            entry.cardsScroll.alwaysBounceHorizontal = true
+            entry.cardsScroll.delaysContentTouches = true
+            entry.cardsScroll.canCancelContentTouches = true
+            entry.cardsScroll.alwaysCancelsControlTracking = true
+            entry.containerView.addSubview(entry.cardsScroll)
+
+            for cover in covers {
                 let preview = CoverTemplateRenderer.previewImage(
                     for: cover, boundingBox: CGSize(width: 96, height: 120), scale: scale)
                 let card = TemplateCardButton(
@@ -1935,25 +1968,39 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                     highlighted: selectedCoverItem?.id == cover.id)
                 card.categoryID = cat.id
                 card.itemID = cover.id.uuidString
-                card.isEditingCard = false
-                card.addAction(UIAction { [weak self] _ in
-                    guard let self else { return }
-                    self.selectedCoverItem = cover
-                    self.rebuildCategorySections()
-                    self.refreshHeroAndSettings()
-                }, for: .touchUpInside)
+                card.isEditingCard = editing
+                card.isEditChecked = selectedEditItemsByCategory[cat.id]?.contains(cover.id.uuidString) ?? false
+                if editing {
+                    card.addAction(UIAction { [weak self] _ in
+                        self?.toggleItemSelection(categoryID: cat.id, itemID: cover.id.uuidString)
+                    }, for: .touchUpInside)
+                    card.onRenameTapped = { [weak self] in
+                        self?.promptRenameTemplate(itemID: cover.id.uuidString,
+                                                   categoryID: cat.id, currentTitle: cover.title)
+                    }
+                } else {
+                    card.addAction(UIAction { [weak self] _ in
+                        guard let self else { return }
+                        self.selectedCoverItem = cover
+                        self.rebuildCategorySections()
+                        self.refreshHeroAndSettings()
+                    }, for: .touchUpInside)
+                }
                 entry.cardsScroll.addSubview(card)
                 entry.cards.append(card)
             }
+            categoryEntries.append(entry)
         }
-        categoryEntries.append(entry)
     }
 
-    private func refreshHeroAndSettings(animated: Bool = true) {
-        if coverModeActive && mode == .browse {
+    private func refreshHeroAndSettings(animated: Bool = false) {
+        if coverModeActive {
             refreshCoverHero()
             return
         }
+        // V206 (#6): im Papier-Modus heißt es „Papier" — vorher blieb „Umschlag" vom
+        // Umschlag-Modus stehen („bei Papier wird das Papier Umschlag genannt").
+        heroTopCaptionLabel.text = "Papier"
         let desc = currentDescriptor
         let scale = UIScreen.main.scale
         heroPreviewImageView.image = PageTemplateRenderer.previewImage(
@@ -2160,11 +2207,18 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     // MARK: - Build Category Sections (Browse + Edit)
 
     private func rebuildCategorySections() {
+        // V206 (#6): Rebuild NIE animiert — sonst „wackelt's beim Zurückgehen alles komisch".
+        UIView.performWithoutAnimation {
+            self.rebuildCategorySectionsInner()
+        }
+    }
+
+    private func rebuildCategorySectionsInner() {
         for entry in categoryEntries {
             entry.containerView.removeFromSuperview()
         }
         categoryEntries.removeAll()
-        if coverModeActive && mode == .browse {
+        if coverModeActive {
             rebuildCoverCategorySections()
             return
         }
@@ -2333,14 +2387,22 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     private func toggleCategorySelection(catID: String) {
-        guard let cat = PageTemplateStore.shared.categories.first(where: { $0.id == catID }) else { return }
-        if isCategoryFullySelected(cat) {
+        // V206 (#6): funktioniert für Papier- UND Umschlag-Kategorien.
+        let itemIDs: Set<String>
+        if coverModeActive {
+            guard let cat = CoverTemplateStore.shared.categories.first(where: { $0.id == catID }) else { return }
+            itemIDs = Set(cat.items.filter { !$0.isNoCover }.map { $0.id.uuidString })
+        } else {
+            guard let cat = PageTemplateStore.shared.categories.first(where: { $0.id == catID }) else { return }
+            itemIDs = Set(cat.items.map(\.id))
+        }
+        if selectedEditCategoryIDs.contains(catID) {
             selectedEditCategoryIDs.remove(catID)
             selectedEditItemsByCategory.removeValue(forKey: catID)
         } else {
             selectedEditCategoryIDs.insert(catID)
-            if !cat.items.isEmpty {
-                selectedEditItemsByCategory[catID] = Set(cat.items.map(\.id))
+            if !itemIDs.isEmpty {
+                selectedEditItemsByCategory[catID] = itemIDs
             }
         }
         syncEditSelectionVisuals()
@@ -2358,23 +2420,30 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         } else {
             selectedEditItemsByCategory[categoryID] = set
         }
-        if let cat = PageTemplateStore.shared.categories.first(where: { $0.id == categoryID }) {
-            if !cat.items.isEmpty && set.count == cat.items.count {
-                selectedEditCategoryIDs.insert(categoryID)
-            } else {
-                selectedEditCategoryIDs.remove(categoryID)
-            }
+        let itemCount: Int
+        if coverModeActive {
+            itemCount = CoverTemplateStore.shared.categories
+                .first(where: { $0.id == categoryID })?.items.filter { !$0.isNoCover }.count ?? 0
+        } else {
+            itemCount = PageTemplateStore.shared.categories
+                .first(where: { $0.id == categoryID })?.items.count ?? 0
+        }
+        if itemCount > 0 && set.count == itemCount {
+            selectedEditCategoryIDs.insert(categoryID)
+        } else {
+            selectedEditCategoryIDs.remove(categoryID)
         }
         syncEditSelectionVisuals()
     }
 
     private func syncEditSelectionVisuals() {
-        let cats = PageTemplateStore.shared.categories
+        // V206 (#6): store-agnostisch (Papier- UND Umschlag-Modus).
         for entry in categoryEntries {
-            guard let cat = cats.first(where: { $0.id == entry.categoryID }) else { continue }
-            entry.selectCircle.isChecked = isCategoryFullySelected(cat)
+            let allIDs = Set(entry.cards.map { $0.itemID })
+            let selected = selectedEditItemsByCategory[entry.categoryID] ?? []
+            entry.selectCircle.isChecked = !allIDs.isEmpty && selected.isSuperset(of: allIDs)
             for card in entry.cards {
-                card.isEditChecked = isItemSelectedInEdit(categoryID: cat.id, itemID: card.itemID)
+                card.isEditChecked = selected.contains(card.itemID)
             }
         }
         updateDeleteButtonAppearance()
@@ -2854,7 +2923,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 embeddedCloseButton = close
             }
             if mode == .browse {
-                titleLabel.text = "Papier"
+                titleLabel.text = coverModeActive ? "Umschlag" : "Papier"
             }
         } else {
             panel.layer.cornerRadius = 28
@@ -2920,7 +2989,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             if showBrowseNav {
                 closeButton.isHidden = true
                 confirmButton.isHidden = true
-                titleLabel.text = "Papier"
+                titleLabel.text = coverModeActive ? "Umschlag" : "Papier"
             }
         }
 
@@ -2948,9 +3017,17 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         var cursorY: CGFloat = 0
         let sidePad: CGFloat = 22
 
-        // V205 (#7c/#7h): das Segment existiert NUR im Editor (Vorlage-Wechseln /
-        // Seite-Hinzufügen) — im Erstellen-Fenster (isEmbeddedInModal) leben Papier und
-        // Umschlag in den eigenen Kacheln, dort WEG. Kein heroShift mehr (nicht „oben extra").
+        // V206 (#6): Segment IM grauen Frame oben — „Papier und Papier-Einstellungen"
+        // rutschen dafür ein Stück runter (segShift). Nur im Editor sichtbar.
+        let segNowVisible = (mode == .browse) && !isEmbeddedInModal
+        paperCoverSegment.isHidden = !segNowVisible
+        let segH2: CGFloat = 32
+        let segShift: CGFloat = segNowVisible ? (segH2 + 20) : 0
+        if segNowVisible {
+            let segW2: CGFloat = min(300, panelW - sidePad * 2)
+            paperCoverSegment.frame = CGRect(x: round((panelW - segW2) * 0.5), y: 12,
+                                             width: segW2, height: segH2)
+        }
         let heroShift: CGFloat = 0
 
         // --- Upper Gray Section (Browse Mode Only) ---
@@ -2981,7 +3058,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 let grayH: CGFloat = 564
                 heroGraySection.frame = CGRect(x: 0, y: heroShift, width: panelW, height: grayH)
 
-                let topCapY: CGFloat = 16
+                let topCapY: CGFloat = 16 + segShift
                 heroTopCaptionLabel.frame = CGRect(x: sidePad, y: topCapY, width: panelW - sidePad * 2, height: 18)
                 let previewArea = CGRect(x: (panelW - 150) * 0.5, y: topCapY + 24, width: 150, height: 162)
                 layoutFittedPreview(heroPreviewImageView, shadowWrap: heroPreviewShadowWrap, in: previewArea)
@@ -3021,7 +3098,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 let previewBoxW = min(176, leftColW - 24)
                 let previewBoxH: CGFloat = 204
                 let leftBlockH: CGFloat = 20 + 8 + previewBoxH + 10 + 18
-                let leftTopY = round((grayH - leftBlockH) * 0.5)
+                let leftTopY = round((grayH - leftBlockH) * 0.5) + segShift
                 heroTopCaptionLabel.frame = CGRect(x: sidePad, y: leftTopY, width: leftColW, height: 20)
                 let previewArea = CGRect(
                     x: sidePad + (leftColW - previewBoxW) * 0.5,
@@ -3036,7 +3113,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 noSettingsLabel.frame = CGRect(x: rightX, y: round((grayH - 28) * 0.5), width: rightW, height: 28)
                 noSettingsLabel.alpha = isCustomItem ? 1 : 0
                 let settingsBlockH = isCustomItem ? 0 : (22 + rowsTotalH)
-                let rightTopY = round((grayH - settingsBlockH) * 0.5)
+                let rightTopY = round((grayH - settingsBlockH) * 0.5) + segShift
                 settingsCaptionLabel.frame = CGRect(x: rightX + 6, y: rightTopY,
                                                     width: rightW - 6,
                                                     height: isCustomItem ? 0 : 18)
@@ -3053,16 +3130,6 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 cursorY = grayH + heroShift
             }
             hasCompletedInitialHeroLayout = true
-        }
-
-        // V205 (#7h): UISegmentedControl IM Frame, direkt UNTER dem Hero (nicht oben extra).
-        let segNowVisible = (mode == .browse) && !isEmbeddedInModal
-        paperCoverSegment.isHidden = !segNowVisible
-        if segNowVisible {
-            let segW: CGFloat = min(300, panelW - sidePad * 2)
-            paperCoverSegment.frame = CGRect(x: round((panelW - segW) * 0.5), y: cursorY + 10,
-                                             width: segW, height: 32)
-            cursorY += 54
         }
 
         // --- Lower Light Section ("Papier Vorlagen" + "Bearbeiten" + Categories) ---
@@ -3455,14 +3522,31 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
         let performDeletion = { [weak self] in
             guard let self else { return }
-            PageTemplateStore.shared.deleteSelected(
-                categoryIDs: catsToDelete,
-                itemsByCategory: itemsToDelete)
-            self.selectedEditCategoryIDs.removeAll()
-            self.selectedEditItemsByCategory.removeAll()
-            let allRemaining = PageTemplateStore.shared.categories.flatMap(\.items)
-            if !allRemaining.contains(where: { $0.id == self.selectedItem.id }) {
-                self.selectedItem = allRemaining.first ?? .builtIn(.blank)
+            if self.coverModeActive {
+                // V206 (#6): Umschlag-Auswahl wird am UMSCHLAG-Store gelöscht (vorher
+                // landete die Auswahl im Papier-Store — „bearbeitet die Papier-Vorlagen").
+                let mapped = itemsToDelete.mapValues { ids in
+                    Set(ids.compactMap { UUID(uuidString: $0) })
+                }
+                CoverTemplateStore.shared.delete(categoryIDs: catsToDelete,
+                                                 itemIDsByCategory: mapped)
+                self.selectedEditCategoryIDs.removeAll()
+                self.selectedEditItemsByCategory.removeAll()
+                if let sel = self.selectedCoverItem,
+                   !CoverTemplateStore.shared.categories.flatMap(\.items).contains(where: { $0.id == sel.id }) {
+                    self.selectedCoverItem = CoverTemplateStore.shared.categories
+                        .flatMap(\.items).first(where: { !$0.isNoCover })
+                }
+            } else {
+                PageTemplateStore.shared.deleteSelected(
+                    categoryIDs: catsToDelete,
+                    itemsByCategory: itemsToDelete)
+                self.selectedEditCategoryIDs.removeAll()
+                self.selectedEditItemsByCategory.removeAll()
+                let allRemaining = PageTemplateStore.shared.categories.flatMap(\.items)
+                if !allRemaining.contains(where: { $0.id == self.selectedItem.id }) {
+                    self.selectedItem = allRemaining.first ?? .builtIn(.blank)
+                }
             }
             self.rebuildCategorySections()
             self.refreshHeroAndSettings()
@@ -3632,7 +3716,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
         alert.addAction(UIAlertAction(title: "Speichern", style: .default) { [weak self] _ in
             let name = alert.textFields?.first?.text ?? ""
-            PageTemplateStore.shared.renameCategory(id: catID, to: name)
+            if self?.coverModeActive == true {
+                CoverTemplateStore.shared.renameCategory(id: catID, to: name)
+            } else {
+                PageTemplateStore.shared.renameCategory(id: catID, to: name)
+            }
             self?.rebuildCategorySections()
             self?.setNeedsLayout()
         })
@@ -3646,7 +3734,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
         alert.addAction(UIAlertAction(title: "Speichern", style: .default) { [weak self] _ in
             let name = alert.textFields?.first?.text ?? ""
-            PageTemplateStore.shared.renameTemplate(itemID: itemID, inCategory: categoryID, to: name)
+            if self?.coverModeActive == true, let uuid = UUID(uuidString: itemID) {
+                CoverTemplateStore.shared.renameItem(categoryID: categoryID, itemID: uuid, to: name)
+            } else {
+                PageTemplateStore.shared.renameTemplate(itemID: itemID, inCategory: categoryID, to: name)
+            }
             if self?.selectedItem.id == itemID, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 self?.selectedItem.title = name.trimmingCharacters(in: .whitespacesAndNewlines)
             }

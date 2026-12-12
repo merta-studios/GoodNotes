@@ -97,7 +97,7 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
     private var searchGlassView: UIVisualEffectView?
     private let searchIconView = UIImageView()
     private let searchField = UITextField()
-    private let searchCompactButton = HomeSquareIconButton(assetName: "B04SearchGreen", tintWithInk: false, iconSide: 19)
+    private let searchCompactButton = HomeSquareIconButton(assetName: "B04LupeSearchGreen", tintWithInk: false, iconSide: 19)
 
     /// V191 (#12): Functional `Auswählen` pill.
     private let selectPillContainer = UIView()
@@ -261,6 +261,11 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         toolbarScrollView.showsVerticalScrollIndicator = false
         toolbarScrollView.clipsToBounds = false
         toolbarScrollView.backgroundColor = .clear
+        // V206 (#5): UIScrollView verzögert Content-Touches per Default — deshalb kam der
+        // Klick-Puls der Pill-Buttons NUR beim Gedrückt-Halten (der Einstellungen-Knopf
+        // liegt nicht in dieser Scroll-View und wirkte „sofort"). Sofort-Registrierung:
+        toolbarScrollView.delaysContentTouches = false
+        toolbarScrollView.canCancelContentTouches = true
         normalToolbarHost.addSubview(toolbarScrollView)
 
         // Search pill (UI only — no search logic per V191 #12).
@@ -1588,15 +1593,27 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         // 2) Full labels + compact search field
         // 3) Round icon-only buttons (`42×42`)
         // 4) Horizontally scrollable strip if still too tight!
-        let headingFitW = ceil(documentsHeadingLabel.sizeThatFits(CGSize(width: 240, height: pillH)).width)
-        let headingW = min(headingFitW + 2, max(112, w * 0.36))
+        // V206 (#5): EINHEITLICHE Positionen für ALLE — die Kopfzeile misst nicht mehr mit
+        // (ihr Text wechselt je Modus/Ordner → alle Knöpfe rutschten nach links/rechts),
+        // und die Pillen bekommen feste Breiten (der Filter-Titel variiert!).
+        let headingW = max(112, w * 0.36)
         documentsHeadingLabel.frame = CGRect(x: sidePad, y: 0, width: headingW, height: pillH)
 
         let stripX = sidePad + headingW + 14
         let stripAvailW = max(44, w - sidePad - stripX)
 
         let fullSelectW = selectButton.fullPreferredWidth
-        let fullFilterW = filterButton.fullPreferredWidth
+        // Feste Filter-Breite = breitester Filtername („Alle", „Zuletzt bearbeitet", …).
+        let filterMeasure = UILabel()
+        filterMeasure.font = AppTheme.futuraDemi(14.0)
+        let fullFilterW: CGFloat = {
+            var maxW: CGFloat = 0
+            for f in HomeDocumentFilter.allCases {
+                filterMeasure.text = f.rawValue
+                maxW = max(maxW, ceil(filterMeasure.sizeThatFits(CGSize(width: 220, height: 24)).width))
+            }
+            return max(filterButton.fullPreferredWidth, 14 + 19 + 7 + maxW + 15)
+        }()
         let fullNewW = newButton.fullPreferredWidth
         let labelsButtonsW = fullSelectW + fullFilterW + fullNewW + pillGap * 3
 
@@ -3406,12 +3423,17 @@ final class ImportModalOverlayView: UIView {
         selectionDivider.isUserInteractionEnabled = false
         panelClip.addSubview(selectionDivider)
 
-        // V204 (#8a): GENAU ZWEI Typen — "Aktuelles Dokument" / "Dokument auswählen".
-        // Die Auswahl löst weiterhin nichts aus (nur Schritt 1).
+        // V206 (#8): die Typenauswahl IST auswählbar (standardmäßig KEINE Auswahl) —
+        // genau ein Typ kann gewählt werden (Radio-Verhalten), Auswahl bleibt Schritt 1.
         currentDocButton.isUserInteractionEnabled = true
+        currentDocButton.addTarget(self, action: #selector(importOptionTapped(_:)),
+                                   for: .touchUpInside)
         panelClip.addSubview(currentDocButton)
         pickDocButton.isUserInteractionEnabled = true
+        pickDocButton.addTarget(self, action: #selector(importOptionTapped(_:)),
+                                for: .touchUpInside)
         panelClip.addSubview(pickDocButton)
+        updateImportSelectionChrome()
 
         // V204 (#8c): Apple-Lade-Spinner mittig während der Share-Inhalt-Analyse.
         activitySpinner.color = AppTheme.ink
@@ -3441,6 +3463,34 @@ final class ImportModalOverlayView: UIView {
             self.headerDivider.backgroundColor = AppTheme.border
             self.selectionDivider.backgroundColor = AppTheme.border
         }
+    }
+
+    /// V206 (#8d): „Aktuelles Dokument" ist NUR in einem Dokument anklickbar — im
+    /// Hauptmenü abgedunkelt und nicht bedienbar.
+    var isInDocument: Bool = false {
+        didSet {
+            currentDocButton.alpha = isInDocument ? 1 : 0.38
+            currentDocButton.isUserInteractionEnabled = isInDocument
+            if !isInDocument, currentDocButton.isSelected {
+                currentDocButton.isSelected = false
+                updateImportSelectionChrome()
+            }
+        }
+    }
+
+    private var selectedImportOption: UIView?
+
+    @objc private func importOptionTapped(_ sender: UIControl) {
+        // Radio: genau ein Typ auswähltbar, Abwählen geht nicht per Tap.
+        selectedImportOption = sender
+        currentDocButton.isSelected = (sender === currentDocButton)
+        pickDocButton.isSelected = (sender === pickDocButton)
+        updateImportSelectionChrome()
+    }
+
+    private func updateImportSelectionChrome() {
+        let anySelected = currentDocButton.isSelected || pickDocButton.isSelected
+        selectionDivider.backgroundColor = anySelected ? AppTheme.penSelection : AppTheme.border
     }
 
     // V204 (#8c): Share-Inhalt analysieren (PDF? mehrere Bilder? Sonderformate? Ordner
@@ -3552,8 +3602,9 @@ final class ImportModalOverlayView: UIView {
         titleLabel.frame = CGRect(x: 60, y: 0, width: max(40, side - 120), height: headerH)
 
         // V204 (#8b): grüne "1" links, daneben die Frage "Welcher Importort?".
+        // V206 (#8c): Frage + Optionen ein Stück HOCH („viel zu viel Abstand").
         let sidePad: CGFloat = 26
-        let badgeY = headerH + 34
+        let badgeY = headerH + 18
         stepBadge.frame = CGRect(x: sidePad, y: badgeY, width: 28, height: 28)
         stepBadgeLabel.frame = stepBadge.bounds
         questionLabel.frame = CGRect(x: sidePad + 28 + 12, y: badgeY - 3,
@@ -3564,15 +3615,16 @@ final class ImportModalOverlayView: UIView {
 
         // V205 (#9a/#12): zwei Typ-Auswahl-Karten nebeneinander (Design wie
         // EraserModeChoice), Auswahl löst weiterhin nichts aus (nur Schritt 1).
-        let optY = badgeY + 28 + 34
+        let optY = badgeY + 28 + 18
         let optH: CGFloat = 122
         let optW = (side - sidePad * 2 - 14) * 0.5
         currentDocButton.setRestingFrame(CGRect(x: sidePad, y: optY, width: optW, height: optH))
         pickDocButton.setRestingFrame(CGRect(x: sidePad + optW + 14, y: optY,
                                              width: optW, height: optH))
-        // V205 (#9b): die Trennlinie UNTER den Optionen (nicht darüber).
-        selectionDivider.frame = CGRect(x: sidePad, y: optY + optH + 26,
-                                        width: side - sidePad * 2, height: 0.8)
+        // V206 (#8a): die Trennlinie UNTER den Optionen ist EXAKT wie die unter dem Titel —
+        // dünn (1 px) und bis an den Rand (kein Innenabstand).
+        selectionDivider.frame = CGRect(x: 0, y: optY + optH + 26, width: side,
+                                        height: 1.0 / max(1, traitCollection.displayScale))
         headerDivider.frame = CGRect(x: 0, y: headerH, width: side,
                                      height: 1.0 / max(1, traitCollection.displayScale))
 

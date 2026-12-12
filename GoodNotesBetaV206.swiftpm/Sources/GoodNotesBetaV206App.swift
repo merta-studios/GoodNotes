@@ -9,7 +9,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV205App: App {
+struct GoodNotesBetaV206App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
@@ -435,6 +435,9 @@ private final class NotebookHostViewController: UIViewController {
         // 4. Replace any existing import modal cleanly and bring it above everything.
         importModalOverlay?.removeFromSuperview()
         let modal = ImportModalOverlayView(frame: view.bounds)
+        // V206 (#8d): „Aktuelles Dokument" ist nur in einem Dokument bedienbar — im
+        // Hauptmenü abgedunkelt und nicht anklickbar.
+        modal.isInDocument = homeScreenView.isHidden
         modal.onDismiss = { [weak self, weak modal] in
             modal?.dismissAnimated {
                 if self?.importModalOverlay === modal {

@@ -901,7 +901,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
         // Generate instant thumbnail for the Home grid right away.
         if let coverImage {
             let thumb = Self.makeScaledThumbnail(from: coverImage, maxLongEdge: 440)
-            let key = self.thumbCacheKey(for: docID, hasCover: true, rev: 1)
+            let key = self.thumbCacheKey(for: docID, hasCover: false, rev: 1)
             thumbnailCache.setObject(thumb, forKey: key as NSString, cost: Self.imageMemoryCost(thumb))
             ioQueue.async {
                 self.writeCoverFiles(coverImage, thumb: thumb, for: docID)
@@ -1381,7 +1381,8 @@ final class DocumentLibraryStore: @unchecked Sendable {
             scheduleSaveIndex()
         }
 
-        if !hasCover && page0IsDirty && !unloadedPageIDs.contains(page0Snapshot.id) {
+        // V206 (#6): IMMER wenn sich die erste Seite ändert (auch Umschlag-Dokumente!).
+        if page0IsDirty && !unloadedPageIDs.contains(page0Snapshot.id) {
             regeneratePage0Thumbnail(documentID: documentID, page0: page0Snapshot, revision: newRevision)
         }
 
@@ -2065,7 +2066,10 @@ final class DocumentLibraryStore: @unchecked Sendable {
     // MARK: - Lazy Cached Thumbnails (Cover OR Page 0)
 
     private func thumbCacheKey(for id: UUID, hasCover: Bool, rev: UInt64) -> String {
-        hasCover ? "\(id.uuidString)_cover" : "\(id.uuidString)_p0_\(rev)"
+        // V206 (#6): das Home-Thumbnail zeigt IMMER die ERSTE SEITE (Umschlag ODER Papier)
+        // — der eingefrorene „_cover"-Key überlebte Löschen/Verschieben des Umschlags
+        // („immer noch der alte Umschlag"). `hasCover` bleibt für das Seitenverhältnis.
+        "\(id.uuidString)_p0_\(rev)"
     }
 
     func cachedThumbnail(for item: HomeDocumentItem) -> UIImage? {
@@ -2086,43 +2090,27 @@ final class DocumentLibraryStore: @unchecked Sendable {
         if alreadyRunning { return }
 
         thumbQueue.async {
+            // V206 (#6): IMMER die echte ERSTE SEITE rendern (Umschlag = Seite 1 rendert
+            // als .importedImage mit) — keine eingefrorenen Cover-Dateien mehr.
             var result: UIImage?
-            if item.hasCover {
-                let tURL = self.coverThumbURL(for: item.id)
-                if let d = try? Data(contentsOf: tURL), let img = UIImage(data: d) {
-                    result = img
-                } else {
-                    let fURL = self.coverFileURL(for: item.id)
-                    if let d = try? Data(contentsOf: fURL), let full = UIImage(data: d) {
-                        let scaled = Self.makeScaledThumbnail(from: full, maxLongEdge: 440)
-                        if let jpg = scaled.jpegData(compressionQuality: 0.84) {
-                            try? jpg.write(to: tURL, options: .atomic)
+            do {
+                // V206 (#6): die Disk-JPG ist revisionslos und kann nach dem Löschen/
+                // Verschieben von Seiten VERALTET sein — immer aus dem Manifest rendern.
+                if let page0 = self.readSingleFirstPageFromDisk(for: item.id) {
+                    let aspect = max(0.45, min(2.2, page0.template.aspectRatio))
+                    let tw: CGFloat = aspect >= 1 ? 300 : 380
+                    let th = max(80, round(tw * aspect))
+                    if let rendered = PassivePageRenderer.render(
+                        strokes: page0.strokes,
+                        template: page0.template,
+                        pixelSize: CGSize(width: tw, height: th),
+                        includeTemplate: true) {
+                        let dir = self.documentFolderURL(for: item.id)
+                        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                        if let jpg = rendered.jpegData(compressionQuality: 0.84) {
+                            try? jpg.write(to: self.page0ThumbURL(for: item.id), options: .atomic)
                         }
-                        result = scaled
-                    }
-                }
-            } else {
-                let p0URL = self.page0ThumbURL(for: item.id)
-                if let d = try? Data(contentsOf: p0URL), let img = UIImage(data: d) {
-                    result = img
-                } else {
-                    // Decode ONLY page 0 (never the other 999 pages!) to generate its cached thumbnail.
-                    if let page0 = self.readSingleFirstPageFromDisk(for: item.id) {
-                        let aspect = max(0.45, min(2.2, page0.template.aspectRatio))
-                        let tw: CGFloat = aspect >= 1 ? 300 : 380
-                        let th = max(80, round(tw * aspect))
-                        if let rendered = PassivePageRenderer.render(
-                            strokes: page0.strokes,
-                            template: page0.template,
-                            pixelSize: CGSize(width: tw, height: th),
-                            includeTemplate: true) {
-                            let dir = self.documentFolderURL(for: item.id)
-                            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                            if let jpg = rendered.jpegData(compressionQuality: 0.84) {
-                                try? jpg.write(to: p0URL, options: .atomic)
-                            }
-                            result = rendered
-                        }
+                        result = rendered
                     }
                 }
             }
