@@ -359,6 +359,17 @@ final class CoverTemplateStore {
         save()
     }
 
+    /// V211 (#8): „es soll exakt wie das Papierfenster sein" — Kategorien auch im
+    /// Umschlag-Fenster per Drag-Handle umsortierbar (wie im Papier-Fenster).
+    func moveCategory(from sourceIndex: Int, to destIndex: Int) {
+        guard categories.indices.contains(sourceIndex),
+              destIndex >= 0, destIndex < categories.count,
+              sourceIndex != destIndex else { return }
+        let cat = categories.remove(at: sourceIndex)
+        categories.insert(cat, at: destIndex)
+        save()
+    }
+
     func renameCategory(id: String, to rawTitle: String) {
         let clean = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, let idx = categories.firstIndex(where: { $0.id == id }) else { return }

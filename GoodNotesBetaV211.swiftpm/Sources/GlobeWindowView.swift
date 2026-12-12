@@ -16,6 +16,11 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
     /// Klick. Bei zu kleinem Fenster: Liste mit Scrollen.
     private let gridScroll = UIScrollView()
     private var gridButtons: [GlobeGridButton] = []
+    /// V211 (#5): Feld-Tap → überblendete, erstmal LEERE Detail-Seite mit Rück-Button
+    /// oben links (Design wie der ✕-Button, KEIN Liquid Glass).
+    private let detailView = UIView()
+    private let backButton = UIButton(type: .system)
+    private var detailVisible = false
     private let closeButton = UIButton(type: .system)
     private let resizeGrabber = UIView()
     private let grabberGlyph = UIImageView()
@@ -51,9 +56,28 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
         contentArea.addSubview(gridScroll)
         for title in ["KI-Assistent", "YouTube", "Web", "Ansicht"] {
             let btn = GlobeGridButton(title: title)
+            btn.onTap = { [weak self, weak btn] in
+                guard let self, let btn else { return }
+                self.showDetail(title: btn.titleText)
+            }
             gridScroll.addSubview(btn)
             gridButtons.append(btn)
         }
+        // V211 (#5): Detail-Seite (leer) + Rück-Button oben links (wie der ✕-Button).
+        detailView.backgroundColor = .clear
+        detailView.alpha = 0
+        detailView.isHidden = true
+        contentArea.addSubview(detailView)
+        backButton.setTitle("‹", for: .normal)
+        backButton.titleLabel?.font = UIFont.systemFont(ofSize: 22, weight: .semibold)
+        backButton.setTitleColor(UIColor.white.withAlphaComponent(0.85), for: .normal)
+        backButton.setTitleColor(.white, for: .highlighted)
+        backButton.backgroundColor = .clear
+        backButton.layer.cornerRadius = 0
+        backButton.layer.borderWidth = 1
+        backButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        backButton.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
+        detailView.addSubview(backButton)
 
         // ✕ oben rechts — quadratisch, weiß-transparenter Klick-Hintergrund, KEIN Glass.
         closeButton.setTitle("✕", for: .normal)
@@ -95,15 +119,23 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
-    /// V208 (#9b): Der Drag-Bereich = das Feld oben links neben dem ✕ (obere Leiste links
-    /// vom Close-Button). Touches anderswo (Inhalt, Karte, Greifer) ziehen das Fenster nicht.
+    /// V208 (#9b): Ziehen NICHT überall (Inhalt/Karte/Greifer bleiben frei).
+    /// V211 (#5): „man kann es nicht zuverlässig verschieben" — die Zone ist jetzt das
+    /// GESAMTE Kopfband links neben dem ✕ (64 pt hoch) PLUS die Randstreifen (16 pt)
+    /// links/rechts/unten um den Inhalt herum: großzügig greifbar, ohne dass Karten
+    /// oder der Greifer mitziehen.
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is UIPanGestureRecognizer, gestureRecognizer.view === self {
             let pt = gestureRecognizer.location(in: self)
             let closeSide: CGFloat = 30
             let closeMinX = bounds.width - closeSide - 8
-            let dragZone = CGRect(x: 0, y: 0, width: max(0, closeMinX - 4), height: 46)
-            return dragZone.contains(pt)
+            let topBand = CGRect(x: 0, y: 0, width: max(0, closeMinX - 4), height: 64)
+            let edge: CGFloat = 16
+            let leftStrip = CGRect(x: 0, y: 0, width: edge, height: bounds.height)
+            let rightStrip = CGRect(x: bounds.width - edge, y: 0, width: edge, height: bounds.height)
+            let bottomStrip = CGRect(x: 0, y: bounds.height - edge, width: bounds.width, height: edge)
+            return topBand.contains(pt) || leftStrip.contains(pt) || rightStrip.contains(pt)
+                || bottomStrip.contains(pt)
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
@@ -145,25 +177,58 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
                                      width: grabberSide, height: grabberSide)
         grabberGlyph.frame = resizeGrabber.bounds.insetBy(dx: 5, dy: 5)
 
-        // V210 (#5): Raster-Auswahl — breit: 2×2-Raster, zu schmal: einspaltige Liste
+        // V211 (#5): Raster IMMER 3 Spalten („die Felder sollen 3 Spalten sein, nicht
+        // zwei"), Text im Feld, Titel passend skaliert; zu schmal → einspaltige Liste
         // mit Scrollen („Wenn das Fenster zu Klein wird zu einer Liste mit Scrollen").
-        gridScroll.frame = CGRect(x: 12, y: 52, width: max(40, w - 24), height: max(40, h - 70))
+        gridScroll.frame = CGRect(x: 16, y: 58, width: max(40, w - 32), height: max(40, h - 76))
         let gw = gridScroll.bounds.width
-        let listMode = gw < 280
-        let cols: CGFloat = listMode ? 1 : 2
-        let spacing: CGFloat = 12
+        let listMode = gw < 240
+        let cols: CGFloat = listMode ? 1 : 3
+        let spacing: CGFloat = 10
         let cellW = floor((gw - spacing * (cols - 1)) / cols)
-        let boxSide = listMode ? min(cellW, 64) : cellW
-        let cellH = boxSide + 24
+        let cellH = listMode ? 56 : cellW
         for (i, btn) in gridButtons.enumerated() {
             let col = CGFloat(i % Int(cols))
             let row = CGFloat(i / Int(cols))
             btn.frame = CGRect(x: col * (cellW + spacing), y: row * (cellH + spacing),
                                width: cellW, height: cellH)
-            btn.setBoxSide(boxSide)
         }
         let contentH = ceil(CGFloat(gridButtons.count) / cols) * (cellH + spacing) + spacing
         gridScroll.contentSize = CGSize(width: gw, height: contentH)
+
+        // Detail-Seite füllt den Inhalt; Rück-Button oben links wie der ✕-Button.
+        detailView.frame = CGRect(x: 0, y: 0, width: w, height: h)
+        let backSide: CGFloat = 30
+        backButton.frame = CGRect(x: 8, y: 8, width: backSide, height: backSide)
+    }
+
+    // MARK: - Detail-Seite (V211 #5): Überblenden + Zurück
+
+    private func showDetail(title: String) {
+        guard !detailVisible else { return }
+        detailVisible = true
+        detailView.isHidden = false
+        detailView.accessibilityLabel = title
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseInOut]) {
+            self.gridScroll.alpha = 0
+            self.detailView.alpha = 1
+        } completion: { _ in
+            self.gridScroll.isHidden = true
+        }
+    }
+
+    @objc private func backTapped() {
+        guard detailVisible else { return }
+        detailVisible = false
+        gridScroll.isHidden = false
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseInOut]) {
+            self.gridScroll.alpha = 1
+            self.detailView.alpha = 0
+        } completion: { _ in
+            self.detailView.isHidden = true
+        }
     }
 
     // MARK: - Close
@@ -248,36 +313,43 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
 final class GlobeGridButton: UIControl {
     private let box = UIView()
     private let titleLabel = UILabel()
-    private var boxSide: CGFloat = 0
     private var isHovering = false
+    /// V211 (#5): Titel des Felds (für die Detail-Seite).
+    let titleText: String
+    var onTap: (() -> Void)?
 
     init(title: String) {
+        titleText = title
         super.init(frame: .zero)
         box.backgroundColor = UIColor(white: 0.30, alpha: 1)
         box.layer.cornerRadius = 0
+        box.isUserInteractionEnabled = false
         addSubview(box)
+        // V211 (#5): „der Text soll im Feld sein und der Titel auch passend skaliert"
+        // — Label mittig INNEN, skaliert auf die Feldbreite.
         titleLabel.text = title
-        titleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
-        titleLabel.textColor = UIColor.white.withAlphaComponent(0.88)
+        titleLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        titleLabel.textColor = UIColor.white.withAlphaComponent(0.90)
         titleLabel.textAlignment = .center
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.55
         titleLabel.isUserInteractionEnabled = false
         addSubview(titleLabel)
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
         addGestureRecognizer(hover)
+        addTarget(self, action: #selector(tapped), for: .touchUpInside)
     }
 
     required init?(coder: NSCoder) { return nil }
 
-    func setBoxSide(_ side: CGFloat) {
-        boxSide = side
-        setNeedsLayout()
+    @objc private func tapped() {
+        onTap?()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let side = min(boxSide > 1 ? boxSide : bounds.width, bounds.width)
-        box.frame = CGRect(x: (bounds.width - side) * 0.5, y: 0, width: side, height: side)
-        titleLabel.frame = CGRect(x: 0, y: side + 4, width: bounds.width, height: 18)
+        box.frame = bounds
+        titleLabel.frame = bounds.insetBy(dx: 8, dy: 8)
     }
 
     override var isHighlighted: Bool {

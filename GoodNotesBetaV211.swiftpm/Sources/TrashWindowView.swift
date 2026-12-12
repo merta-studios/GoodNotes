@@ -20,7 +20,7 @@ final class TrashWindowView: UIView {
     private let selectButton = UIButton(type: .system)
     private let doneButton = UIButton(type: .system)
     private let headerDivider = UIView()
-    private let gridScroll = UIScrollView()
+    private let gridScroll = TrashGridScrollView()
     private let emptyLabel = UILabel()
     /// Aktions-Leiste UNTEN (nur im Auswahlmodus) — 3 Aktionen MIT BLATTWERK-ICONS.
     private let selectionBar = UIView()
@@ -37,43 +37,22 @@ final class TrashWindowView: UIView {
 
     // MARK: - Present
 
-    static func present(in host: UIView) -> TrashWindowView {
-        let view = TrashWindowView(frame: host.bounds)
-        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        host.addSubview(view)
-        view.alpha = 0
-        UIView.animate(withDuration: 0.18) { view.alpha = 1 }
-        return view
-    }
+    // V211 (#6): „Papierkorb INS Einstellungen-Fenster integriert, KEIN eigenes Fenster" —
+    // der Inhalt wird als SEITE im Einstellungen-Overlay gerendert (Rechts-nach-links-
+    // Slide + GlassBackButton + GlassCloseButton liefert der Settings-Header selbst).
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        backgroundColor = .clear
 
-        panel.backgroundColor = AppTheme.surface
-        panel.layer.cornerRadius = 24
-        panel.layer.cornerCurve = .continuous
-        panel.layer.shadowColor = UIColor.black.cgColor
-        panel.layer.shadowOpacity = 0.22
-        panel.layer.shadowRadius = 28
-        panel.layer.shadowOffset = CGSize(width: 0, height: 12)
+        panel.backgroundColor = .clear
         addSubview(panel)
         panel.addSubview(panelClip)
         panelClip.clipsToBounds = true
-        panelClip.layer.cornerRadius = 24
-        panelClip.layer.cornerCurve = .continuous
 
-        titleLabel.text = "Papierkorb"
-        titleLabel.font = AppTheme.futuraDemi(17)
-        titleLabel.textColor = AppTheme.ink
-        titleLabel.textAlignment = .center
-        panelClip.addSubview(titleLabel)
-
-        closeButton.setTitle("✕", for: .normal)
-        closeButton.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
-        closeButton.setTitleColor(AppTheme.muted, for: .normal)
-        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
-        panelClip.addSubview(closeButton)
+        // Titel/Kreuz liegen beim Settings-Header („wie der Kreuz-Button" = GlassCloseButton).
+        titleLabel.isHidden = true
+        closeButton.isHidden = true
 
         // Oben rechts: Auswahl (im Auswahlmodus: Alle auswählen/abwählen).
         selectButton.setTitle("Auswahl", for: .normal)
@@ -92,8 +71,13 @@ final class TrashWindowView: UIView {
         headerDivider.backgroundColor = AppTheme.border
         panelClip.addSubview(headerDivider)
 
+        // V211 (#6): „die Sachen im Papierkorb kann man nicht anklicken" — UIControl-
+        // Touches brechen das Scrollen (touchesShouldCancel default = false bei UIControl)
+        // UND das Check-Badge schluckte Klicks. Eigener Scroll + alles nicht-interaktiv
+        // außer der Karte selbst.
         gridScroll.alwaysBounceVertical = true
         gridScroll.backgroundColor = .clear
+        gridScroll.delaysContentTouches = false
         panelClip.addSubview(gridScroll)
 
         emptyLabel.text = "Der Papierkorb ist leer."
@@ -154,18 +138,16 @@ final class TrashWindowView: UIView {
 
     // MARK: - Interaktion
 
-    @objc private func closeTapped() {
-        UIView.animate(withDuration: 0.16, animations: {
-            self.alpha = 0
-        }, completion: { _ in
-            self.removeFromSuperview()
-            self.onClose?()
-        })
-    }
-
     @objc private func backdropTapped(_ g: UITapGestureRecognizer) {
-        let p = g.location(in: self)
-        if !panel.frame.contains(p) { closeTapped() }
+        // V211 (#6): eingebettet in den Settings — Klick daneben = Auswahl aufheben
+        // (das Fenster selbst hat keinen eigenen Schließen-Knopf mehr, das macht der
+        // GlassCloseButton des Settings-Headers).
+        if selectionMode {
+            selectionMode = false
+            selectedIDs = []
+            refreshSelectionChrome()
+            setNeedsLayout()
+        }
     }
 
     @objc private func selectTapped() {
@@ -314,18 +296,15 @@ final class TrashWindowView: UIView {
         super.layoutSubviews()
         let boundsW = bounds.width
         let boundsH = bounds.height
-        let panelW = min(720, boundsW - 48)
-        let panelH = min(760, boundsH - 60)
-        panel.frame = CGRect(x: (boundsW - panelW) * 0.5, y: (boundsH - panelH) * 0.5,
-                             width: panelW, height: panelH)
-        panel.layer.shadowPath = UIBezierPath(roundedRect: panel.bounds, cornerRadius: 24).cgPath
-        panelClip.frame = panel.bounds
+        // V211 (#6): Inhalt liegt FLACH in der Settings-Seite (kein eigenes Panel).
+        let panelW = boundsW
+        let panelH = boundsH
+        panel.frame = bounds
+        panelClip.frame = bounds
 
-        let headerH: CGFloat = 62
+        let headerH: CGFloat = 56
         headerBar.frame = CGRect(x: 0, y: 0, width: panelW, height: headerH)
-        closeButton.frame = CGRect(x: panelW - 14 - 38, y: (headerH - 38) * 0.5, width: 38, height: 38)
-        titleLabel.frame = CGRect(x: 60, y: 0, width: panelW - 120, height: headerH)
-        selectButton.frame = CGRect(x: panelW - 14 - 38 - 110, y: (headerH - 38) * 0.5,
+        selectButton.frame = CGRect(x: panelW - 14 - 110, y: (headerH - 38) * 0.5,
                                     width: 110, height: 38)
         doneButton.frame = CGRect(x: 14, y: (headerH - 38) * 0.5, width: 90, height: 38)
         headerDivider.frame = CGRect(x: 0, y: headerH, width: panelW,
@@ -381,6 +360,7 @@ final class TrashItemCard: UIControl {
         previewBox.layer.cornerRadius = 10
         previewBox.layer.cornerCurve = .continuous
         previewBox.clipsToBounds = true
+        previewBox.isUserInteractionEnabled = false
         addSubview(previewBox)
         previewImage.contentMode = .scaleAspectFill
         previewImage.clipsToBounds = true
@@ -394,6 +374,8 @@ final class TrashItemCard: UIControl {
         checkBadge.backgroundColor = AppTheme.penSelection
         checkBadge.layer.cornerRadius = 11
         checkBadge.isHidden = true
+        // V211 (#6): Badge/Label fangen KEINE Touches ab („kann man nicht anklicken").
+        checkBadge.isUserInteractionEnabled = false
         addSubview(checkBadge)
         checkGlyph.image = UIImage(systemName: "checkmark")
         checkGlyph.tintColor = .white
@@ -495,9 +477,11 @@ final class TrashActionPopup: UIView {
     required init?(coder: NSCoder) { return nil }
 
     func presentSelf() {
+        // V211 (#6): App-Standard-Überblendung (Fade + 0.96 → 1, EaseOut).
         alpha = 0
-        card.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-        UIView.animate(withDuration: 0.18) {
+        card.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+        UIView.animate(withDuration: 0.20, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseOut]) {
             self.alpha = 1
             self.card.transform = .identity
         }
@@ -533,5 +517,14 @@ final class TrashActionPopup: UIView {
             row.frame = CGRect(x: 18, y: y, width: cardW - 36, height: rowH)
             y += rowH
         }
+    }
+}
+
+/// V211 (#6): Scroll bricht Karten-Touches sauber ab (wie `MoveTreeScrollView`) — sonst
+/// „Scrollen/Klicken auf den Karten tot".
+private final class TrashGridScrollView: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        if view is UIControl { return true }
+        return super.touchesShouldCancel(in: view)
     }
 }

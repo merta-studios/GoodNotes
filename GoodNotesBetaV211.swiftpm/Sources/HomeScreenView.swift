@@ -3419,7 +3419,25 @@ final class ImportModalOverlayView: UIView {
                                                            assetName: "B06InsertAsNewPageGreen")
     private let insertAsImageButton = ImportSourceOptionRow(title: "Als Bild einfügen",
                                                             assetName: "B06InsertAsImageGreen")
-    private let docTreeScroll = UIScrollView()
+    // V211 (#3d): „das Scrollen auf Dokumenten der Auswahl muss funktionieren" — ein
+    // PLAIN UIScrollView bricht Zeilen-Touches bei UIControl NICHT ab
+    // (`touchesShouldCancel` = false bei UIControl) = Scrollen auf Dokumentzeilen ging
+    // nicht. `MoveTreeScrollView` (Bewegen-Fenster) löst genau das.
+    private let docTreeScroll = MoveTreeScrollView()
+    // V211 (#3e): Schritt 3 „Welche Seite?" — Trennlinie + grüne 3 + Frage + 3 Karten
+    // (Vor/Nach aktueller Seite = Seitenleisten-Icons, Letzte Seite = Import-Icon).
+    private let step3Divider = UIView()
+    private let step3Badge = UIView()
+    private let step3BadgeLabel = UILabel()
+    private let step3QuestionLabel = UILabel()
+    private let positionAboveButton = ImportSourceOptionRow(title: "Vor aktueller Seite",
+                                                            assetName: "B01InsertPageAboveGreen")
+    private let positionBelowButton = ImportSourceOptionRow(title: "Nach aktueller Seite",
+                                                            assetName: "B01InsertPageBelowGreen")
+    private let positionLastButton = ImportSourceOptionRow(title: "Letzte Seite",
+                                                           assetName: "B03FileGreen")
+    private var insertPositionChoice: Int? = nil
+    private var step3Visible = false
     private let headerMaskView = UIView()
     private var docTreeRows: [MoveTreeRowControl] = []
     /// V210 (#4): Schlüssel parallel zu `docTreeRows` („root"/„f-<id>"/„d-<id>") — der
@@ -3552,6 +3570,30 @@ final class ImportModalOverlayView: UIView {
         insertAsPageButton.isHidden = true
         docTreeScroll.addSubview(insertAsPageButton)
         insertAsImageButton.isUserInteractionEnabled = true
+        // V211 (#3e): Schritt-3-Karten — gleiche Gestaltung wie Schritt 2.
+        step3Badge.backgroundColor = AppTheme.penSelection
+        step3Badge.layer.cornerRadius = 14
+        step3BadgeLabel.text = "3"
+        step3BadgeLabel.font = AppTheme.futuraDemi(15)
+        step3BadgeLabel.textColor = .white
+        step3BadgeLabel.textAlignment = .center
+        step3Badge.addSubview(step3BadgeLabel)
+        step3QuestionLabel.text = "Welche Seite?"
+        step3QuestionLabel.font = AppTheme.futuraDemi(16)
+        step3QuestionLabel.textColor = AppTheme.ink
+        [step3Divider, step3Badge, step3QuestionLabel, positionAboveButton,
+         positionBelowButton, positionLastButton].forEach {
+            $0.isHidden = true
+            $0.alpha = 0
+            docTreeScroll.addSubview($0)
+        }
+        step3Divider.backgroundColor = AppTheme.border
+        positionAboveButton.tag = 0
+        positionBelowButton.tag = 1
+        positionLastButton.tag = 2
+        [positionAboveButton, positionBelowButton, positionLastButton].forEach {
+            $0.addTarget(self, action: #selector(insertPositionTapped(_:)), for: .touchUpInside)
+        }
         insertAsImageButton.addTarget(self, action: #selector(insertTypeTapped(_:)),
                                       for: .touchUpInside)
         insertAsImageButton.isHidden = true
@@ -3639,12 +3681,9 @@ final class ImportModalOverlayView: UIView {
             }
         }
         updateImportSelectionChrome()
-        // V210 (#4): „führe diesen Vorgang auch Async aus um Klickverzögerungen zu
-        // Vermeiden" — der Tap-Flash läuft sofort; die Schritt-2-Aufbereitung (inkl.
-        // Baum-Aufbau) kommt im nächsten Runloop.
-        DispatchQueue.main.async { [weak self] in
-            self?.updateStep2()
-        }
+        // V211 (#3a): „immer noch leicht verzögert und ruckelig" — das V210-Async-Deferral
+        // VERZÖGERTE die Typ-Auswahl erst recht. Jetzt SYNCHRON im selben Event.
+        updateStep2()
     }
 
     // MARK: - V208 (#7): Schritt 2
@@ -3654,16 +3693,76 @@ final class ImportModalOverlayView: UIView {
         guard sender !== insertAsImageButton || !hasMultipleShareItems else { return }
         insertAsPageButton.isSelectedMode = (sender === insertAsPageButton)
         insertAsImageButton.isSelectedMode = (sender === insertAsImageButton)
+        // V211 (#3e): bei „Als neue Seite einfügen" Trennlinie + Schritt 3 „Welche
+        // Seite?" (überblenden), bei „Als Bild" wieder aus.
+        insertPositionChoice = nil
+        positionAboveButton.isSelectedMode = false
+        positionBelowButton.isSelectedMode = false
+        positionLastButton.isSelectedMode = false
+        setStep3Visible(sender === insertAsPageButton)
+        updateImportSelectionChrome()
+        // V211 (#3c): „Genau das gleiche nochmal mit Als neue Seite einfügen" —
+        // sanft hochscrollen, bis der Schritt-2-Titel oben im Fenster sitzt.
+        scrollToStep2Title(animated: true)
+    }
+
+    @objc private func insertPositionTapped(_ sender: UIControl) {
+        HomePencilHaptics.tap(in: sender)
+        insertPositionChoice = sender.tag
+        positionAboveButton.isSelectedMode = (sender === positionAboveButton)
+        positionBelowButton.isSelectedMode = (sender === positionBelowButton)
+        positionLastButton.isSelectedMode = (sender === positionLastButton)
+        updateImportSelectionChrome()
+    }
+
+    /// V211 (#3g): erscheinende/verschwindende Inhalte schön überblenden statt hart
+    /// schalten; die Layout-Höhe zieht der Content-Offset-Clamp in layoutSubviews nach.
+    private func setStep3Visible(_ visible: Bool) {
+        guard visible != step3Visible else { return }
+        step3Visible = visible
+        let views = [step3Divider, step3Badge, step3QuestionLabel, positionAboveButton,
+                     positionBelowButton, positionLastButton]
+        if visible {
+            views.forEach { $0.isHidden = false }
+        }
+        setNeedsLayout()
+        layoutIfNeeded()
+        UIView.animate(withDuration: 0.24, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+            views.forEach { $0.alpha = visible ? 1 : 0 }
+        } completion: { _ in
+            if !visible { views.forEach { $0.isHidden = true } }
+        }
+    }
+
+    /// V211 (#3c): sanft hochscrollen, bis der Schritt-2-Titel ganz oben im Fenster sitzt
+    /// (unter der Titelleiste) — KEIN Springen.
+    private func scrollToStep2Title(animated: Bool) {
+        guard !step2Badge.isHidden else { return }
+        let headerH: CGFloat = 62
+        let target = max(0, step2Badge.frame.minY - headerH - 8)
+        let maxOffset = max(0, docTreeScroll.contentSize.height - docTreeScroll.bounds.height)
+        let clamped = min(target, maxOffset)
+        guard abs(docTreeScroll.contentOffset.y - clamped) > 1 else { return }
+        docTreeScroll.setContentOffset(CGPoint(x: 0, y: clamped), animated: animated)
     }
 
     private func updateStep2() {
+        // V211 (#3a/#3g): SYNCHRON (kein Async-Deferral mehr = „leicht verzögert und
+        // ruckelig") und alle Sichtbarkeitswechsel überblendet; die Höhenänderung zieht
+        // der Offset-Clamp in layoutSubviews weich nach („kein Zurückspringen" = 3f).
         let selCurrent = currentDocButton.isSelectedMode
         let selPick = pickDocButton.isSelectedMode
+        let nowStep2Visible = (selCurrent || selPick)
         let wasStep2Visible = !step2Badge.isHidden
-        step2Badge.isHidden = !(selCurrent || selPick)
-        step2QuestionLabel.isHidden = !(selCurrent || selPick)
+        step2Badge.isHidden = !nowStep2Visible
+        step2QuestionLabel.isHidden = !nowStep2Visible
         insertAsPageButton.isHidden = !selCurrent
         insertAsImageButton.isHidden = !selCurrent
+        if !selCurrent {
+            // Step 3 gehört zu „Als neue Seite einfügen" — bei Wechsel des Schritt-1-Typs aus.
+            if step3Visible { setStep3Visible(false) }
+        }
         // V209 (#6d): `docTreeScroll` trägt jetzt den Fensterinhalt — er wird NIE versteckt;
         // im „Dokument auswählen"-Zweig werden die Zeilen ein-/ausgeblendet.
         if selCurrent {
@@ -3684,10 +3783,8 @@ final class ImportModalOverlayView: UIView {
         } else {
             for row in docTreeRows { row.isHidden = true }
         }
-        // V209 (#6c/„zweiter Schritt soll EINGEBLENDET werden"): Fade-in des zweiten
-        // Schritts statt hartem Auftauchen.
-        let nowStep2Visible = (selCurrent || selPick)
         if !wasStep2Visible && nowStep2Visible {
+            // V209 (#6c): Fade-in des zweiten Schritts statt hartem Auftauchen.
             let fadeViews: [UIView] = [step2Badge, step2QuestionLabel, insertAsPageButton,
                                        insertAsImageButton]
             fadeViews.forEach { $0.alpha = 0 }
@@ -3767,6 +3864,11 @@ final class ImportModalOverlayView: UIView {
         case .document(let d):
             selectedDocID = (selectedDocID == d.id) ? nil : d.id
             for (i, row) in docTreeRows.enumerated() { configureTreeRow(row, at: i) }
+            // V211 (#3c): „Nachdem man Dokument auswählt scrollt automatisch leicht hoch,
+            // sodass der Titel von Schritt 2 ganz oben im Fenster ist."
+            if selectedDocID != nil {
+                scrollToStep2Title(animated: true)
+            }
         }
     }
 
@@ -3937,6 +4039,8 @@ final class ImportModalOverlayView: UIView {
     private func updateImportSelectionChrome() {
         let anySelected = currentDocButton.isSelectedMode || pickDocButton.isSelectedMode
         selectionDivider.backgroundColor = anySelected ? AppTheme.penSelection : AppTheme.border
+        step3Divider.backgroundColor = (insertPositionChoice != nil)
+            ? AppTheme.penSelection : AppTheme.border
     }
 
     // V204 (#8c): Share-Inhalt analysieren (PDF? mehrere Bilder? Sonderformate? Ordner
@@ -4086,7 +4190,9 @@ final class ImportModalOverlayView: UIView {
                                           width: max(60, side - sidePad * 2 - 40), height: 34)
         let s2ContentY = s2Y + 28 + 14
         if !insertAsPageButton.isHidden {
-            let optH2: CGFloat = 110
+            // V211 (#3b): „Die Typen aus Schritt 2 müssen EXAKT so groß sein wie die
+            // Typen aus Schritt 1" — optH2 = optH = 122.
+            let optH2: CGFloat = 122
             let optW2 = (side - sidePad * 2 - 14) * 0.5
             insertAsPageButton.setRestingFrame(CGRect(x: sidePad, y: s2ContentY,
                                                       width: optW2, height: optH2))
@@ -4103,14 +4209,44 @@ final class ImportModalOverlayView: UIView {
         }
         var contentBottom: CGFloat = divY + 2
         if !insertAsPageButton.isHidden {
-            contentBottom = max(contentBottom, s2ContentY + 110 + 12)
+            contentBottom = max(contentBottom, s2ContentY + 122 + 12)
         }
         if !docTreeRows.contains(where: { !$0.isHidden }) {
             contentBottom = max(contentBottom, s2Y + 28 + 14)
         } else {
             contentBottom = max(contentBottom, ry + 10)
         }
+        // V211 (#3e): Schritt 3 „Welche Seite?" — Trennlinie + „3" + Frage + 3 Karten
+        // (Vor/Nach aktueller Seite wie in der Seitenleiste, Letzte Seite = Import-Icon).
+        if step3Visible {
+            let s3Top = contentBottom + 20
+            let hair = 1.0 / max(1, traitCollection.displayScale)
+            step3Divider.frame = CGRect(x: 0, y: s3Top - 12, width: side, height: hair)
+            step3Badge.frame = CGRect(x: sidePad, y: s3Top, width: 28, height: 28)
+            step3BadgeLabel.frame = step3Badge.bounds
+            step3QuestionLabel.frame = CGRect(x: sidePad + 28 + 12, y: s3Top - 3,
+                                              width: max(60, side - sidePad * 2 - 40), height: 34)
+            let s3ContentY = s3Top + 28 + 14
+            let optW3 = (side - sidePad * 2 - 28) / 3
+            let optH3: CGFloat = 122
+            positionAboveButton.setRestingFrame(CGRect(x: sidePad, y: s3ContentY,
+                                                       width: optW3, height: optH3))
+            positionBelowButton.setRestingFrame(CGRect(x: sidePad + optW3 + 14, y: s3ContentY,
+                                                       width: optW3, height: optH3))
+            positionLastButton.setRestingFrame(CGRect(x: sidePad + (optW3 + 14) * 2, y: s3ContentY,
+                                                      width: optW3, height: optH3))
+            contentBottom = max(contentBottom, s3ContentY + optH3 + 12)
+        }
         docTreeScroll.contentSize = CGSize(width: side, height: contentBottom + 16)
+        // V211 (#3f): „Inhalt geschrumpft … wird beim Scrollen zurückgegangen, das soll
+        // nicht sein" — der Offset wandert bei geschrumpfter Höhe weich nach oben.
+        let maxOffsetY = max(0, contentBottom + 16 - side)
+        if docTreeScroll.contentOffset.y > maxOffsetY {
+            UIView.animate(withDuration: 0.22, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+                self.docTreeScroll.contentOffset = CGPoint(x: 0, y: maxOffsetY)
+            }
+        }
         // Opake Kopf-Maske: gescrollte Inhalte laufen sauber UNTER dem Titel durch.
         headerMaskView.frame = CGRect(x: 0, y: 0, width: side, height: headerH)
         panelClip.bringSubviewToFront(headerMaskView)
