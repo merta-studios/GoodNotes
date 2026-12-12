@@ -19,6 +19,7 @@ final class GlobeWindowView: UIView {
 
     private var initialFrame: CGRect = .zero
     private var panStartFrame: CGRect = .zero
+    private var dragStartLocation: CGPoint = .zero
     private var resizeStartFrame: CGRect = .zero
 
     // MARK: - Init
@@ -122,11 +123,17 @@ final class GlobeWindowView: UIView {
 
     @objc private func handleDragLongPress(_ g: UILongPressGestureRecognizer) {
         guard let superview else { return }
+        // „Halten und Ziehen geht überall" — aber NICHT auf ✕ oder Greifer.
+        let local = g.location(in: self)
+        if closeButton.frame.contains(local) || resizeGrabber.frame.contains(local) { return }
         switch g.state {
         case .began:
             panStartFrame = frame
+            dragStartLocation = g.location(in: superview)
         case .changed:
-            let t = g.translation(in: superview)
+            // UILongPressGestureRecognizer kennt kein `translation` — Delta manuell.
+            let now = g.location(in: superview)
+            let t = CGPoint(x: now.x - dragStartLocation.x, y: now.y - dragStartLocation.y)
             var f = panStartFrame.offsetBy(dx: t.x, dy: t.y)
             // Darf über die Ränder hinaus — aber der Ziehbereich (Kopfzeile mit ✕,
             // mindestens 120×44) bleibt sichtbar.

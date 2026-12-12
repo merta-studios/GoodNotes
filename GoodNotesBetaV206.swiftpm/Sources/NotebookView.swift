@@ -12348,7 +12348,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             worldSelectedTile.transform = .identity
             return
         }
-        guard let window = view.window else { return }
+        guard let window else { return }
         let globe = GlobeWindowView.present(in: window, reset: true)
         globe.alpha = 0
         globe.onClose = { [weak self] in
@@ -14502,7 +14502,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             mask.frame = CGRect(origin: .zero, size: visibleSize)
             mask.path = clipPath.cgPath
             floatingBar.layer.mask = mask
-            floatingBar.layer.shadowPath = clipPath
+            floatingBar.layer.shadowPath = clipPath.cgPath
         } else {
             floatingBar.layer.mask = nil
             floatingBar.layer.shadowPath = UIBezierPath(roundedRect: floatingBar.bounds,
@@ -20978,6 +20978,124 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let template = pages.last?.template ?? .defaultBlankA5
         insertNewPages([NotebookPage(strokes: [], template: template)], at: .lastPage)
         return true
+    }
+
+    private func applyOwnedFrame(offset: CGPoint, zoom scale: CGFloat) {
+        guard offset.x.isFinite, offset.y.isFinite, scale.isFinite, scale > 0 else { return }
+        ownedApplyingFrame = true
+        syncingFingerScrollView = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        UIView.performWithoutAnimation {
+            if abs(fingerScrollView.zoomScale - scale) > 0.000001 {
+                fingerScrollView.zoomScale = scale
+            }
+            fingerScrollView.contentOffset = offset
+        }
+        syncingFingerScrollView = false
+        ownedApplyingFrame = false
+        adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
+        // V155 (P5): owned pans bypass `scrollViewDidScroll` (the frame is
+        // applied with actions disabled), so the live focus switch needs its
+        // own call here — same guards, same hysteresis. Skip mid-stroke in Zoom Area
+        // so overview auto-scroll never steals activePageIndex mid-stroke.
+        if !isZoomAreaDrawing {
+            updateActivePageFocusDuringScroll()
+        }
+        if isZoomViewActive { syncZoomOverviewOverlay() }
+        // V197 (#5): keep the Apple scrollbar in sync + visible during owned navigation.
+        flashDocumentScrollIndicators()
+        // V203 (#1a): owned zoom application bypasses `scrollViewDidZoom` (the frame is
+        // applied with actions disabled), so the decode-quality hook from V202 (#1a) never
+        // fired during pinch zoom ("die Qualität ist nicht wirklich besser geworden").
+        syncZoomPixelDemand()
+        // V197 (#5): fill in stub pages that just scrolled into view.
+        ensureVisiblePagesLoaded()
+        CATransaction.commit()
+    }
+
+    @objc private func handleOwnedPan(_ gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            hidePullToAddOverlay(animated: false)
+            if let pinch = ownedPinch, pinch.state != .began && pinch.state != .changed {
+                ownedHasPinchAnchor = false
+            }
+            ownedPanTouchCount = gesture.numberOfTouches
+            beginOwnedNavigation()
+        case .changed:
+            guard ownedNavigationActive else { return }
+            if let pinch = ownedPinch, pinch.state == .began || pinch.state == .changed {
+                // V187 (#2): Hide Pull-to-Add-Page overlay immediately if a pinch takes over
+                // so the circle arrow never stays frozen mid-screen!
+                hidePullToAddOverlay(animated: false)
+                ownedPanTouchCount = gesture.numberOfTouches
+                gesture.setTranslation(.zero, in: self)
+                return
+            }
+            // V163: Lifting or adding a finger shifts UIPanGestureRecognizer's centroid
+            // instantaneously by half the finger spread; rebase cleanly so the page never jumps.
+            if gesture.numberOfTouches != ownedPanTouchCount {
+                if gesture.numberOfTouches >= 2 &&
+                   AppSettingsStore.shared.stylusInputMode == .applePencil {
+                    hidePullToAddOverlay(animated: false)
+                }
+                ownedPanTouchCount = gesture.numberOfTouches
+                gesture.setTranslation(.zero, in: self)
+                ownedRebasePan()
+                return
+            }
+            let delta = gesture.translation(in: self)
+            gesture.setTranslation(.zero, in: self)
+            let z = fingerScrollView.zoomScale
+            let prevOffset = fingerScrollView.contentOffset
+            let prevLimit = ownedLimits(z, prevOffset)
+            // V163: Only accumulate raw overscroll when actually past a limit;
+            // if a moving limit caught up or the finger reverses inward, keep raw anchored.
+            if abs(prevOffset.x - prevLimit.x) < 0.25 && abs(ownedRawOffset.x - prevLimit.x) > 0.25 {
+                ownedRawOffset.x = prevOffset.x
+            }
+            if abs(prevOffset.y - prevLimit.y) < 0.25 && abs(ownedRawOffset.y - prevLimit.y) > 0.25 {
+                ownedRawOffset.y = prevOffset.y
+            }
+            ownedRawOffset.x -= delta.x
+            ownedRawOffset.y -= delta.y
+            let limit = ownedLimits(z, ownedRawOffset)
+            applyOwnedFrame(offset: CGPoint(
+                x: ownedRubber(ownedRawOffset.x, target: limit.x, dimension: canvasRect.width),
+                y: ownedRubber(ownedRawOffset.y, target: limit.y, dimension: canvasRect.height)), zoom: z)
+            updatePullToAddOverlay(bottomOverscroll: ownedRawOffset.y - limit.y)
+            if abs(ownedRawOffset.x - limit.x) > 0.5 ||
+                abs(ownedRawOffset.y - limit.y) > 0.5 {
+                fingerGestureExceededLimits = true
+            }
+        case .ended, .cancelled, .failed:
+            finishPullToAddOverlay(addIfFull: gesture.state == .ended)
+            guard ownedNavigationActive, !isPencilCanvasLocked, zoomAreaGestureRect == nil else { return }
+            if let pinch = ownedPinch,
+               (pinch.state == .began || pinch.state == .changed),
+               pinch.numberOfTouches >= 2 { return }
+            let z = max(0.05, fingerScrollView.zoomScale)
+            let minZ = effectiveMinimumZoom
+            if !ownedHasPinchAnchor && (z < minZ - 0.0005 || z > effectiveMaximumZoom + 0.0005) {
+                let pt = gesture.location(in: self)
+                let local = (pt.x.isFinite && pt.y.isFinite && bounds.contains(pt))
+                    ? CGPoint(x: pt.x - canvasRect.minX, y: pt.y - canvasRect.minY)
+                    : CGPoint(x: canvasRect.width * 0.5, y: canvasRect.height * 0.5)
+                let off = fingerScrollView.contentOffset
+                ownedPinchAnchorDocument = CGPoint(x: (off.x + local.x) / z, y: (off.y + local.y) / z)
+                ownedHasPinchAnchor = true
+            }
+            let v = gesture.velocity(in: self)
+            let limit = ownedLimits(fingerScrollView.zoomScale, ownedRawOffset)
+            ownedVelocity = gesture.state == .ended ? CGPoint(
+                x: ownedRubberVelocity(-v.x, raw: ownedRawOffset.x,
+                                       target: limit.x, dimension: canvasRect.width),
+                y: ownedRubberVelocity(-v.y, raw: ownedRawOffset.y,
+                                       target: limit.y, dimension: canvasRect.height)) : .zero
+            startOwnedMotion()
+        default: break
+        }
     }
 
     private func rebaseOwnedPinch(_ gesture: UIPinchGestureRecognizer) {

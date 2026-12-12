@@ -1932,7 +1932,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             }, for: .touchUpInside)
             entry.headerView.addSubview(entry.selectCircle)
 
-            entry.titleLabel.text = cat.name
+            entry.titleLabel.text = cat.title
             entry.titleLabel.font = AppTheme.futuraDemi(15.5)
             entry.titleLabel.textColor = AppTheme.ink
             entry.titleLabel.lineBreakMode = .byTruncatingTail
@@ -1943,7 +1943,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             entry.renameButton.tintColor = AppTheme.muted
             entry.renameButton.isHidden = !editing
             entry.renameButton.addAction(UIAction { [weak self] _ in
-                self?.promptRenameCategory(catID: cat.id, currentName: cat.name)
+                self?.promptRenameCategory(catID: cat.id, currentName: cat.title)
             }, for: .touchUpInside)
             entry.headerView.addSubview(entry.renameButton)
 

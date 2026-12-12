@@ -1282,7 +1282,6 @@ final class DocumentLibraryStore: @unchecked Sendable {
         let now = Date()
         let firstAspect = max(0.45, min(2.2, pages[0].template.aspectRatio))
         var newRevision: UInt64 = 1
-        var hasCover = false
         var shouldNotifyLibrary = false
 
         stateLock.lock()
@@ -1301,7 +1300,6 @@ final class DocumentLibraryStore: @unchecked Sendable {
             documents[idx].contentRevision &+= 1
             if documents[idx].contentRevision == 0 { documents[idx].contentRevision = 1 }
             newRevision = documents[idx].contentRevision
-            hasCover = documents[idx].hasCover
             shouldNotifyLibrary = effectiveDirty == nil &&
                 ((oldCount != pages.count) || abs(oldAspect - firstAspect) > 0.01)
         } else {
