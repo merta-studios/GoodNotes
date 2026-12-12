@@ -377,6 +377,26 @@ final class CoverTemplateStore {
         save()
     }
 
+    /// V212 (#8): „das Vorlagenfenster überall exakt nach dem Papierfenster nachbauen" —
+    /// Karten-Reihenfolge wie im Papier-Fenster (Long-Press-Drag).
+    func moveTemplate(itemID: String, fromCategory sourceID: String, toCategory destID: String,
+                      atIndex destIndex: Int? = nil) {
+        guard let sIdx = categories.firstIndex(where: { $0.id == sourceID }),
+              let sItem = categories[sIdx].items.firstIndex(where: { $0.id.uuidString == itemID })
+        else { return }
+        let item = categories[sIdx].items.remove(at: sItem)
+        if sourceID == destID {
+            let target = max(0, min(categories[sIdx].items.count, destIndex ?? categories[sIdx].items.count))
+            categories[sIdx].items.insert(item, at: target)
+        } else if let dIdx = categories.firstIndex(where: { $0.id == destID }) {
+            let target = max(0, min(categories[dIdx].items.count, destIndex ?? categories[dIdx].items.count))
+            categories[dIdx].items.insert(item, at: target)
+        } else {
+            categories[sIdx].items.insert(item, at: sItem)
+        }
+        save()
+    }
+
     func renameItem(categoryID: String, itemID: UUID, to rawTitle: String) {
         let clean = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty,

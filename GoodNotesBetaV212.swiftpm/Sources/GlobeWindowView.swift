@@ -126,16 +126,30 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
     /// oder der Greifer mitziehen.
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is UIPanGestureRecognizer, gestureRecognizer.view === self {
+            // V212 (#5): „man kann es nicht zuverlässig verschieben" — große Ziehzonen:
+            // Kopfband links neben dem ✕ (72 pt) + 24-pt-Randstreifen + generell alles,
+            // was KEIN bedienbares Element ist (Buttons/Greifer/Raster bleiben frei).
             let pt = gestureRecognizer.location(in: self)
             let closeSide: CGFloat = 30
             let closeMinX = bounds.width - closeSide - 8
-            let topBand = CGRect(x: 0, y: 0, width: max(0, closeMinX - 4), height: 64)
-            let edge: CGFloat = 16
+            let topBand = CGRect(x: 0, y: 0, width: max(0, closeMinX - 4), height: 72)
+            let edge: CGFloat = 24
             let leftStrip = CGRect(x: 0, y: 0, width: edge, height: bounds.height)
             let rightStrip = CGRect(x: bounds.width - edge, y: 0, width: edge, height: bounds.height)
             let bottomStrip = CGRect(x: 0, y: bounds.height - edge, width: bounds.width, height: edge)
-            return topBand.contains(pt) || leftStrip.contains(pt) || rightStrip.contains(pt)
-                || bottomStrip.contains(pt)
+            if topBand.contains(pt) || leftStrip.contains(pt) || rightStrip.contains(pt)
+                || bottomStrip.contains(pt) {
+                return !resizeGrabber.frame.contains(pt)
+            }
+            // Außerhalb des Rasters: Ziehen überall dort, wo nichts Klickbares liegt.
+            if gridScroll.frame.contains(pt) && !detailVisible { return false }
+            var v: UIView? = hitTest(pt, with: nil)
+            while let cur = v, cur !== self {
+                if cur is UIControl { return false }
+                if cur === resizeGrabber { return false }
+                v = cur.superview
+            }
+            return true
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }

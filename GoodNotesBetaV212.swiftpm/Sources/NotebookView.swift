@@ -146,6 +146,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // (Fenster über Bar 3 & Co., nur Lasso-Bar + Squeeze-Bar darüber) regelt die
         // Treffer natürlicher UIKit-Ordnung: nichts dahinter reagiert, außerhalb bleibt
         // ALLES bedienbar.
+        // V212 (#5): Weltkugel — DETERMINISTISCHE Treffer-Weiterleitung: solange das
+        // Fenster offen ist, bekommen alle Treffer innerhalb seiner Fläche das Fenster —
+        // egal was gerade darüber/darunter liegt („manchmal interagiert es mit Sachen
+        // dahinter wie zum Beispiel Bar 3" = Z-Order-Rennen nach Bar-Slides). AUSSERHALB
+        // des Fensters bleibt ALLES bedienbar (keine Modalität).
+        if let globe = globeWindow, globe.superview != nil, !globe.isHidden, globe.alpha > 0.01 {
+            for over in [selectionBar as UIView, squeezeRing] {
+                if over.superview === self, !over.isHidden, over.alpha > 0.01,
+                   over.frame.contains(point) {
+                    let localOver = over.convert(point, from: self)
+                    return over.hitTest(localOver, with: event) ?? over
+                }
+            }
+            let local = globe.convert(point, from: self)
+            if globe.bounds.contains(local) {
+                return globe.hitTest(local, with: event) ?? globe
+            }
+        }
         // V99 (#7): While a large modal overlay is open, route ALL hit-tests exclusively
         // inside that modal so ZERO background bars, tools, or canvas can respond.
         if let modal = activeModalOverlay {
@@ -1914,7 +1932,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         addSubview(barContainer)
         floatingBar.backgroundColor = AppTheme.surface
         floatingBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
-        floatingBar.layer.borderWidth = 1 // V209 (#3): unter Top-Maske übernimmt ein Stroke-Layer
+        floatingBar.layer.borderWidth = 1
+        // V212 (#2): „NIMM EXAKT DIE ALTE ABRUNDUNG WIEDER WIE VON UNTEN" — die V205-
+        // Grundform: reines Rounded-Rect r = 12 an ALLEN Ecken, Rahmen durchgehend.
+        floatingBar.layer.cornerRadius = 12
         floatingBar.layer.shadowColor = UIColor.black.cgColor
         floatingBar.layer.shadowOpacity = 0.20
         floatingBar.layer.shadowRadius = 12
@@ -6066,7 +6087,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let topY: CGFloat = isTopBarsHidden
             ? (resolvedStatusInset() + 44)
             : (dockCenter(.top).y - barHeight / 2)
-        let rail = CGRect(x: workspaceLeft + 12, y: topY,
+        // V212 (#2): die linke Schienen-Ecke darf den linken Schulter-Fuß (r = 23 am
+        // Bildschirmrand) nie erreichen — sonst frisst die grüne Fläche dort den Rahmen.
+        let railX = max(workspaceLeft + 12, barCornerRadius + 6)
+        let rail = CGRect(x: railX, y: topY,
                           width: historyWidth, height: barHeight)
         let historyButtonWidth: CGFloat = 44
         let historyButtonHeight: CGFloat = 42
@@ -14424,6 +14448,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return path
     }
 
+    /// V212 (#2): wie breit ein Top-Dock höchstens sein darf, ohne die Bar-2-Schultern
+    /// (Viertelkreise r = barCornerRadius) zu erreichen — die Dock-Ecke darf Bar 2s
+    /// Bogen-Ausschnitt nie erreichen (V205-Regel), sonst liegt die grüne Schulter über
+    /// den oberen Ecken und frisst dort den grauen Rahmen („kein grauer Rand in der
+    /// Abrundung" + „zu viel Abrundung" = die Schulter-Optik).
+    private func maxTopDockVisibleWidth() -> CGFloat {
+        let historyRight = workspaceLeft + 12 + 2 * barHeight
+        let margin = barCornerRadius + 6
+        return max(180, bounds.width - (historyRight + 12) - margin)
+    }
+
     private func maxSideDockVisibleLength() -> CGFloat {
         let topLimit = upperGreenBaseHeight + secondBarHeight + resolvedStatusInset() + 10
         let bottomLimit = bounds.height - max(safeAreaInsets.bottom, 10)
@@ -14440,10 +14475,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // kann es unter Bar 2 geclippt werden") — der Ecken-Clip in
             // `configureFloatingImmediately` schneidet die Ecken entlang von Bar 2s
             // Schulter-Bogen weg, statt die Bar wegzuschieben.
-            let barW = dockSize(for: .top).width
+            // V212 (#2): EXAKT die alte Abrundung braucht EXAKT die alte Geometrie —
+            // Mindest-Abstand = Schulter-Radius + Luft, Breite auf `maxTopDockVisibleWidth`
+            // begrenzt (V205). V206 dockte mit 12 pt und ohne Clamp → die Ecken lagen
+            // unter Bar 2s Schulter-Füßen (grüne Fläche fraß den Rahmen in der Abrundung).
+            let margin = barCornerRadius + 6
+            let barW = min(dockSize(for: .top).width, maxTopDockVisibleWidth())
             let historyRight = workspaceLeft + 12 + 2 * barHeight
             let minX = historyRight + 12 + barW * 0.5
-            let maxX = max(minX, bounds.maxX - 12 - barW * 0.5)
+            let maxX = max(minX, bounds.maxX - margin - barW * 0.5)
             let targetX = min(maxX, max(minX, workspaceMidX))
             return CGPoint(x: targetX, y: top + 3 + barHeight / 2)
         case .bottom:
@@ -14563,8 +14603,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // den Rand in den oberen Ecken) und KEIN Stroke-Ersatz (falsche Optik). Jetzt:
         // `cornerRadius = 12` wie unten, `borderWidth = 1` läuft dadurch durch ALLE
         // Ecken-Kurven, Schatten auf demselben r=12-Pfad.
-        let topDocked = (floatingDock == .top) && !compactStickyActive && !floatingHidden
-        guard topDocked else { return }
+        // V212 (#2): kein `!floatingHidden`-Early-Return mehr (der ließ die Ecken in
+        // Slide-Zuständen ungestylt zurück).
+        guard !compactStickyActive else { return }
         if floatingBar.superview === self, floatingBar.bounds.width > 40 {
             floatingBar.layer.mask = nil
             floatingBar.layer.cornerRadius = 12
@@ -14616,6 +14657,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else if isSideEdge && !compactStickyActive {
             let clampedLen = min(fullSize.width, maxSideDockVisibleLength())
             visibleSize = CGSize(width: clampedLen, height: fullSize.height)
+        } else if edge == .top && !compactStickyActive {
+            // V212 (#2): V205-Regel — Top-Docks werden begrenzt (Schulter-Abstand) und
+            // scrollen horizontal, statt unter Bar 2s Schultern zu rutschen.
+            visibleSize = CGSize(width: min(fullSize.width, maxTopDockVisibleWidth()),
+                                 height: fullSize.height)
         } else {
             visibleSize = fullSize
         }
@@ -14640,7 +14686,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         floatingBarScroll.isHidden = square
         floatingBarScroll.frame = floatingBar.bounds
         let contentBounds = CGRect(origin: .zero, size: fullSize)
-        let needsSideScroll = !square && isSideEdge && !compactStickyActive &&
+        let needsSideScroll = !square && (isSideEdge || edge == .top) && !compactStickyActive &&
             (fullSize.width > visibleSize.width + 1)
         floatingBarScroll.contentSize = fullSize
         floatingBarScroll.isScrollEnabled = needsSideScroll
@@ -21088,23 +21134,32 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func layoutCustomScrollIndicator() {
         let scroll = fingerScrollView
         let contentH = scroll.contentSize.height
-        let visibleH = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+        let insetTop = scroll.adjustedContentInset.top
+        let insetBottom = scroll.adjustedContentInset.bottom
+        let visibleH = scroll.bounds.height - insetTop - insetBottom
         guard contentH > visibleH + 2, scroll.bounds.height > 40 else {
             customScrollIndicator.isHidden = true
             return
         }
         customScrollIndicator.isHidden = false
         let trackInset: CGFloat = 6
-        let trackH = scroll.bounds.height - trackInset * 2
+        // V212 (#1): „die scroll bar ist gar nicht mehr sichtbar" — der Track startete
+        // bei y = 6 (VIEW-URSPRUNG) und wanderte damit HINTER die undurchsichtigen
+        // grünen Bars 1/2 oben (barContainer, volle Breite). Jetzt liegt der Track im
+        // SICHTBAREN Blattbereich ZWISCHEN den Content-Insets, exakt wie der native
+        // Indikator.
+        let trackTopInScroll = insetTop + trackInset
+        let trackH = max(40, visibleH - trackInset * 2)
         let thumbH = max(32, floor(trackH * visibleH / contentH))
         let maxOffset = contentH - visibleH
         let offsetProgress = max(0, min(1,
-            (scroll.contentOffset.y + scroll.adjustedContentInset.top) / max(1, maxOffset)))
-        let thumbY = trackInset + offsetProgress * (trackH - thumbH)
-        // Dicker bei Gedrückt-Halten: 4 pt ruhig, 10 pt beim Ziehen/Halten.
+            (scroll.contentOffset.y + insetTop) / max(1, maxOffset)))
+        let thumbYInScroll = trackTopInScroll + offsetProgress * (trackH - thumbH)
+        // Dicker bei Gedrückt-Halten: 4 pt ruhig, 10 pt beim Ziehen/Halten (bleibt!).
         let baseW: CGFloat = customIndicatorPressed ? 10 : 4
         let x = scroll.frame.maxX - baseW - 4
-        customScrollIndicator.frame = CGRect(x: x, y: thumbY, width: baseW, height: thumbH)
+        let y = scroll.frame.minY + thumbYInScroll
+        customScrollIndicator.frame = CGRect(x: x, y: y, width: baseW, height: thumbH)
         customScrollIndicator.layer.cornerRadius = baseW * 0.5
     }
 
@@ -33600,9 +33655,10 @@ extension NotebookView: UITextViewDelegate {
         if zoomViewPanel.superview === self && zoomOverviewOverlay.superview === self {
             insertSubview(zoomViewPanel, aboveSubview: zoomOverviewOverlay)
         }
-        // V211 (#5): Custom-Scrollbar-Thumb über dem Canvas.
-        if customScrollIndicator.superview === self, zoomViewPanel.superview === self {
-            insertSubview(customScrollIndicator, aboveSubview: zoomViewPanel)
+        // V212 (#1): Thumb IMMER über Canvas + Bars + Chrome — vorher lag er unter
+        // barContainer (volle Breite) und war komplett unsichtbar.
+        if customScrollIndicator.superview === self {
+            bringSubviewToFront(customScrollIndicator)
         }
         if selectionBar.superview === self && zoomViewPanel.superview === self {
             insertSubview(selectionBar, aboveSubview: zoomViewPanel)

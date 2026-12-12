@@ -1891,13 +1891,13 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         showsNoSettingsState = true
         heroTopCaptionLabel.text = "Umschlag"
         if let cover = selectedCoverItem {
-            heroPreviewImageView.image = CoverTemplateRenderer.previewImage(
+            setHeroPreview(CoverTemplateRenderer.previewImage(
                 for: cover,
                 boundingBox: CGSize(width: 176, height: 214),
-                scale: max(2.0, traitCollection.displayScale))
+                scale: max(2.0, traitCollection.displayScale)))
             heroBottomTypeLabel.text = cover.title
         } else {
-            heroPreviewImageView.image = nil
+            setHeroPreview(nil)
             heroBottomTypeLabel.text = "Umschlag wählen"
         }
         setNeedsLayout()
@@ -1918,6 +1918,12 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             entry.containerView.backgroundColor = .clear
             entry.containerView.layer.cornerRadius = 14
             categoriesContainer.addSubview(entry.containerView)
+            // V212 (#8): „es soll exakt wie das Papierfenster sein" — der Kategorie-Header
+            // (Titel + Umbenennen + Drag-Handle) war im Umschlag-Modus NICHT im View-Baum
+            // (das Papier-Original hat `containerView.addSubview(entry.headerView)`, hier
+            // fehlte es) = Überschrift/Buttons IMMER unsichtbar. Jetzt identisch.
+            entry.headerView.backgroundColor = .clear
+            entry.containerView.addSubview(entry.headerView)
 
             entry.selectCircle.browseSelectedStyle = false
             entry.selectCircle.isHidden = !editing
@@ -1973,6 +1979,12 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 card.itemID = cover.id.uuidString
                 card.isEditingCard = editing
                 card.isEditChecked = selectedEditItemsByCategory[cat.id]?.contains(cover.id.uuidString) ?? false
+                // V212 (#8): Long-Press-Umsortierung EXAKT wie im Papier-Fenster.
+                if editing {
+                    let lp = UILongPressGestureRecognizer(target: self, action: #selector(handlePaperLongPress(_:)))
+                    lp.minimumPressDuration = 0.28
+                    card.addGestureRecognizer(lp)
+                }
                 if editing {
                     card.addAction(UIAction { [weak self] _ in
                         self?.toggleItemSelection(categoryID: cat.id, itemID: cover.id.uuidString)
@@ -2002,6 +2014,16 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
     }
 
+    /// V212 (#8): Hero-Vorschau IMMER weich überblenden („hässliche Animationen,
+    /// Standarddesigns") — identisch für Papier- UND Umschlag-Modus.
+    private func setHeroPreview(_ image: UIImage?) {
+        UIView.transition(with: heroPreviewImageView, duration: 0.18,
+                          options: [.transitionCrossDissolve, .beginFromCurrentState,
+                                    .allowUserInteraction]) {
+            self.heroPreviewImageView.image = image
+        }
+    }
+
     private func refreshHeroAndSettings(animated: Bool = false) {
         if coverModeActive {
             refreshCoverHero()
@@ -2012,10 +2034,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         heroTopCaptionLabel.text = "Papier"
         let desc = currentDescriptor
         let scale = UIScreen.main.scale
-        heroPreviewImageView.image = PageTemplateRenderer.previewImage(
+        setHeroPreview(PageTemplateRenderer.previewImage(
             for: desc,
             boundingBox: CGSize(width: 176, height: 214),
-            scale: scale)
+            scale: scale))
 
         // Small gray template type label below preview (e.g. "Gepunktet", "Kariert", "Eigene")
         heroBottomTypeLabel.text = selectedItem.isCustomImported ? "Eigene" : selectedItem.title
@@ -2644,6 +2666,18 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         entry.cardsScroll.contentSize = CGSize(width: totalW, height: cardH)
     }
 
+    /// V212 (#8): Reorder-Ziel je Modus — Papier- oder Umschlag-Store (Parität).
+    private func moveTemplateItem(itemID: String, fromCategory: String, toCategory: String,
+                                  atIndex: Int?) {
+        if coverModeActive {
+            CoverTemplateStore.shared.moveTemplate(itemID: itemID, fromCategory: fromCategory,
+                                                   toCategory: toCategory, atIndex: atIndex)
+        } else {
+            PageTemplateStore.shared.moveTemplate(itemID: itemID, fromCategory: fromCategory,
+                                                  toCategory: toCategory, atIndex: atIndex)
+        }
+    }
+
     private func updatePaperDropFeedback(atPanelPoint dropPt: CGPoint) {
         guard let source = draggingPaperSource else { return }
         guard let destEntry = categoryEntry(atPanelPoint: dropPt) else {
@@ -2685,11 +2719,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             guard clampedDest != srcIdx else { return }
             let movedCard = srcEntry.cards.remove(at: srcIdx)
             srcEntry.cards.insert(movedCard, at: clampedDest)
-            PageTemplateStore.shared.moveTemplate(
-                itemID: source.itemID,
-                fromCategory: currentCatID,
-                toCategory: currentCatID,
-                atIndex: clampedDest)
+            moveTemplateItem(itemID: source.itemID, fromCategory: currentCatID,
+                             toCategory: currentCatID, atIndex: clampedDest)
             UISelectionFeedbackGenerator().selectionChanged()
             updateResetButtonState()
             UIView.animate(withDuration: 0.24, delay: 0,
@@ -2706,11 +2737,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             movedCard.frame = frameInDest
             destEntry.cards.insert(movedCard, at: clampedDest)
             draggingPaperSource = (destCatID, source.itemID, source.card)
-            PageTemplateStore.shared.moveTemplate(
-                itemID: source.itemID,
-                fromCategory: currentCatID,
-                toCategory: destCatID,
-                atIndex: clampedDest)
+            moveTemplateItem(itemID: source.itemID, fromCategory: currentCatID,
+                             toCategory: destCatID, atIndex: clampedDest)
             UISelectionFeedbackGenerator().selectionChanged()
             updateResetButtonState()
             UIView.animate(withDuration: 0.24, delay: 0,

@@ -2224,7 +2224,10 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         view.addSubview(closeButton)
 
-        positionSegmented.selectedSegmentIndex = selectedPosition.rawValue
+        // V212 (#4): „Die Option Erste Seite soll es nicht geben" — das Segment zeigt nur
+        // 3 Optionen (Filter oben), der Index ist zusätzlich geklammert, damit kein
+        // Persistenz-Rest jemals eine vierte Auswahl sichtbar machen kann.
+        positionSegmented.selectedSegmentIndex = min(selectedPosition.rawValue, 2)
         positionSegmented.addTarget(self, action: #selector(segmentChanged(_:)), for: .valueChanged)
         positionSegmented.isHidden = !showsPositionControl
         view.addSubview(positionSegmented)
