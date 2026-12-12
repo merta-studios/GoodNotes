@@ -9,7 +9,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV206App: App {
+struct GoodNotesBetaV207App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
@@ -101,8 +101,34 @@ private final class NotebookHostViewController: UIViewController {
             object: nil,
             queue: .main
         ) { [weak self] note in
+            guard let self else { return }
             // V204 (#8c): die geteilte URL mitgeben — das Fenster analysiert den Inhalt.
             let sharedURL = note.object as? URL
+            let myScene = self.view.window?.windowScene
+            // V207 (#8b): Gezielte Weiterleitung — NUR das Zielfenster reagiert. Andere
+            // Fenster bleiben unangetastet („jedes Fenster soll für sich selber arbeiten").
+            if let target = note.userInfo?["targetScene"] as? UIWindowScene {
+                guard target === myScene else { return }
+                Task { @MainActor [weak self] in
+                    self?.presentShareImportModal(shareURL: sharedURL)
+                }
+                return
+            }
+            // V207 (#8a): „Importieren öffnet immer ein neues App-Fenster" — das per URL
+            // frisch erzeugte Fenster leitet den Import in ein BEREITS offenes Fenster weiter
+            // und schließt sich selbst. Kein neues App-Fenster pro Import mehr.
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            if let myScene, scenes.count > 1, let other = scenes.first(where: { $0 !== myScene }) {
+                NotificationCenter.default.post(
+                    name: .goodNotesIncomingShareURL,
+                    object: sharedURL,
+                    userInfo: ["targetScene": other])
+                UIApplication.shared.requestSceneSessionActivation(
+                    other.session, userActivity: nil, options: nil, errorHandler: nil)
+                UIApplication.shared.requestSceneSessionDestruction(
+                    myScene.session, options: nil, errorHandler: nil)
+                return
+            }
             Task { @MainActor [weak self] in
                 self?.presentShareImportModal(shareURL: sharedURL)
             }
@@ -301,8 +327,12 @@ private final class NotebookHostViewController: UIViewController {
         homeScreenView.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
         homeScreenView.alpha = 0
         homeScreenView.isHidden = false
-        homeScreenView.resetFilterToDefault()
-        homeScreenView.layoutIfNeeded()
+        // V207 (#8c): Filter-Reset + Relayout OHNE Animation — sonst wackeln beim
+        // Zurückkehren kurz alle Dokument-Kacheln („wackeln immer noch alle kurz komisch").
+        UIView.performWithoutAnimation {
+            self.homeScreenView.resetFilterToDefault()
+            self.homeScreenView.layoutIfNeeded()
+        }
         homeScreenView.prepareForTitleWriteAnimation()
 
         editorClipContainer.frame = full

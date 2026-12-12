@@ -161,6 +161,8 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
         summaryContainer.addSubview(coverChoiceCard)
 
         // Item 3: Papier
+        // V207 (#6b): Schatten NUR am Umschlag — die Papier-Kachel bleibt schattenlos.
+        paperChoiceCard.showsShadow = false
         paperChoiceCard.addTarget(self, action: #selector(openPaperPicker), for: .touchUpInside)
         summaryContainer.addSubview(paperChoiceCard)
     }
@@ -173,7 +175,8 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
             scale: scale
         )
         // V203 (#8b): just the chosen name under the card ("unter Papier steht Leer").
-        let coverSub = selectedCover.isNoCover ? "Ohne Umschlag" : selectedCover.title
+        // V207 (#6c): kein „Ohne Umschlag" mehr — nur noch der Titel.
+        let coverSub = selectedCover.title
         coverChoiceCard.update(image: coverImg, subtitle: coverSub)
 
         let paperImg = PageTemplateRenderer.previewImage(
@@ -451,17 +454,23 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
         // Vorschau ist WEG, der Name rutscht oben in die freie Stelle (Höhe 44 wie „Ordner
         // erstellen").
         let compactLayout = panelH < 490
-        let nameY = headerH + (compactLayout ? 14 : 24)
         let nameH: CGFloat = 44
+        // V207 (#6a): der innere Block des ERSTEN SCHRITTS (Name + Kacheln) ist VERTIKAL
+        // mittig in der Fläche („das innere im ersten Schritt soll alles mittig sein").
+        let cardsGapY: CGFloat = 42
+        let cardBlockH: CGFloat = 216
+        let contentH = nameH + cardsGapY + cardBlockH
+        let nameY = headerH + max(compactLayout ? 14 : 24,
+                                  round((panelH - headerH - contentH) * 0.5))
         let fieldW = min(innerW, 380)
         nameCard.frame = CGRect(x: pad, y: nameY, width: innerW, height: nameH)
         nameField.frame = CGRect(x: round((innerW - fieldW) * 0.5), y: 0, width: fieldW, height: nameH)
 
         // V205 (#7a): die Papier-/Umschlag-Kacheln „etwas tiefer" — sie folgen dem tieferen
         // Namen, weiter exakt mittig.
-        let cardsTop = nameCard.frame.maxY + 42
+        let cardsTop = nameCard.frame.maxY + cardsGapY
         let cardW: CGFloat = 160
-        let cardH: CGFloat = 216
+        let cardH: CGFloat = cardBlockH
         let gap: CGFloat = 28
         let cardsTotalW = cardW * 2 + gap
         let cardsX = round((panelW - cardsTotalW) * 0.5)
@@ -481,8 +490,14 @@ private final class NotebookChoiceCard: UIControl {
     private let bgCard = UIView()
     private let previewShadow = UIView()
     private let previewImage = UIImageView()
-    /// V205 (#8): rechter Blatt-Schatten wie Home-Bildschirm.
-    private let previewDepth = CAGradientLayer()
+    // V207 (#6b): previewDepth (Innen-Schatten-Gradient rechts) ENTFERNEN — sah aus wie
+    // „ein Frame dahinter gebacken". Schatten NUR am Umschlag, exakt Home-Werte.
+    var showsShadow: Bool = true {
+        didSet {
+            previewShadow.layer.shadowOpacity = showsShadow ? 0.24 : 0
+            setNeedsLayout()
+        }
+    }
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
     private let chevronView = UIImageView()
@@ -514,16 +529,6 @@ private final class NotebookChoiceCard: UIControl {
         previewImage.layer.borderWidth = 0.65
         previewImage.layer.borderColor = UIColor.black.withAlphaComponent(0.10).cgColor
         previewShadow.addSubview(previewImage)
-
-        // V205 (#8): rechts der typische Seiten-Schatten wie auf dem Home-Bildschirm
-        // (heller Verlaufstreifen am rechten Rand = Blatttiefe).
-        previewDepth.colors = [
-            UIColor.black.withAlphaComponent(0.16).cgColor,
-            UIColor.black.withAlphaComponent(0.0).cgColor
-        ]
-        previewDepth.startPoint = CGPoint(x: 1, y: 0.5)
-        previewDepth.endPoint = CGPoint(x: 0, y: 0.5)
-        previewShadow.layer.addSublayer(previewDepth)
 
         titleLabel.text = title
         titleLabel.font = AppTheme.futuraDemi(11.5)
@@ -633,8 +638,6 @@ private final class NotebookChoiceCard: UIControl {
         shape.addLine(to: CGPoint(x: 0, y: shapeRect.height))
         shape.close()
         previewShadow.layer.shadowPath = shape.cgPath
-        previewDepth.frame = CGRect(x: max(0, shapeRect.width - 14), y: 0,
-                                    width: min(14, shapeRect.width), height: shapeRect.height)
         subtitleLabel.frame = CGRect(x: 4, y: h - subH - 1, width: max(20, w - 8), height: subH)
     }
 }

@@ -187,22 +187,23 @@ final class HomeMoveModalOverlay: UIView {
             previewStackWrap.addSubview(sv)
         }
 
+        // V207 (#2): Home-Stil — LINKS ECKIG, rechts abgerundet (wie die Home-Kacheln).
         previewCard.backgroundColor = .white
-        previewCard.layer.cornerRadius = 6
+        previewCard.layer.cornerRadius = 8.5
         previewCard.layer.cornerCurve = .continuous
+        previewCard.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         previewCard.layer.shadowColor = UIColor.black.cgColor
         previewCard.layer.shadowOpacity = 0.16
         previewCard.layer.shadowRadius = 6
         previewCard.layer.shadowOffset = CGSize(width: 0, height: 3)
         previewStackWrap.addSubview(previewCard)
 
-        // V206 (#2): Vorschau zeigt die Seite/Umschlag UNBESCHNITTEN und RUND — alle
-        // Ecken abgerundet (auch links), exakt wie die Home-Darstellung.
+        // V207 (#2): Vorschau zeigt die Seite/Umschlag UNBESCHNITTEN — Ecken LINKS eckig,
+        // rechts rund wie im Home-Bildschirm (V206s „alle Ecken rund" war falsch).
         previewImageView.contentMode = .scaleAspectFit
-        previewImageView.layer.cornerRadius = 6
+        previewImageView.layer.cornerRadius = 8.5
         previewImageView.layer.cornerCurve = .continuous
-        previewImageView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
-                                                .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        previewImageView.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         previewImageView.clipsToBounds = true
         previewCard.addSubview(previewImageView)
 
@@ -706,7 +707,7 @@ final class HomeMoveModalOverlay: UIView {
         previewStackWrap.frame = CGRect(x: 20, y: (summaryH - prevH) * 0.5, width: prevW + 10, height: prevH)
         previewCard.frame = CGRect(x: 0, y: 2, width: prevW - 2, height: prevH - 4)
         previewImageView.frame = previewCard.bounds
-        previewCard.layer.shadowPath = UIBezierPath(roundedRect: previewCard.bounds, cornerRadius: 6).cgPath
+        previewCard.layer.shadowPath = UIBezierPath(roundedRect: previewCard.bounds, cornerRadius: 8.5).cgPath
         stackShadow1.frame = previewCard.frame.offsetBy(dx: 4, dy: -2)
         stackShadow2.frame = previewCard.frame.offsetBy(dx: 8, dy: -4)
         previewFolderGraphic.frame = CGRect(x: -2, y: 6, width: prevW + 8, height: prevH - 12)

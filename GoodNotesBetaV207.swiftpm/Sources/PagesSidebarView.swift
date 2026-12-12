@@ -1513,10 +1513,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let multiBarY = topPad + closeSide + 12
         let multiBarH: CGFloat = 54
         applyRestingRect(multiSelectActionsScroll, CGRect(x: 0, y: multiBarY, width: w, height: multiBarH))
-        // V206 (#3): Größe wie am Anfang (60 pt — V205-78 war „zu groß"): 4 Buttons passen
-        // ganz rein, der 5. (Löschen) lugt als SCROLL-HINWEIS heraus („So denken Leute, ich
-        // kann hier nicht mal scrollen"). Der Strip scrollt weiter horizontal.
-        let itemW: CGFloat = 60
+        // V207 (#3): 72 pt — größer als V206s 60 („zu klein"), kleiner als V205s 78
+        // („zu groß"): die Buttons sind gut treffbar, der 5. (Löschen) lugt weiter als
+        // SCROLL-HINWEIS heraus und der Strip scrollt horizontal weiter.
+        let itemW: CGFloat = 72
         var ax = pad
         for btn in multiSelectActionButtons {
             applyRestingRect(btn, CGRect(x: ax, y: 0, width: itemW, height: multiBarH))
