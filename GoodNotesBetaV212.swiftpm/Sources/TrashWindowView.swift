@@ -134,6 +134,13 @@ final class TrashWindowView: UIView {
             itemCards[item.id] = card
         }
         setNeedsLayout()
+        // V212 (#6): „Design und alle Animationen schrecklich" — Raster-Wechsel weich
+        // einblenden statt hartem Pop.
+        gridScroll.alpha = 0
+        UIView.animate(withDuration: 0.18, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+            self.gridScroll.alpha = 1
+        }
     }
 
     // MARK: - Interaktion

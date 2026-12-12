@@ -3681,9 +3681,12 @@ final class ImportModalOverlayView: UIView {
             }
         }
         updateImportSelectionChrome()
-        // V211 (#3a): „immer noch leicht verzögert und ruckelig" — das V210-Async-Deferral
-        // VERZÖGERTE die Typ-Auswahl erst recht. Jetzt SYNCHRON im selben Event.
-        updateStep2()
+        // V212 (#3a): „die Typen Auswahl ist immer noch leicht verzögert und ruckelnd" —
+        // die Auswahl-Optik kommt SOFORT im selben Event (kein Verzug); nur die schwere
+        // Baum-Arbeit läuft im nächsten Runloop-Tick (kein Ruckeln im Tap), das Layout
+        // wächst animiert. Und V212 (#3c): „wählt man Dokument auswählen … soll es
+        // automatisch scrollen" — sanft hoch, bis der Schritt-2-Titel oben sitzt.
+        updateStep2(deferHeavy: true, scrollToTitle: true)
     }
 
     // MARK: - V208 (#7): Schritt 2
@@ -3747,10 +3750,10 @@ final class ImportModalOverlayView: UIView {
         docTreeScroll.setContentOffset(CGPoint(x: 0, y: clamped), animated: animated)
     }
 
-    private func updateStep2() {
-        // V211 (#3a/#3g): SYNCHRON (kein Async-Deferral mehr = „leicht verzögert und
-        // ruckelig") und alle Sichtbarkeitswechsel überblendet; die Höhenänderung zieht
-        // der Offset-Clamp in layoutSubviews weich nach („kein Zurückspringen" = 3f).
+    private func updateStep2(deferHeavy: Bool = false, scrollToTitle: Bool = false) {
+        // V212 (#3a/#3f/#3g): Auswahl-Optik SOFORT; Baum-Arbeit wahlweise deferred
+        // (kein Ruckeln im Tap); JEDER Layout-Wechsel animiert („weniger Inhalt … soll
+        // es nicht springt sondern smooth hoch scrollt") + Überblenden statt Hartschalt.
         let selCurrent = currentDocButton.isSelectedMode
         let selPick = pickDocButton.isSelectedMode
         let nowStep2Visible = (selCurrent || selPick)
@@ -3778,32 +3781,52 @@ final class ImportModalOverlayView: UIView {
             for row in docTreeRows { row.isHidden = true }
         } else if selPick {
             step2QuestionLabel.text = "Welches Dokument?"
-            buildDocTreeIfNeeded()
-            rebuildTreeRows()
         } else {
             for row in docTreeRows { row.isHidden = true }
         }
-        if !wasStep2Visible && nowStep2Visible {
-            // V209 (#6c): Fade-in des zweiten Schritts statt hartem Auftauchen.
-            let fadeViews: [UIView] = [step2Badge, step2QuestionLabel, insertAsPageButton,
-                                       insertAsImageButton]
-            fadeViews.forEach { $0.alpha = 0 }
-            setNeedsLayout()
-            layoutIfNeeded()
-            UIView.animate(withDuration: 0.24, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-                fadeViews.forEach { v in
-                    if v === self.insertAsImageButton { return }
-                    v.alpha = 1
-                }
-                if self.insertAsImageButton.alpha < 0.9 {
-                    self.insertAsImageButton.alpha = self.hasMultipleShareItems ? 0.35 : 1.0
-                } else {
-                    self.insertAsImageButton.alpha = 1
+        let finish = { [weak self] in
+            guard let self else { return }
+            // V212 (#3a): die schwere Baum-Arbeit gehört hierher (deferred möglich) und
+            // läuft OHNE Implizit-Animationen — sie war das „ruckelnde" Element im Tap.
+            if selPick {
+                UIView.performWithoutAnimation {
+                    self.buildDocTreeIfNeeded()
+                    self.rebuildTreeRows()
                 }
             }
+            let fadeViews: [UIView] = [self.step2Badge, self.step2QuestionLabel,
+                                       self.insertAsPageButton, self.insertAsImageButton]
+            if !wasStep2Visible && nowStep2Visible {
+                // V209 (#6c): Fade-in des zweiten Schritts statt hartem Auftauchen.
+                fadeViews.forEach { $0.alpha = 0 }
+            }
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+            // V212 (#3f/g): Layout + Sichtbarkeit ÜBERBLENDET (kein Springen).
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+                self.setNeedsLayout()
+                self.layoutIfNeeded()
+                if !wasStep2Visible && nowStep2Visible {
+                    fadeViews.forEach { v in
+                        if v === self.insertAsImageButton { return }
+                        v.alpha = 1
+                    }
+                    if self.insertAsImageButton.alpha < 0.9 {
+                        self.insertAsImageButton.alpha = self.hasMultipleShareItems ? 0.35 : 1.0
+                    } else {
+                        self.insertAsImageButton.alpha = 1
+                    }
+                }
+            }
+            if scrollToTitle {
+                self.scrollToStep2Title(animated: true)
+            }
+        }
+        if deferHeavy {
+            DispatchQueue.main.async(execute: finish)
         } else {
-            setNeedsLayout()
+            finish()
         }
     }
 

@@ -5988,7 +5988,6 @@ final class SettingsModalOverlayView: UIView {
         rootDivider2.backgroundColor = AppTheme.border
         rootScroll.addSubview(rootDivider2)
         rootDividerTrash.backgroundColor = AppTheme.border
-        rootScroll.addSubview(rootDividerTrash)
 
         configureGroupedButton(rootLanguageButton,
                                title: "Sprache",
@@ -6008,7 +6007,12 @@ final class SettingsModalOverlayView: UIView {
                                showsArrow: false,
                                maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
         trashButton.addTarget(self, action: #selector(openTrashWindow(_:)), for: .touchUpInside)
+
         rootScroll.addSubview(trashButton)
+        // V212 (#6): „zwischen Papierkorb und Hilfe ist keine Trennlinie" — die Linie lag
+        // in der Z-Ordnung UNTER den opaken Zeilen und war unsichtbar. Jetzt wie bei den
+        // anderen Gruppen ÜBER der oberen Zeile (Pattern rootDivider1).
+        rootScroll.addSubview(rootDividerTrash)
 
         configureGroupedButton(rootHelpButton,
                                title: "Hilfe",
