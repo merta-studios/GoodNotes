@@ -28,6 +28,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// V99 (#7) / V103 (#15) / V105 (#22) / V109 (#11, #12): Active in-view full-screen modal overlay.
     private var activeModalOverlay: UIView? {
+        // V210 (#5): „wenn man mit dem Fenster interagiert … soll man dahinter nichts
+        // machen können" — das Weltkugel-Fenster ist modal (wie die großen Overlays).
+        if let v = globeWindow, v.superview != nil { return v }
         if let v = settingsModalOverlay, v.superview != nil { return v }
         if let v = exportModalOverlay, v.superview != nil { return v }
         if let v = pagesWindowOverlay, v.superview != nil { return v }
@@ -141,6 +144,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            activeModalOverlay != nil {
             let localBubble = penBubble.convert(point, from: self)
             return penBubble.hitTest(localBubble, with: event) ?? penBubble
+        }
+        // V210 (#5): Lasso-Bar + Squeeze-Bar + Bar 3 liegen ÜBER dem modalen Weltkugel-
+        // Fenster und bleiben bedienbar (analog zur penBubble-Ausnahme unten).
+        if globeWindow != nil {
+            for v in [selectionBar as UIView, squeezeRing, floatingBar, barContainer] {
+                if !v.isHidden, v.alpha > 0.01, v.frame.contains(point) {
+                    let localBar = v.convert(point, from: self)
+                    return v.hitTest(localBar, with: event) ?? v
+                }
+            }
         }
         // V99 (#7): While a large modal overlay is open, route ALL hit-tests exclusively
         // inside that modal so ZERO background bars, tools, or canvas can respond.
@@ -7588,6 +7601,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if visible {
             selectionBar.alpha = 0
             selectionBar.isHidden = false
+            // V210 (#5): Lasso-Bar über dem Weltkugel-Fenster.
+            enforceCanvasOverlayZOrder()
         }
         UIView.animate(withDuration: 0.10, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -12347,6 +12362,22 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    /// V210 (#5): „das Fenster verschwindet wenn man zum Home Bildschirm geht fixe das" —
+    /// beim Übergang nach Hause wandert das Fenster auf die Root-Ebene (sichtbar über dem
+    /// Home), beim Zurückkehren wieder unter die Bars in die Notebook-Hierarchie.
+    func detachGlobeForHome(into host: UIView) {
+        guard let globe = globeWindow, globe.superview != nil, globe.superview !== host else { return }
+        globe.frame = globe.convert(globe.bounds, to: host)
+        host.addSubview(globe)
+    }
+
+    func reattachGlobeFromHome() {
+        guard let globe = globeWindow, globe.superview != nil, globe.superview !== self else { return }
+        globe.frame = globe.convert(globe.bounds, to: self)
+        addSubview(globe)
+        enforceCanvasOverlayZOrder()
+    }
+
     /// V206 (#10): Weltkugel-Fenster umschalten wie Seitenleiste/Menü/Teilen.
     /// Erneutes Aktivieren = Ausgangszustand (Position/Größe zurückgesetzt).
     /// Z-Index: Fenster-Ebene über ALLES — Ausnahme: Lasso-Bar + Apple-Pencil-Squeeze-Bar.
@@ -12375,6 +12406,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         globeWindow = globe
         worldSelectedTile.alpha = 1
         updateBar2NavIcons()  // V207 (#10b/c): farbiges Icon + kein Hover-Halo bei Auswahl.
+        // V210 (#5): „die Lasso Bar ist noch nicht darüber" — die Z-Order-Enforce muss
+        // NACH dem Present laufen (der Globe ist als letztes addiert = sonst topmost).
+        enforceCanvasOverlayZOrder()
         UIView.animate(withDuration: 0.18, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             globe.alpha = 1
@@ -12890,6 +12924,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
     }
 
+    /// V210 (#6): Seite für den Papierkorb merken (Name „Seite N – Notizbuch").
+    private func recordPageForTrash(_ page: NotebookPage, at index: Int) {
+        guard let tabIdx = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }) else { return }
+        let docID = bar1Tabs[tabIdx].documentID
+        let docName = DocumentLibraryStore.shared.document(withID: docID)?.name ?? bar1Tabs[tabIdx].title
+        PageTrashStore.shared.addPage(page,
+                                      name: "Seite \(index + 1) – \(docName)",
+                                      documentID: docID,
+                                      documentName: docName,
+                                      originalIndex: index)
+    }
+
     private func deletePage(at index: Int) {
         guard pages.count > 1, pages.indices.contains(index) else { return }
         cancelActiveScrollAnimationsForDocumentMutation()
@@ -12916,6 +12962,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let pageGapScreen = documentLayout.pageGap * zoom
 
         let removedPage = pages[index]
+        // V210 (#6): gelöschte Seiten landen im Papierkorb (Einstellungen → „Papierkorb").
+        recordPageForTrash(removedPage, at: index)
         let preDeleteVisible = mostVisiblePageIndex()
         let preDeleteVisibleID = pages.indices.contains(preDeleteVisible) ? pages[preDeleteVisible].id : nil
         let preDeleteAnchorLocalY = (basePageWidth > 0 && canvasRect.width > 0 && pages.indices.contains(preDeleteVisible))
@@ -14468,14 +14516,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V206 (#4): gedockte Bar-3-Form — Rechteck (Ecken 12), die oberen Ecken entlang von
     /// Bar 2s Schulter-Viertelkreisen (r = barCornerRadius) weggeschnitten. So bleiben die
     /// Ecken nie über Bar 2 hinaus sichtbar („unter Bar 2 geclipt", wie Bar 2 unter Bar 1).
-    /// V209 (#3): Rahmen-Layer für maskierte Bars — `layer.borderWidth` wird von der
-    /// Top-Clip-Maske oben abgeschnitten („KEINEN grauen Rand mehr in der Abrundung").
+    /// V210 (#2): Rahmen für maskierte Bars — `layer.borderWidth` wird von der Top-Clip-
+    /// Maske oben abgeschnitten („KEINEN grauen Rand mehr in der Abrundung"). V209s
+    /// Inset-Variante (Pfad um 0,5 versetzt) verbog die Ecken-Optik („ZU VIEL ABRUNDUNG").
+    /// Jetzt: EXAKT der Maskenpfad (keine Verschiebung!), Strichbreite 2 — die Maske clippt
+    /// die äußere Hälfte weg, übrig bleibt ein 1-pt-Rahmen EXAKT auf der alten Kontur.
     private var borderedBar3Strokes: [CAShapeLayer] = []
 
-    private func applyBar3Stroke(to view: UIView, size: CGSize) {
-        let path = dockedBar3TopClippedPath(
-            size: CGSize(width: max(1, size.width - 1), height: max(1, size.height - 1)))
-        path.apply(CGAffineTransform(translationX: 0.5, y: 0.5))
+    private func applyBar3Stroke(to view: UIView, path: UIBezierPath) {
         let stroke: CAShapeLayer
         if let existing = borderedBar3Strokes.first(where: { $0.superlayer === view.layer }) {
             stroke = existing
@@ -14488,7 +14536,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         stroke.path = path.cgPath
         stroke.fillColor = nil
         stroke.strokeColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
-        stroke.lineWidth = 1
+        stroke.lineWidth = 2 // Maske clippt die äußere Hälfte → exakt 1 pt sichtbar
     }
 
     private func removeBar3Strokes() {
@@ -14525,6 +14573,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// BEIDE Balken einfach mit `dockedBar3TopClippedPath` (oben r=23, unten r=12) —
     /// keine Subtraktion, kein Loch, exakt die gewünschte Kontur.
     private func updateBar3CornerClips() {
+        // V210 (#2): EXAKT die alte Abrundung (V208-Maske, unverändert) — „NIMM EXAKT
+        // DIE ALTE ABRUNDUNG WIEDER". Kein Inset, keine Ersatz-Kontur, keine else-Branches.
         let topDocked = (floatingDock == .top) && !compactStickyActive && !floatingHidden
         if floatingBar.superview === self, topDocked, floatingBar.bounds.width > 40 {
             let path = dockedBar3TopClippedPath(size: floatingBar.bounds.size)
@@ -14533,15 +14583,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             mask.path = path.cgPath
             floatingBar.layer.mask = mask
             floatingBar.layer.shadowPath = path.cgPath
-            // V209 (#3): Border folgt der Rundung — als Stroke-Layer AM Maskenpfad.
-            floatingBar.layer.borderWidth = 0
-            applyBar3Stroke(to: floatingBar, size: floatingBar.bounds.size)
-        } else if floatingBar.superview === self {
-            floatingBar.layer.mask = nil
-            floatingBar.layer.borderWidth = 1
-            if let idx = borderedBar3Strokes.firstIndex(where: { $0.superlayer === floatingBar.layer }) {
-                borderedBar3Strokes.remove(at: idx).removeFromSuperlayer()
-            }
+            floatingBar.layer.borderWidth = 0 // Rahmen übernimmt der Stroke auf demselben Pfad
+            applyBar3Stroke(to: floatingBar, path: path)
         }
         if historyBar.superview === self, topDocked, !restoringHistoryBar {
             let size = historyBar.bounds.size
@@ -14553,13 +14596,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 historyBar.layer.mask = mask
                 historyBar.layer.shadowPath = path.cgPath
                 historyBar.layer.borderWidth = 0
-                applyBar3Stroke(to: historyBar, size: size)
-            }
-        } else if historyBar.superview === self {
-            historyBar.layer.mask = nil
-            historyBar.layer.borderWidth = 1
-            if let idx = borderedBar3Strokes.firstIndex(where: { $0.superlayer === historyBar.layer }) {
-                borderedBar3Strokes.remove(at: idx).removeFromSuperlayer()
+                applyBar3Stroke(to: historyBar, path: path)
             }
         }
     }
@@ -16802,7 +16839,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let preDeleteZoomPageID = (isZoomViewActive && pages.indices.contains(zoomPrimaryPageIndex()))
             ? pages[zoomPrimaryPageIndex()].id : nil
         let deletedIDs = Set(valid.map { pages[$0].id })
+        // V210 (#6): gelöschte Seiten landen im Papierkorb.
         for idx in valid.sorted(by: >) {
+            recordPageForTrash(pages[idx], at: idx)
             pages.remove(at: idx)
             pageRevisions.remove(at: idx)
         }
@@ -21000,6 +21039,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// strip) is considered visible — Apple fades it out ~2.5-3 s after the last flash.
     private var scrollIndicatorVisibleUntil: CFTimeInterval = 0
     private var scrollIndicatorDeadlineWork: DispatchWorkItem?
+    // V210 (#1): CUSTOM-Scrollbar („Mach sie selber jetzt") — eigener Thumb am rechten
+    // Rand des Blattes. Native-Indikator raus („greift manchmal nicht und flackert und
+    // ist nicht schön"). Dicker-bei-Gedrückt-Halten BLEIBT („wehe").
+    private let customScrollIndicator = UIView()
+    private var customIndicatorPan: UIPanGestureRecognizer?
+    private var customIndicatorPressed = false
+    private var customIndicatorDragStartOffsetY: CGFloat = 0
+    private var customIndicatorDragStartThumbY: CGFloat = 0
 
     /// V200 (#2): the old code called `flashScrollIndicators()` on EVERY drag delta — dozens of
     /// times per second. Each call restarts Apple's fade timer, so the indicator stuttered and
@@ -21035,16 +21082,75 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let immediateAllowed = immediate && now - lastIndicatorUserActivityAt < 2.8
         if userDriven || immediateAllowed {
             scrollIndicatorVisibleUntil = max(scrollIndicatorVisibleUntil, deadline)
-            if !fingerScrollView.showsVerticalScrollIndicator {
-                fingerScrollView.showsVerticalScrollIndicator = true
+            if customScrollIndicator.alpha < 0.02 {
+                UIView.animate(withDuration: 0.18) { self.customScrollIndicator.alpha = 1 }
             }
             if !immediate, now - lastScrollIndicatorFlashAt < 0.4 {
                 scheduleIndicatorDeadline()
                 return
             }
             lastScrollIndicatorFlashAt = now
-            fingerScrollView.flashScrollIndicators()
+            layoutCustomScrollIndicator()
             scheduleIndicatorDeadline()
+        }
+    }
+
+    /// V210 (#1): Custom-Thumb an die rechte Blattkante — Standard-Scroll-Math
+    /// (contentSize/contentOffset/bounds/insets) wie der native Indikator.
+    private func layoutCustomScrollIndicator() {
+        let scroll = fingerScrollView
+        let contentH = scroll.contentSize.height
+        let visibleH = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+        guard contentH > visibleH + 2, scroll.bounds.height > 40 else {
+            customScrollIndicator.isHidden = true
+            return
+        }
+        customScrollIndicator.isHidden = false
+        let trackInset: CGFloat = 6
+        let trackH = scroll.bounds.height - trackInset * 2
+        let thumbH = max(32, floor(trackH * visibleH / contentH))
+        let maxOffset = contentH - visibleH
+        let offsetProgress = max(0, min(1,
+            (scroll.contentOffset.y + scroll.adjustedContentInset.top) / max(1, maxOffset)))
+        let thumbY = trackInset + offsetProgress * (trackH - thumbH)
+        // Dicker bei Gedrückt-Halten: 4 pt ruhig, 10 pt beim Ziehen/Halten.
+        let baseW: CGFloat = customIndicatorPressed ? 10 : 4
+        let x = scroll.frame.maxX - baseW - 4
+        customScrollIndicator.frame = CGRect(x: x, y: thumbY, width: baseW, height: thumbH)
+        customScrollIndicator.layer.cornerRadius = baseW * 0.5
+    }
+
+    @objc private func handleCustomIndicatorPan(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .began:
+            customIndicatorPressed = true
+            customIndicatorDragStartOffsetY = fingerScrollView.contentOffset.y
+            customIndicatorDragStartThumbY = customScrollIndicator.frame.minY
+            UIView.animate(withDuration: 0.18) {
+                self.customScrollIndicator.backgroundColor = UIColor.label.withAlphaComponent(0.55)
+            }
+            layoutCustomScrollIndicator()
+        case .changed:
+            let scroll = fingerScrollView
+            let contentH = scroll.contentSize.height
+            let visibleH = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+            let trackInset: CGFloat = 6
+            let trackH = scroll.bounds.height - trackInset * 2
+            let thumbH = customScrollIndicator.frame.height
+            let travel = max(1, trackH - thumbH)
+            let deltaThumb = g.translation(in: self).y
+            let maxOffset = max(1, contentH - visibleH)
+            let newOffsetY = customIndicatorDragStartOffsetY + (deltaThumb / travel) * maxOffset
+            scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: newOffsetY)
+            flashDocumentScrollIndicators(immediate: true)
+        case .ended, .cancelled, .failed:
+            customIndicatorPressed = false
+            UIView.animate(withDuration: 0.22) {
+                self.customScrollIndicator.backgroundColor = UIColor.label.withAlphaComponent(0.35)
+            }
+            layoutCustomScrollIndicator()
+        default:
+            break
         }
     }
 
@@ -21069,7 +21175,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.scheduleIndicatorDeadline()
                 return
             }
-            self.fingerScrollView.showsVerticalScrollIndicator = false
+            if !self.customIndicatorPressed {
+                UIView.animate(withDuration: 0.3) { self.customScrollIndicator.alpha = 0 }
+            }
         }
         scrollIndicatorDeadlineWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: work)
@@ -21662,6 +21770,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updateActivePageFocusDuringScroll()
         if isZoomViewActive { syncZoomOverviewOverlay() }
         // V197 (#5): every scroll tick keeps the real Apple scrollbar visible + in sync.
+        // V210 (#1): Custom-Thumb — Position JEDS Tick nachführen (auch beim Ausfaden).
+        layoutCustomScrollIndicator()
         flashDocumentScrollIndicators()
     }
 
@@ -33510,6 +33620,14 @@ extension NotebookView: UITextViewDelegate {
                 insertSubview(globe, belowSubview: selectionBar)
             } else if zoomViewPanel.superview === self {
                 insertSubview(globe, aboveSubview: zoomViewPanel)
+            }
+        }
+        // V210 (#1): Custom-Scrollbar-Thumb über dem Canvas/Globe, unter den Bars.
+        if customScrollIndicator.superview === self {
+            if let globe = globeWindow, globe.superview === self {
+                insertSubview(customScrollIndicator, aboveSubview: globe)
+            } else if zoomViewPanel.superview === self {
+                insertSubview(customScrollIndicator, aboveSubview: zoomViewPanel)
             }
         }
         if selectionBar.superview === self && zoomViewPanel.superview === self {

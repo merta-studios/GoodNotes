@@ -5425,6 +5425,8 @@ final class SettingsModalOverlayView: UIView {
         case language
         case help
         case templatesManage
+        /// V210 (#6): „Besondere Funktionen" → „Eigene Handschrift" (leeres Untermenü).
+        case ownHandwriting
 
         var title: String {
             switch self {
@@ -5443,6 +5445,7 @@ final class SettingsModalOverlayView: UIView {
             case .language: return "Sprache"
             case .help: return "Hilfe"
             case .templatesManage: return "Vorlagen verwalten"
+            case .ownHandwriting: return "Eigene Handschrift"
             }
         }
     }
@@ -5479,6 +5482,13 @@ final class SettingsModalOverlayView: UIView {
     private let rootDivider2 = UIView()
     private let rootLanguageButton = RoundedActionButton(frame: .zero)
     private let rootOtherSectionLabel = UILabel()
+    // V210 (#6): „Besondere Funktionen" (über „Anderes") + „Papierkorb" (in „Anderes",
+    // über „Hilfe") + leeres Untermenü „Eigene Handschrift" mit Beschreibungstext.
+    private let specialSectionLabel = UILabel()
+    private let ownHandwritingButton = RoundedActionButton(frame: .zero)
+    private let trashButton = RoundedActionButton(frame: .zero)
+    private let handwritingScroll = BubbleScrollView()
+    private let handwritingDescriptionLabel = UILabel()
     private let rootHelpButton = RoundedActionButton(frame: .zero)
 
     // Sprache Page Views
@@ -5902,7 +5912,7 @@ final class SettingsModalOverlayView: UIView {
                        docEditScroll, toolbarScroll, lassoScroll,
                        stylusScroll, sensitivityScroll, hoverPreviewScroll, doubleTapScroll, squeezeScroll,
                        paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll,
-                       templatesManageScroll] {
+                       templatesManageScroll, handwritingScroll] {
             scroll.showsVerticalScrollIndicator = true
             scroll.showsHorizontalScrollIndicator = false
             scroll.alwaysBounceVertical = true
@@ -5984,12 +5994,42 @@ final class SettingsModalOverlayView: UIView {
         rootOtherSectionLabel.textColor = AppTheme.muted
         rootScroll.addSubview(rootOtherSectionLabel)
 
+        // V210 (#6): "Papierkorb" in "Anderes", ÜBER "Hilfe" (Blattwerk-Fenster).
+        configureGroupedButton(trashButton,
+                               title: "Papierkorb",
+                               showsArrow: false,
+                               maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
+        trashButton.addTarget(self, action: #selector(openTrashWindow(_:)), for: .touchUpInside)
+        rootScroll.addSubview(trashButton)
+
         configureGroupedButton(rootHelpButton,
                                title: "Hilfe",
                                showsArrow: true,
-                               maskedCorners: nil)
+                               maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
         rootHelpButton.addTarget(self, action: #selector(openHelpPage), for: .touchUpInside)
         rootScroll.addSubview(rootHelpButton)
+
+        // V210 (#6): Kategorie "Besondere Funktionen" ÜBER "Anderes" → "Eigene Handschrift".
+        specialSectionLabel.text = "BESONDERE FUNKTIONEN"
+        specialSectionLabel.font = AppTheme.futuraDemi(11.5)
+        specialSectionLabel.textColor = AppTheme.muted
+        rootScroll.addSubview(specialSectionLabel)
+
+        configureGroupedButton(ownHandwritingButton,
+                               title: "Eigene Handschrift",
+                               showsArrow: true,
+                               maskedCorners: nil)
+        ownHandwritingButton.addTarget(self, action: #selector(openOwnHandwritingPage),
+                                       for: .touchUpInside)
+        rootScroll.addSubview(ownHandwritingButton)
+
+        // Untermenü "Eigene Handschrift": leer + Beschreibungstext.
+        handwritingDescriptionLabel.text = "Füge deine eigene Handschrift hinzu, um zukünftig Text in deine Handschrift umwandeln zu lassen oder KI-Antworten als Handschrift importieren zu lassen."
+        handwritingDescriptionLabel.font = AppTheme.futuraMedium(12.5)
+        handwritingDescriptionLabel.textColor = AppTheme.muted
+        handwritingDescriptionLabel.textAlignment = .center
+        handwritingDescriptionLabel.numberOfLines = 0
+        handwritingScroll.addSubview(handwritingDescriptionLabel)
 
         // 1b. Sprache page
         configureGroupedButton(languageGermanButton,
@@ -7076,6 +7116,7 @@ final class SettingsModalOverlayView: UIView {
         case .language: return languageScroll
         case .help: return helpScroll
         case .templatesManage: return templatesManageScroll
+        case .ownHandwriting: return handwritingScroll
         }
     }
 
@@ -7192,7 +7233,7 @@ final class SettingsModalOverlayView: UIView {
                        docEditScroll, toolbarScroll, lassoScroll,
                        stylusScroll, sensitivityScroll, hoverPreviewScroll, doubleTapScroll, squeezeScroll,
                        paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll,
-                       templatesManageScroll] {
+                       templatesManageScroll, handwritingScroll] {
             if scroll.transform == .identity {
                 scroll.frame = bounds
             }
@@ -7208,10 +7249,23 @@ final class SettingsModalOverlayView: UIView {
         rootManageCoverTemplatesButton.isHidden = true
         rootDivider2.frame = CGRect(x: pad, y: 20 + rowH * 3 - 0.5, width: listW, height: 0.6)
         rootLanguageButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH * 3, width: listW, height: rowH))
-        rootOtherSectionLabel.frame = CGRect(x: pad + 12, y: 20 + rowH * 4 + 22, width: max(40, listW - 24), height: 18)
-        let helpY = rootOtherSectionLabel.frame.maxY + 8
+        // V210 (#6): "Besondere Funktionen" ÜBER "Anderes"; "Papierkorb" in "Anderes"
+        // ÜBER "Hilfe".
+        specialSectionLabel.frame = CGRect(x: pad + 12, y: 20 + rowH * 4 + 22,
+                                           width: max(40, listW - 24), height: 18)
+        let ownHandY = specialSectionLabel.frame.maxY + 8
+        ownHandwritingButton.setRestingFrame(CGRect(x: pad, y: ownHandY, width: listW, height: rowH))
+        rootOtherSectionLabel.frame = CGRect(x: pad + 12, y: ownHandY + rowH + 22,
+                                             width: max(40, listW - 24), height: 18)
+        let trashY = rootOtherSectionLabel.frame.maxY + 8
+        trashButton.setRestingFrame(CGRect(x: pad, y: trashY, width: listW, height: rowH))
+        let helpY = trashY + rowH
         rootHelpButton.setRestingFrame(CGRect(x: pad, y: helpY, width: listW, height: rowH))
         rootScroll.contentSize = CGSize(width: w, height: max(h + 1, helpY + rowH + 24))
+
+        // V210 (#6): "Eigene Handschrift" — leeres Untermenü + Beschreibungstext.
+        handwritingDescriptionLabel.frame = CGRect(x: pad + 16, y: 24, width: listW - 32, height: 88)
+        handwritingScroll.contentSize = CGSize(width: w, height: max(h + 1, 24 + 88 + 24))
 
         // Sprache
         languageGermanButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
@@ -7646,6 +7700,18 @@ final class SettingsModalOverlayView: UIView {
     @objc private func openHelpPage() {
         onInteraction?(rootHelpButton, rootHelpButton.wasPressedByPencil)
         navigate(to: .help, forward: true)
+    }
+
+    /// V210 (#6): leeres Untermenü "Eigene Handschrift".
+    @objc private func openOwnHandwritingPage() {
+        onInteraction?(ownHandwritingButton, ownHandwritingButton.wasPressedByPencil)
+        navigate(to: .ownHandwriting, forward: true)
+    }
+
+    /// V210 (#6): Papierkorb-Fenster (Raster gelöschter Seiten + Aktionen).
+    @objc private func openTrashWindow(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        _ = TrashWindowView.present(in: view)
     }
 
     @objc private func languageGermanTapped(_ sender: RoundedActionButton) {

@@ -707,6 +707,11 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
 
     private func navigateToFolder(_ targetID: UUID?, direction: NavigationDirection) {
         if direction != .none && isNavigatingFolder { return }
+        // V210 (#3): „mach es bei Ordnern auch so … grau bleiben bis es geöffnet ist" —
+        // der Snapshot der Bühne muss den grauen Press-State noch enthalten; erst DANACH
+        // räumen die Popover-Cleanups (`clearPressedState`) auf.
+        let pressSnapshot = folderStageView.snapshotView(afterScreenUpdates: false)
+        pressSnapshot?.frame = folderStageView.frame
         dismissPopovers(animated: false)
 
         let resolvedID: UUID? = targetID.flatMap { HomeFolderStore.shared.folder(withID: $0)?.id }
@@ -725,10 +730,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         isNavigatingFolder = true
         backButton.isUserInteractionEnabled = false
 
-        let outgoingSnapshot = folderStageView.snapshotView(afterScreenUpdates: false)
-        outgoingSnapshot?.frame = folderStageView.frame
-        if let outgoingSnapshot {
-            folderClipView.addSubview(outgoingSnapshot)
+        if let pressSnapshot {
+            folderClipView.addSubview(pressSnapshot)
         }
 
         currentFolderID = resolvedID
@@ -746,9 +749,9 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
                        usingSpringWithDamping: 0.96, initialSpringVelocity: 0.04,
                        options: [.beginFromCurrentState, .curveEaseInOut]) {
             self.folderStageView.transform = .identity
-            outgoingSnapshot?.transform = CGAffineTransform(translationX: -shift, y: 0)
+            pressSnapshot?.transform = CGAffineTransform(translationX: -shift, y: 0)
         } completion: { _ in
-            outgoingSnapshot?.removeFromSuperview()
+            pressSnapshot?.removeFromSuperview()
             self.folderStageView.transform = .identity
             self.folderStageView.alpha = 1.0
             self.isNavigatingFolder = false
@@ -1600,8 +1603,14 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         let pillH: CGFloat = 42
         let pillGap: CGFloat = 9
 
-        normalToolbarHost.frame = CGRect(x: 0, y: toolbarY, width: w, height: pillH)
-        selectionToolbarHost.frame = CGRect(x: 0, y: toolbarY, width: w, height: pillH)
+        // V210 (#3): „wenn man fertig mit dem Auswählen ist sind Dokumente und alle Buttons
+        // nach links gerutscht" — beim Exit liegt ein Scale-Transform (0.97) auf den Hosts;
+        // ein `frame`-Set DURCH einen Transform verzerrt bounds/center = alles rutscht.
+        // Transform-sicher: bounds + center (wie `placePill`/`setRestingFrame`).
+        for host in [normalToolbarHost, selectionToolbarHost] {
+            host.bounds = CGRect(origin: .zero, size: CGSize(width: w, height: pillH))
+            host.center = CGPoint(x: w * 0.5, y: toolbarY + pillH * 0.5)
+        }
 
         // Responsive normal toolbar: Dokumente + [Suchen | Auswählen | Filter | Neu]
         // 1) Full labels + wide search field
@@ -1896,6 +1905,10 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         updateSelectionToolbarState(animated: false)
         setNeedsLayout()
 
+        // V210 (#3): Layout JETZT (untransformiert) — kein Layout-Durchlauf mehr
+        // mitten in den Transform-Animationen.
+        setNeedsLayout()
+        layoutIfNeeded()
         if enabled {
             selectionToolbarHost.isHidden = false
             selectionToolbarHost.alpha = 0
@@ -1907,7 +1920,6 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         }
 
         let apply = {
-            self.layoutIfNeeded()
             self.normalToolbarHost.alpha = enabled ? 0 : 1
             self.normalToolbarHost.transform = enabled ? CGAffineTransform(scaleX: 0.97, y: 0.97) : .identity
             self.selectionToolbarHost.alpha = enabled ? 1 : 0
@@ -3410,6 +3422,13 @@ final class ImportModalOverlayView: UIView {
     private let docTreeScroll = UIScrollView()
     private let headerMaskView = UIView()
     private var docTreeRows: [MoveTreeRowControl] = []
+    /// V210 (#4): Schlüssel parallel zu `docTreeRows` („root"/„f-<id>"/„d-<id>") — der
+    /// Merge läuft wie im Bewegen-Fenster über Identitäten, damit Zeilen beim Auf-/Zuklappen
+    /// nicht instant den Inhalt tauschen (isHidden-Poppen).
+    private var docTreeRowKeys: [String] = []
+    /// Start-Y der Baumzeilen (in `layoutWindowContent` gesetzt) — die animierte
+    /// Zwischenlayoutierung braucht denselben Anker.
+    private var docTreeContentStartY: CGFloat = 0
     private var hasMultipleShareItems = false
     private enum Step2TreeKind {
         case root
@@ -3545,6 +3564,10 @@ final class ImportModalOverlayView: UIView {
         docTreeScroll.showsHorizontalScrollIndicator = false
         docTreeScroll.backgroundColor = .clear
         docTreeScroll.isScrollEnabled = true
+        // V210 (#4): „Klick-Effekt bei allen Typen verzögert" — EXAKT wie im Bewegen-
+        // Fenster (`treeScroll.delaysContentTouches = false`): der Press-Flash startet
+        // beim Touch-Down, nicht erst nach dem Scroll-Erkennungs-Delay.
+        docTreeScroll.delaysContentTouches = false
         docTreeScroll.alwaysBounceVertical = false
         docTreeScroll.contentInsetAdjustmentBehavior = .never
         panelClip.addSubview(docTreeScroll)
@@ -3601,11 +3624,27 @@ final class ImportModalOverlayView: UIView {
         // V207 (#8d): `AccessoryButton` kennt `isSelectedMode` — `isSelected` (UIControl-
         // Basis) ließ die Auswahl nie GRÜN werden („lassen sich immer noch keine Typen
         // auswählen die dann grün werden wie bei den Radierer Typen").
+        let typeChanged = selectedImportOption !== sender
         selectedImportOption = sender
         currentDocButton.isSelectedMode = (sender === currentDocButton)
         pickDocButton.isSelectedMode = (sender === pickDocButton)
+        // V210 (#4): „Wenn man den Typ wechselt dann setzte den Zweiten Schritt zurück"
+        // — Dokument-Auswahl, Einfüge-Modus und Baum-Grün werden geleert.
+        if typeChanged {
+            selectedDocID = nil
+            insertAsPageButton.isSelectedMode = false
+            insertAsImageButton.isSelectedMode = false
+            for (i, row) in docTreeRows.enumerated() where i < treeKind.count {
+                configureTreeRow(row, at: i)
+            }
+        }
         updateImportSelectionChrome()
-        updateStep2()
+        // V210 (#4): „führe diesen Vorgang auch Async aus um Klickverzögerungen zu
+        // Vermeiden" — der Tap-Flash läuft sofort; die Schritt-2-Aufbereitung (inkl.
+        // Baum-Aufbau) kommt im nächsten Runloop.
+        DispatchQueue.main.async { [weak self] in
+            self?.updateStep2()
+        }
     }
 
     // MARK: - V208 (#7): Schritt 2
@@ -3672,24 +3711,10 @@ final class ImportModalOverlayView: UIView {
     }
 
     private func buildDocTreeIfNeeded() {
-        guard docTreeRows.isEmpty else { return }
-        // V208 (#7b): EXAKTE Dokument-Auswahl wie im Bewegen-Fenster — gleiche
-        // `MoveTreeRowControl`-Zeilen (Ordner auf-/zuklappbar, Notizbücher auswählbar).
-        treeKind = [.root]
-        treeDepth = [0]
-        treeExpanded = [true]
-        treeHasChildren = [true]
-        appendChildren(of: nil, depth: 1)
-        for (i, _) in treeKind.enumerated() {
-            let row = MoveTreeRowControl()
-            row.onTapRow = { [weak self, weak row] in
-                guard let self, let row else { return }
-                self.handleTreeRowTap(at: self.docTreeRows.firstIndex(of: row) ?? 0)
-            }
-            docTreeScroll.addSubview(row)
-            docTreeRows.append(row)
-            configureTreeRow(row, at: i)
-        }
+        // V210 (#4): der Key-Merge (`updateTreeRowsCore`/`rebuildFlatTree`) baut die
+        // Sichtliste jetzt JEDS MAL frisch aus den Stores — hier bleibt nur das
+        // einmalige Vorbelegen der Expanded-Zustände (Wurzel aufgeklappt).
+        if treeExpanded.isEmpty { treeExpanded = [true] }
     }
 
     private func appendChildren(of folderID: UUID?, depth: Int) {
@@ -3746,36 +3771,136 @@ final class ImportModalOverlayView: UIView {
     }
 
     /// V209 (#6c): Ordner auf-/zuklappen weich animiert (kein hartes Umherfallen der Zeilen).
+    /// V210 (#4): „Einfach vom Bewegen-Fenster die Animationen kopieren" — EXAKT die
+    /// Height-Glide-Mechanik aus `HomeMoveModalOverlay.animateRowChanges`: eingesetzte
+    /// Zeilen falten an ihrem Endslot aus h=0 aus, entfernte falten auf h=0 ein, die
+    /// Scroll-Höhe bleibt während der Animation stehen (kein Offset-Clamp = kein Springen).
     private func animateTreeChange() {
-        rebuildTreeRows()
-        setNeedsLayout()
-        UIView.animate(withDuration: 0.22, delay: 0,
+        var oldFrames: [ObjectIdentifier: CGRect] = [:]
+        for row in docTreeRows { oldFrames[ObjectIdentifier(row)] = row.frame }
+        let oldContentHeight = docTreeScroll.contentSize.height
+
+        let (insertedRows, removedRows) = updateTreeRowsCore()
+
+        guard !insertedRows.isEmpty || !removedRows.isEmpty else {
+            removedRows.forEach { $0.removeFromSuperview() }
+            setNeedsLayout()
+            layoutIfNeeded()
+            return
+        }
+        let insertedSet = Set(insertedRows.map { ObjectIdentifier($0) })
+        for row in insertedRows { row.alpha = 0 }
+        layoutDocTreeRows(collapsed: insertedSet, keepContentHeight: oldContentHeight)
+        for row in docTreeRows {
+            if insertedSet.contains(ObjectIdentifier(row)) { continue }
+            if let old = oldFrames[ObjectIdentifier(row)] { row.frame = old }
+        }
+        UIView.animate(withDuration: 0.32, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
+            for row in insertedRows { row.alpha = 1 }
+            for row in removedRows {
+                var f = row.frame
+                f.size.height = 0
+                row.frame = f
+            }
+            self.layoutDocTreeRows(collapsed: [], keepContentHeight: oldContentHeight)
+        } completion: { _ in
+            removedRows.forEach { $0.removeFromSuperview() }
+            self.setNeedsLayout()
             self.layoutIfNeeded()
         }
     }
 
-    private func rebuildTreeRows() {
+    private func treeKey(at index: Int) -> String {
+        switch treeKind[index] {
+        case .root: return "root"
+        case .folder(let f): return "f-\(f.id.uuidString)"
+        case .document(let d): return "d-\(d.id.uuidString)"
+        }
+    }
+
+    /// Baut die flache Sichtliste neu auf (Model) ohne Zeilen anzufassen.
+    private func rebuildFlatTree() {
         treeKind = [.root]
         treeDepth = [0]
         treeExpanded = [treeExpanded.first ?? true]
         treeHasChildren = [true]
-        rebuildAppendChildren(of: nil, depth: 1)
-        while docTreeRows.count < treeKind.count {
-            let row = MoveTreeRowControl()
-            row.onTapRow = { [weak self, weak row] in
-                guard let self, let row else { return }
-                self.handleTreeRowTap(at: self.docTreeRows.firstIndex(of: row) ?? 0)
+        // V210 (#4): wie im Bewegen-Fenster klappbar — nur wenn die Wurzel aufgeklappt
+        // ist, hängen ihre Kinder darunter.
+        if treeExpanded.first == true {
+            rebuildAppendChildren(of: nil, depth: 1)
+        }
+    }
+
+    /// V210 (#4): Merge über Schlüssel — EXAKTE Struktur des Bewegen-Fensters
+    /// (`HomeMoveModalOverlay.animateRowChanges`): wiederverwendbare Zeilen behalten ihre
+    /// Identität, entfernte/eingesetzte Zeilen fallen `animateTreeChange` zum Aus-/Einfalten
+    /// in die Hände. Liefert (inserted, removed) für die Animation.
+    @discardableResult
+    private func updateTreeRowsCore() -> (inserted: [MoveTreeRowControl], removed: [MoveTreeRowControl]) {
+        rebuildFlatTree()
+        let oldByKey: [String: MoveTreeRowControl] = {
+            var map: [String: MoveTreeRowControl] = [:]
+            for (key, row) in zip(docTreeRowKeys, docTreeRows) { map[key] = row }
+            return map
+        }()
+        var merged: [MoveTreeRowControl] = []
+        var mergedKeys: [String] = []
+        var inserted: [MoveTreeRowControl] = []
+        for i in treeKind.indices {
+            let key = treeKey(at: i)
+            let row: MoveTreeRowControl
+            if let existing = oldByKey[key] {
+                row = existing
+            } else {
+                row = MoveTreeRowControl()
+                row.onTapRow = { [weak self, weak row] in
+                    guard let self, let row else { return }
+                    self.handleTreeRowTap(at: self.docTreeRows.firstIndex(of: row) ?? 0)
+                }
+                docTreeScroll.addSubview(row)
+                inserted.append(row)
             }
-            docTreeScroll.addSubview(row)
-            docTreeRows.append(row)
+            row.isHidden = false
+            merged.append(row)
+            mergedKeys.append(key)
         }
-        for (i, _) in treeKind.enumerated() {
-            docTreeRows[i].isHidden = false
-            configureTreeRow(docTreeRows[i], at: i)
+        let newSet = Set(mergedKeys)
+        let removed = docTreeRows.filter { row in
+            guard let idx = docTreeRows.firstIndex(of: row) else { return true }
+            return !newSet.contains(docTreeRowKeys[idx])
         }
-        for i in treeKind.count..<docTreeRows.count { docTreeRows[i].isHidden = true }
+        docTreeRows = merged
+        docTreeRowKeys = mergedKeys
+        for (i, row) in docTreeRows.enumerated() { configureTreeRow(row, at: i) }
+        return (inserted, removed)
+    }
+
+    private func rebuildTreeRows() {
+        let (inserted, removed) = updateTreeRowsCore()
+        for row in removed { row.removeFromSuperview() }
+        _ = inserted
         setNeedsLayout()
+    }
+
+    /// Zeilenframes wie im Bewegen-Fenster: kollabierte Zeilen h=0 OHNE Lücke.
+    @discardableResult
+    private func layoutDocTreeRows(collapsed: Set<ObjectIdentifier>, keepContentHeight: CGFloat? = nil) -> CGFloat {
+        let w = docTreeScroll.bounds.width
+        let rowH: CGFloat = 46
+        var ry: CGFloat = docTreeContentStartY + 8
+        for row in docTreeRows {
+            if collapsed.contains(ObjectIdentifier(row)) {
+                row.frame = CGRect(x: 12, y: ry, width: max(80, w - 24), height: 0)
+            } else {
+                row.frame = CGRect(x: 12, y: ry, width: max(80, w - 24), height: rowH)
+                ry += rowH + 2
+            }
+        }
+        if let keepContentHeight {
+            docTreeScroll.contentSize = CGSize(width: w, height: max(ry + 10, keepContentHeight))
+        }
+        return ry
     }
 
     private func rebuildAppendChildren(of folderID: UUID?, depth: Int) {
@@ -3972,10 +4097,10 @@ final class ImportModalOverlayView: UIView {
         // V209 (#6b/#6d): Fenster-Inhaltsscroll über die GESAMTE Fläche; Zeilen mit
         // Randabstand EXAKT wie im Bewegen-Fenster (x 12, w-24, y 8, +2 pt Lücke).
         docTreeScroll.frame = CGRect(x: 0, y: 0, width: side, height: side)
+        docTreeContentStartY = s2ContentY
         var ry: CGFloat = s2ContentY + 8
-        for row in docTreeRows where !row.isHidden {
-            row.frame = CGRect(x: 12, y: ry, width: max(80, side - 24), height: 46)
-            ry += 46 + 2
+        if docTreeRows.contains(where: { !$0.isHidden }) {
+            ry = layoutDocTreeRows(collapsed: [])
         }
         var contentBottom: CGFloat = divY + 2
         if !insertAsPageButton.isHidden {

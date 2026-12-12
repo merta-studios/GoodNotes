@@ -462,6 +462,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private let paperCoverSlider = UIView()
     private let segPapierButton = UIButton(type: .custom)
     private let segUmschlagButton = UIButton(type: .custom)
+    /// V210 (#8): Träger der seitlichen Auswahl (Papier/Umschlag) — der Slider-Pill
+    /// rutscht zwischen beiden Hälften („Rutsch-Animation"). Zuvor waren Slider +
+    /// Buttons nur DEKLARIERT (tot) und das System-Segment lag HINTER dem grauen Hero.
+    private let segPillHost = UIView()
 
     // Edit-mode multi-selection state
     private var selectedEditCategoryIDs: Set<String> = []
@@ -799,6 +803,28 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         heroGraySection.backgroundColor = heroGrayColor
         // V205 (#7h): APPLE-seitiges UISegmentedControl statt selbstgebauter Pille —
         // sitzt IM Frame, „darunter" (zwischen Hero und Vorlagen), nicht oben als Extra.
+        // V210 (#8): seitliche Auswahl als eigener Sliding-Pill (System-Segment bleibt
+        // als State-Halter erhalten, ist aber unsichtbar).
+        segPillHost.backgroundColor = UIColor.black.withAlphaComponent(0.05)
+        segPillHost.layer.cornerRadius = 16
+        segPillHost.layer.cornerCurve = .continuous
+        bodyScrollView.addSubview(segPillHost)
+        paperCoverSlider.backgroundColor = .white
+        paperCoverSlider.layer.cornerRadius = 13.5
+        paperCoverSlider.layer.cornerCurve = .continuous
+        paperCoverSlider.layer.shadowColor = UIColor.black.cgColor
+        paperCoverSlider.layer.shadowOpacity = 0.14
+        paperCoverSlider.layer.shadowRadius = 4
+        paperCoverSlider.layer.shadowOffset = CGSize(width: 0, height: 1.5)
+        segPillHost.addSubview(paperCoverSlider)
+        for (btn, title) in [(segPapierButton, "Papier"), (segUmschlagButton, "Umschlag")] {
+            btn.setTitle(title, for: .normal)
+            btn.titleLabel?.font = AppTheme.futuraDemi(13)
+            btn.setTitleColor(AppTheme.muted, for: .normal)
+            btn.addTarget(self, action: #selector(segPillTapped(_:)), for: .touchUpInside)
+            segPillHost.addSubview(btn)
+        }
+        paperCoverSegment.isHidden = true
         paperCoverSegment.selectedSegmentIndex = 0
         paperCoverSegment.addTarget(self, action: #selector(segmentChanged),
                                     for: .valueChanged)
@@ -1816,6 +1842,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private func updateSegmentChrome() {
         paperCoverSegment.selectedSegmentIndex = coverModeActive ? 1 : 0
+        slideSegPill()
         // V206 (#6): Titel wechseln MIT dem Modus — „Papier Vorlagen"/„Umschlag Vorlagen".
         templatesTitleLabel.text = coverModeActive ? "Umschlag Vorlagen" : "Papier Vorlagen"
         if isEmbeddedInModal, mode == .browse {
@@ -1825,6 +1852,38 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     @objc private func segmentChanged() {
         setCoverMode(paperCoverSegment.selectedSegmentIndex == 1, animated: true)
+    }
+
+    /// V210 (#8): der weiße Pill gleitet zwischen den Hälften („Rutsch-Animation").
+    private func slideSegPill(animated: Bool = true) {
+        let halfW = segPillHost.bounds.width * 0.5
+        guard halfW > 1 else { return }
+        let targetX: CGFloat = coverModeActive ? halfW : 0
+        let apply = {
+            var f = self.paperCoverSlider.frame
+            if f.height < 1 {
+                f = CGRect(x: targetX, y: 2.5, width: halfW, height: self.segPillHost.bounds.height - 5)
+            } else {
+                f.origin.x = targetX
+                f.size.width = halfW
+            }
+            self.paperCoverSlider.frame = f
+            self.segPapierButton.setTitleColor(self.coverModeActive ? AppTheme.muted : AppTheme.ink, for: .normal)
+            self.segUmschlagButton.setTitleColor(self.coverModeActive ? AppTheme.ink : AppTheme.muted, for: .normal)
+        }
+        if animated {
+            UIView.animate(withDuration: 0.28, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseInOut], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    /// V210 (#8): Tap auf die seitliche Auswahl.
+    @objc private func segPillTapped(_ sender: UIButton) {
+        let cover = (sender === segUmschlagButton)
+        guard cover != coverModeActive else { return }
+        setCoverMode(cover, animated: true)
     }
 
     /// Slides between the "Papier" and "Umschlag" pages (hero + catalog slide horizontally)
@@ -3036,7 +3095,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         // unteren Rand des grauen Frames („ist es zu hoch … das sollte so nah wie möglich
         // nach unten Richtung Mitte"). Kein segShift mehr, die Inhalte rücken hoch.
         let segNowVisible = (mode == .browse) && !isEmbeddedInModal
-        paperCoverSegment.isHidden = !segNowVisible
+        // V210 (#8): das System-Segment bleibt State-Halter und ist immer unsichtbar —
+        // die sichtbare Auswahl ist der Sliding-Pill (`segPillHost`).
+        paperCoverSegment.isHidden = true
         let segH2: CGFloat = 32
         let segShift: CGFloat = 0
         if segNowVisible {
@@ -3045,7 +3106,19 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             paperCoverSegment.frame = CGRect(x: round((panelW - segW2) * 0.5),
                                              y: grayHForSeg - segH2 - 14,
                                              width: segW2, height: segH2)
+            // V210 (#8): „fehlt die seitliche Auswahl" — der Pill-Host liegt bis hier NUR
+            // unter den Sections (heroGraySection/templatesLightSection sind später
+            // addiert) = unsichtbar. Jetzt: Host an dieselbe Stelle + INNERES Layout.
+            segPillHost.frame = paperCoverSegment.frame
+            let halfW = segPillHost.bounds.width * 0.5
+            segPapierButton.frame = CGRect(x: 0, y: 0, width: halfW, height: segH2)
+            segUmschlagButton.frame = CGRect(x: halfW, y: 0, width: halfW, height: segH2)
+            slideSegPill(animated: false)
+            bodyScrollView.bringSubviewToFront(segPillHost)
+        } else {
+            segPillHost.isHidden = true
         }
+        if segNowVisible { segPillHost.isHidden = false }
         let heroShift: CGFloat = 0
 
         // --- Upper Gray Section (Browse Mode Only) ---
