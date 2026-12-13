@@ -17,7 +17,9 @@ final class TrashWindowView: UIView {
     private let headerBar = UIView()
     private let titleLabel = UILabel()
     private let closeButton = UIButton(type: .system)
-    private let selectButton = UIButton(type: .system)
+    // V213 (#5c): „der auswählen Button soll so aussehen wie im Haupt Menü" — EXAKT die
+    // `HomeLabeledIconButton` des Hauptmenüs (B04SelectGreen + Label).
+    private let selectButton = HomeLabeledIconButton(assetName: "B04SelectGreen", title: "Auswählen")
     private let doneButton = UIButton(type: .system)
     private let headerDivider = UIView()
     private let gridScroll = TrashGridScrollView()
@@ -27,6 +29,9 @@ final class TrashWindowView: UIView {
     private let restoreButton = UIButton(type: .system)
     private let moveButton = UIButton(type: .system)
     private let purgeButton = UIButton(type: .system)
+    /// V213 (#5e): Reihenfolge + Art (Seite/Notizbuch) aller Papierkorb-Einträge.
+    private var entryOrder: [UUID] = []
+    private var entryIsNotebook: [UUID: Bool] = [:]
 
     private var itemCards: [UUID: TrashItemCard] = [:]
     private var selectionMode = false
@@ -54,10 +59,7 @@ final class TrashWindowView: UIView {
         titleLabel.isHidden = true
         closeButton.isHidden = true
 
-        // Oben rechts: Auswahl (im Auswahlmodus: Alle auswählen/abwählen).
-        selectButton.setTitle("Auswahl", for: .normal)
-        selectButton.titleLabel?.font = AppTheme.futuraDemi(13.5)
-        selectButton.setTitleColor(AppTheme.penSelection, for: .normal)
+        // V213 (#5c): Auswahl-Button wie im Hauptmenü.
         selectButton.addTarget(self, action: #selector(selectTapped), for: .touchUpInside)
         panelClip.addSubview(selectButton)
 
@@ -100,9 +102,13 @@ final class TrashWindowView: UIView {
             btn.setTitle("  \(title)", for: .normal)
             btn.titleLabel?.font = AppTheme.futuraDemi(13.5)
             btn.setTitleColor(icon == "G08DeleteRed" ? .systemRed : AppTheme.ink, for: .normal)
-            if let img = BlattwerkArtwork.fixed(icon, traits: traitCollection) {
+            // V213 (#5a): „die Buttons haben nur gedehnte Icons sollen aber auch Text
+            // haben" — die 256-px-Blattwerk-PNGs wurden auf Button-Höhe gestreckt und
+            // schoben den Text raus. Jetzt 22 pt aspektgetreu + Text daneben.
+            if let img = trashIcon(icon) {
                 btn.setImage(img, for: .normal)
             }
+            btn.imageView?.contentMode = .scaleAspectFit
             btn.addTarget(self, action: #selector(selectionActionTapped(_:)), for: .touchUpInside)
             selectionBar.addSubview(btn)
         }
@@ -118,13 +124,30 @@ final class TrashWindowView: UIView {
 
     // MARK: - Daten
 
+    /// V213 (#5a): Blattwerk-Icons aspektgetreu auf 22 pt (vorher naturgroß = „gedehnt").
+    private func trashIcon(_ name: String) -> UIImage? {
+        guard let raw = BlattwerkArtwork.fixed(name, traits: traitCollection) else { return nil }
+        return UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { _ in
+            raw.draw(in: CGRect(x: 0, y: 0, width: 22, height: 22))
+        }.withRenderingMode(.alwaysOriginal)
+    }
+
     private func reloadItems() {
         for (_, card) in itemCards { card.removeFromSuperview() }
         itemCards.removeAll()
+        entryOrder = []
+        entryIsNotebook = [:]
         selectedIDs = []
-        let items = PageTrashStore.shared.sortedItems
-        emptyLabel.isHidden = !items.isEmpty
-        for item in items {
+        // V213 (#5e): „Im Papierkorb landen keine Notizbücher" — gelöschte Notizbücher
+        // erscheinen JETZT im Papierkorb (wiederherstellbar / endgültig löschbar),
+        // zusammen mit den gelöschten Seiten.
+        let pageItems = PageTrashStore.shared.sortedItems
+        let notebookItems = DocumentLibraryStore.shared.documents
+            .filter { $0.isTrashed }
+            .sorted { ($0.trashedAt ?? .distantPast) > ($1.trashedAt ?? .distantPast) }
+        for item in pageItems {
+            entryOrder.append(item.id)
+            entryIsNotebook[item.id] = false
             let card = TrashItemCard(item: item)
             card.onTap = { [weak self, weak card] in
                 guard let self, let card else { return }
@@ -133,6 +156,18 @@ final class TrashWindowView: UIView {
             gridScroll.addSubview(card)
             itemCards[item.id] = card
         }
+        for doc in notebookItems {
+            entryOrder.append(doc.id)
+            entryIsNotebook[doc.id] = true
+            let card = TrashItemCard(notebook: doc)
+            card.onTap = { [weak self, weak card] in
+                guard let self, let card else { return }
+                self.itemTapped(card)
+            }
+            gridScroll.addSubview(card)
+            itemCards[doc.id] = card
+        }
+        emptyLabel.isHidden = !entryOrder.isEmpty
         setNeedsLayout()
         // V212 (#6): „Design und alle Animationen schrecklich" — Raster-Wechsel weich
         // einblenden statt hartem Pop.
@@ -160,10 +195,10 @@ final class TrashWindowView: UIView {
     @objc private func selectTapped() {
         if !selectionMode {
             selectionMode = true
-            selectedIDs = Set(PageTrashStore.shared.sortedItems.map { $0.id })
+            selectedIDs = Set(entryOrder)
         } else {
             // Alle auswählen / abwählen umschalten.
-            let all = Set(PageTrashStore.shared.sortedItems.map { $0.id })
+            let all = Set(entryOrder)
             if selectedIDs.count == all.count {
                 selectedIDs = []
             } else {
@@ -182,13 +217,15 @@ final class TrashWindowView: UIView {
     private func refreshSelectionChrome() {
         doneButton.isHidden = !selectionMode
         if selectionMode {
-            let all = Set(PageTrashStore.shared.sortedItems.map { $0.id })
-            selectButton.setTitle(selectedIDs.count == all.count ? "Alle abwählen" : "Alle auswählen",
-                                  for: .normal)
+            let all = Set(entryOrder)
+            selectButton.updateTitle(selectedIDs.count == all.count ? "Alle abwählen" : "Alle auswählen")
         } else {
-            selectButton.setTitle("Auswahl", for: .normal)
+            selectButton.updateTitle("Auswählen")
         }
         selectionBar.isHidden = !selectionMode || selectedIDs.isEmpty
+        // V213 (#5d): „die Optionen falls sie da sind" — „Bewegen" gibt es nur für
+        // Seiten (Notizbücher werden wiederhergestellt/gelöscht).
+        moveButton.isHidden = selectedIDs.contains { entryIsNotebook[$0] == true }
         for (id, card) in itemCards {
             card.setSelectionVisible(selectionMode, selected: selectedIDs.contains(id))
         }
@@ -205,21 +242,24 @@ final class TrashWindowView: UIView {
             refreshSelectionChrome()
             return
         }
-        showActionPopup(for: [card.itemID])
+        showActionPopup(for: [card.itemID], source: card)
     }
 
-    private func showActionPopup(for ids: [UUID]) {
+    private func showActionPopup(for ids: [UUID], source: UIView) {
         guard !ids.isEmpty else { return }
-        let popup = TrashActionPopup(count: ids.count)
+        // V213 (#5b): „die Auswahl ist ein billiges Fenster im Fenster in der Mitte,
+        // kein sprechblasen Fenster wie bisher" — JETZT eine Sprechblase AN DER KARTE
+        // (mit Pfeil, ohne Vollflächen-Dimmen) wie die anderen Kontext-Popovers.
+        let showsMove = ids.allSatisfy { entryIsNotebook[$0] != true }
+        let popup = TrashActionPopup(count: ids.count, showsMove: showsMove,
+                                     sourceRect: source.convert(source.bounds, to: panelClip))
         popup.onRestore = { [weak self, weak popup] in
             popup?.dismissSelf()
-            for id in ids { PageTrashStore.shared.restore(id: id) }
-            self?.reloadItems()
-            self?.refreshSelectionChrome()
+            self?.restoreEntries(ids)
         }
         popup.onMove = { [weak self, weak popup] in
             popup?.dismissSelf()
-            self?.presentMoveModal(ids: ids)
+            self?.presentMoveModal(ids: ids.filter { self?.entryIsNotebook[$0] != true })
         }
         popup.onPurge = { [weak self, weak popup] in
             popup?.dismissSelf()
@@ -234,14 +274,37 @@ final class TrashWindowView: UIView {
         let ids = Array(selectedIDs)
         guard !ids.isEmpty else { return }
         if sender === restoreButton {
-            for id in ids { PageTrashStore.shared.restore(id: id) }
-            reloadItems()
-            refreshSelectionChrome()
+            restoreEntries(ids)
         } else if sender === moveButton {
-            presentMoveModal(ids: ids)
+            presentMoveModal(ids: ids.filter { entryIsNotebook[$0] != true })
         } else if sender === purgeButton {
             confirmPurge(ids: ids)
         }
+    }
+
+    /// V213 (#5e): Wiederherstellen — Seiten in ihr Dokument, Notizbücher aus dem
+    /// Papierkorb zurück ins Hauptmenü.
+    private func restoreEntries(_ ids: [UUID]) {
+        for id in ids {
+            if entryIsNotebook[id] == true {
+                DocumentLibraryStore.shared.restoreDocumentFromTrash(id: id)
+            } else {
+                PageTrashStore.shared.restore(id: id)
+            }
+        }
+        reloadItems()
+        refreshSelectionChrome()
+    }
+
+    /// V213 (#5e): Endgültig löschen — Seiten aus dem Seiten-Papierkorb, Notizbücher
+    /// komplett (Dateien + Manifest + Reste).
+    private func purgeEntries(_ ids: [UUID]) {
+        let pageIDs = ids.filter { entryIsNotebook[$0] != true }
+        let docIDs = ids.filter { entryIsNotebook[$0] == true }
+        if !pageIDs.isEmpty { PageTrashStore.shared.purge(ids: pageIDs) }
+        for id in docIDs { DocumentLibraryStore.shared.purgeDocumentPermanently(id: id) }
+        reloadItems()
+        refreshSelectionChrome()
     }
 
     /// „Bewegen öffnet das Bewegen Fenster mit ‚1 gelöschte Seite'".
@@ -270,9 +333,7 @@ final class TrashWindowView: UIView {
 
     private func confirmPurge(ids: [UUID]) {
         guard let host = hostViewController() else {
-            for id in ids { PageTrashStore.shared.purge(ids: [id]) }
-            reloadItems()
-            refreshSelectionChrome()
+            purgeEntries(ids)
             return
         }
         let alert = UIAlertController(
@@ -281,9 +342,7 @@ final class TrashWindowView: UIView {
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
         alert.addAction(UIAlertAction(title: "Endgültig löschen", style: .destructive) { [weak self] _ in
-            PageTrashStore.shared.purge(ids: ids)
-            self?.reloadItems()
-            self?.refreshSelectionChrome()
+            self?.purgeEntries(ids)
         })
         host.present(alert, animated: true)
     }
@@ -309,23 +368,31 @@ final class TrashWindowView: UIView {
         panel.frame = bounds
         panelClip.frame = bounds
 
-        let headerH: CGFloat = 56
+        // V213 (#5c): „auswählen klappt nicht" — die Settings-Glas-Buttons (oben links
+        // Zurück, oben rechts Kreuz) liegen ÜBER diesem View (`frame = bounds`) und
+        // fraßen die Taps auf den Auswahl-Button. Die Aktions-Zeile liegt jetzt UNTER
+        // dem Settings-Header; „die Optionen … oben neben ihm" = direkt NEBEN dem
+        // Auswahl-Button wie im Hauptmenü.
+        let headerH: CGFloat = 62
         headerBar.frame = CGRect(x: 0, y: 0, width: panelW, height: headerH)
-        selectButton.frame = CGRect(x: panelW - 14 - 110, y: (headerH - 38) * 0.5,
-                                    width: 110, height: 38)
-        doneButton.frame = CGRect(x: 14, y: (headerH - 38) * 0.5, width: 90, height: 38)
         headerDivider.frame = CGRect(x: 0, y: headerH, width: panelW,
                                      height: 1.0 / max(1, traitCollection.displayScale))
-
-        let barH: CGFloat = selectionBar.isHidden ? 0 : 64
-        gridScroll.frame = CGRect(x: 0, y: headerH + 1, width: panelW,
-                                  height: panelH - headerH - 1 - barH)
-        selectionBar.frame = CGRect(x: 0, y: panelH - barH, width: panelW, height: barH)
-        let btnW = panelW / 3
+        let rowY = headerH + 10
+        let selW = max(84, selectButton.preferredWidth)
+        selectButton.frame = CGRect(x: 14, y: rowY, width: selW, height: 42)
+        doneButton.frame = CGRect(x: panelW - 14 - 90, y: rowY, width: 90, height: 42)
+        let optX = 14 + selW + 10
+        let barH: CGFloat = 42
+        let barW = max(60, (selectionMode ? panelW - 14 - 100 : panelW - 14) - optX)
+        selectionBar.frame = CGRect(x: optX, y: rowY, width: barW, height: barH)
+        let btnW = selectionBar.bounds.width / 3
         restoreButton.frame = CGRect(x: 0, y: 0, width: btnW, height: barH)
         moveButton.frame = CGRect(x: btnW, y: 0, width: btnW, height: barH)
         purgeButton.frame = CGRect(x: btnW * 2, y: 0, width: btnW, height: barH)
-        emptyLabel.frame = CGRect(x: 0, y: headerH + 40, width: panelW, height: 30)
+        let gridY = rowY + 42 + 12
+        gridScroll.frame = CGRect(x: 0, y: gridY, width: panelW,
+                                  height: max(60, panelH - gridY))
+        emptyLabel.frame = CGRect(x: 0, y: gridY + 30, width: panelW, height: 30)
 
         // Raster: so viele Spalten wie passen.
         let pad: CGFloat = 18
@@ -334,16 +401,15 @@ final class TrashWindowView: UIView {
         let cols = max(1, Int((availW + spacing) / (Self.cardW + spacing)))
         let cellW = floor((availW - spacing * CGFloat(cols - 1)) / CGFloat(cols))
         let cellH = Self.cardPreviewH + 34
-        let items = PageTrashStore.shared.sortedItems
-        for (i, item) in items.enumerated() {
-            guard let card = itemCards[item.id] else { continue }
+        for (i, entryID) in entryOrder.enumerated() {
+            guard let card = itemCards[entryID] else { continue }
             let col = i % cols
             let row = i / cols
             card.frame = CGRect(x: pad + CGFloat(col) * (cellW + spacing),
                                 y: pad + CGFloat(row) * (cellH + spacing),
                                 width: cellW, height: cellH)
         }
-        let rows = ceil(CGFloat(items.count) / CGFloat(cols))
+        let rows = ceil(CGFloat(entryOrder.count) / CGFloat(cols))
         gridScroll.contentSize = CGSize(width: panelW, height: pad * 2 + rows * (cellH + spacing))
     }
 }
@@ -360,9 +426,37 @@ final class TrashItemCard: UIControl {
     private let checkBadge = UIView()
     private let checkGlyph = UIImageView()
 
+    /// V213 (#5e): Notizbuch-Karte — Vorschau asynchron über den Bibliotheks-Thumbnail.
+    init(notebook: HomeDocumentItem) {
+        itemID = notebook.id
+        super.init(frame: .zero)
+        commonCardSetup()
+        nameLabel.text = notebook.name
+        DocumentLibraryStore.shared.loadThumbnail(for: notebook) { [weak self] _, img in
+            self?.previewImage.image = img
+        }
+    }
+
     init(item: TrashPageItem) {
         itemID = item.id
         super.init(frame: .zero)
+        commonCardSetup()
+        nameLabel.text = item.name
+
+        // Vorschau asynchron rendern (Vorlage + Ink) — wie die Notizbuch-Thumbnails.
+        let strokes = item.page.strokes
+        let template = item.page.template
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let img = PassivePageRenderer.render(strokes: strokes, template: template,
+                                                 pixelSize: CGSize(width: 300, height: 224),
+                                                 includeTemplate: true)
+            DispatchQueue.main.async {
+                self?.previewImage.image = img
+            }
+        }
+    }
+
+    private func commonCardSetup() {
         previewBox.backgroundColor = UIColor.black.withAlphaComponent(0.05)
         previewBox.layer.cornerRadius = 10
         previewBox.layer.cornerCurve = .continuous
@@ -372,7 +466,6 @@ final class TrashItemCard: UIControl {
         previewImage.contentMode = .scaleAspectFill
         previewImage.clipsToBounds = true
         previewBox.addSubview(previewImage)
-        nameLabel.text = item.name
         nameLabel.font = AppTheme.futuraMedium(11)
         nameLabel.textColor = AppTheme.ink
         nameLabel.textAlignment = .center
@@ -389,18 +482,6 @@ final class TrashItemCard: UIControl {
         checkGlyph.contentMode = .scaleAspectFit
         checkBadge.addSubview(checkGlyph)
         addTarget(self, action: #selector(tapped), for: .touchUpInside)
-
-        // Vorschau asynchron rendern (Vorlage + Ink) — wie die Notizbuch-Thumbnails.
-        let strokes = item.page.strokes
-        let template = item.page.template
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let img = PassivePageRenderer.render(strokes: strokes, template: template,
-                                                 pixelSize: CGSize(width: 300, height: 224),
-                                                 includeTemplate: true)
-            DispatchQueue.main.async {
-                self?.previewImage.image = img
-            }
-        }
     }
 
     required init?(coder: NSCoder) { return nil }
@@ -444,41 +525,67 @@ final class TrashActionPopup: UIView {
     var onPurge: (() -> Void)?
 
     private let card = UIView()
+    private let arrow = UIView()
     private let summaryLabel = UILabel()
+    private let sourceRect: CGRect
+    private let showsMove: Bool
+    private var rowButtons: [UIButton] = []
 
-    init(count: Int) {
+    /// V213 (#5b): Sprechblase AN der Karte — kein „Fenster im Fenster in der Mitte",
+    /// kein Vollflächen-Dimmen; Tippen daneben schließt (wie die anderen Popovers).
+    init(count: Int, showsMove: Bool, sourceRect: CGRect) {
+        self.sourceRect = sourceRect
+        self.showsMove = showsMove
         super.init(frame: .zero)
-        backgroundColor = UIColor.black.withAlphaComponent(0.22)
+        backgroundColor = .clear
         card.backgroundColor = AppTheme.surface
-        card.layer.cornerRadius = 18
+        card.layer.cornerRadius = 16
         card.layer.cornerCurve = .continuous
+        card.layer.borderWidth = 1
+        card.layer.borderColor = AppTheme.border.cgColor
         card.layer.shadowColor = UIColor.black.cgColor
-        card.layer.shadowOpacity = 0.22
-        card.layer.shadowRadius = 24
-        card.layer.shadowOffset = CGSize(width: 0, height: 10)
+        card.layer.shadowOpacity = 0.18
+        card.layer.shadowRadius = 18
+        card.layer.shadowOffset = CGSize(width: 0, height: 8)
         addSubview(card)
+        arrow.backgroundColor = AppTheme.surface
+        arrow.layer.borderWidth = 1
+        arrow.layer.borderColor = AppTheme.border.cgColor
+        addSubview(arrow)
         summaryLabel.text = count == 1 ? "1 gelöschte Seite" : "\(count) gelöschte Seiten"
         summaryLabel.font = AppTheme.futuraDemi(13)
         summaryLabel.textColor = AppTheme.muted
         summaryLabel.textAlignment = .center
         card.addSubview(summaryLabel)
-        for (title, icon, color, tag) in [
+        var rows: [(String, String, UIColor, Int)] = [
             ("Wiederherstellen", "B03ArrowLeftBlack", AppTheme.ink, 1),
-            ("Bewegen", "B04MoveBookGreen", AppTheme.ink, 2),
-            ("Endgültig löschen", "G08DeleteRed", UIColor.systemRed, 3),
-        ] as [(String, String, UIColor, Int)] {
+        ]
+        if showsMove {
+            rows.append(("Bewegen", "B04MoveBookGreen", AppTheme.ink, 2))
+        }
+        rows.append(("Endgültig löschen", "G08DeleteRed", UIColor.systemRed, 3))
+        for (title, icon, color, tag) in rows {
             let row = UIButton(type: .system)
             row.tag = tag
             row.setTitle("  \(title)", for: .normal)
             row.titleLabel?.font = AppTheme.futuraDemi(14)
             row.setTitleColor(color, for: .normal)
             row.contentHorizontalAlignment = .leading
-            if let img = BlattwerkArtwork.fixed(icon, traits: traitCollection) {
+            // V213 (#5a): Icons 22 pt aspektgetreu (vorher naturgroß/gestreckt).
+            if let raw = BlattwerkArtwork.fixed(icon, traits: traitCollection) {
+                let img = UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { _ in
+                    raw.draw(in: CGRect(x: 0, y: 0, width: 22, height: 22))
+                }.withRenderingMode(.alwaysOriginal)
                 row.setImage(img, for: .normal)
             }
+            row.imageView?.contentMode = .scaleAspectFit
             row.addTarget(self, action: #selector(rowTapped(_:)), for: .touchUpInside)
             card.addSubview(row)
+            rowButtons.append(row)
         }
+        let tap = UITapGestureRecognizer(target: self, action: #selector(backdropTapped(_:)))
+        tap.cancelsTouchesInView = false
+        addGestureRecognizer(tap)
     }
 
     required init?(coder: NSCoder) { return nil }
@@ -503,6 +610,11 @@ final class TrashActionPopup: UIView {
         })
     }
 
+    @objc private func backdropTapped(_ g: UITapGestureRecognizer) {
+        let p = g.location(in: self)
+        if !card.frame.contains(p) { dismissSelf() }
+    }
+
     @objc private func rowTapped(_ sender: UIButton) {
         switch sender.tag {
         case 1: onRestore?()
@@ -513,17 +625,46 @@ final class TrashActionPopup: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let cardW: CGFloat = 300
-        let rowH: CGFloat = 52
-        let cardH: CGFloat = 44 + rowH * 3 + 12
-        card.frame = CGRect(x: (bounds.width - cardW) * 0.5, y: (bounds.height - cardH) * 0.5,
-                            width: cardW, height: cardH)
-        summaryLabel.frame = CGRect(x: 16, y: 10, width: cardW - 32, height: 28)
-        var y: CGFloat = 44
-        for case let row as UIButton in card.subviews {
-            row.frame = CGRect(x: 18, y: y, width: cardW - 36, height: rowH)
-            y += rowH
+        let cardW: CGFloat = 252
+        let rowH: CGFloat = 48
+        let cardH: CGFloat = 44 + rowH * CGFloat(rowButtons.count) + 8
+        // Unter die Karte, sonst darüber; auf die Karte zentriert, an die Ränder geklemmt.
+        var y = sourceRect.maxY + 12
+        var arrowOnTop = true
+        if y + cardH > bounds.height - 12 {
+            y = sourceRect.minY - cardH - 12
+            arrowOnTop = false
         }
+        y = max(12, y)
+        let x = min(max(12, sourceRect.midX - cardW / 2), max(12, bounds.width - cardW - 12))
+        card.frame = CGRect(x: x, y: y, width: cardW, height: cardH)
+        summaryLabel.frame = CGRect(x: 16, y: 10, width: cardW - 32, height: 28)
+        var ry: CGFloat = 44
+        for row in rowButtons {
+            row.frame = CGRect(x: 18, y: ry, width: cardW - 36, height: rowH)
+            ry += rowH
+        }
+        // Pfeil zeigt zur Quell-Karte (Wunschform aus der Eckenmaske geschnitten).
+        let arrowW: CGFloat = 18
+        let arrowH: CGFloat = 9
+        let ax = min(max(x + 18, sourceRect.midX - arrowW / 2), x + cardW - arrowW - 18)
+        let ay = arrowOnTop ? y - arrowH + 1 : y + cardH - 1
+        arrow.frame = CGRect(x: ax, y: ay, width: arrowW, height: arrowH)
+        let mask = CAShapeLayer()
+        let path = UIBezierPath()
+        if arrowOnTop {
+            path.move(to: CGPoint(x: 0, y: arrowH))
+            path.addLine(to: CGPoint(x: arrowW / 2, y: 0))
+            path.addLine(to: CGPoint(x: arrowW, y: arrowH))
+        } else {
+            path.move(to: CGPoint(x: 0, y: 0))
+            path.addLine(to: CGPoint(x: arrowW / 2, y: arrowH))
+            path.addLine(to: CGPoint(x: arrowW, y: 0))
+        }
+        path.close()
+        mask.path = path.cgPath
+        mask.fillColor = UIColor.white.cgColor
+        arrow.layer.mask = mask
     }
 }
 

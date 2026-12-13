@@ -1,11 +1,12 @@
 import UIKit
+import WebKit
 
 // V206 (#10): Weltkugel-Fenster. DESIGN APP-FREMD — bewusst KEIN GoodNotes-Look:
 // leeres dunkelgraues, quadratisches/eckiges Fenster (KEIN cornerRadius), sehr leichter
 // transparent-weißer Rand, ganz leichter kurzer Schatten. Kein Liquid Glass am ✕.
 // Z-Index: über ALLES. Harte Ausnahme: die Lasso-Bar und die Apple-Pencil-Squeeze-Bar
 // dürfen darüber liegen (sie leben in NotebookView — dokumentierte Ausnahme).
-final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
+final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDelegate {
 
     static let defaultSize = CGSize(width: 360, height: 300)
     private static let minSize = CGSize(width: 220, height: 170)
@@ -19,6 +20,17 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
     /// V211 (#5): Feld-Tap → überblendete, erstmal LEERE Detail-Seite mit Rück-Button
     /// oben links (Design wie der ✕-Button, KEIN Liquid Glass).
     private let detailView = UIView()
+    // V213 (#4): YouTube-Block der Detail-Seite — „Füge den Link ein, um das Video zu
+    // schauen:" + Textbox + „Abspielen" + eingebetteter Player (WKWebView).
+    private let videoPromptLabel = UILabel()
+    private let videoLinkField = UITextField()
+    private let playButton = UIButton(type: .system)
+    private let playerView = WKWebView(frame: .zero, configuration: {
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        return cfg
+    }())
     private let backButton = UIButton(type: .system)
     private var detailVisible = false
     private let closeButton = UIButton(type: .system)
@@ -78,6 +90,44 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
         backButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         backButton.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
         detailView.addSubview(backButton)
+
+        // V213 (#4): YouTube-Kram — Optik im dunklen, eckigen Weltkugel-Stil.
+        videoPromptLabel.text = "Füge den Link ein, um das Video zu schauen:"
+        videoPromptLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .medium)
+        videoPromptLabel.textColor = UIColor.white.withAlphaComponent(0.85)
+        videoPromptLabel.numberOfLines = 2
+        videoPromptLabel.isHidden = true
+        detailView.addSubview(videoPromptLabel)
+
+        videoLinkField.placeholder = "https://www.youtube.com/watch?v=..."
+        videoLinkField.font = UIFont.systemFont(ofSize: 13)
+        videoLinkField.textColor = .white
+        videoLinkField.backgroundColor = UIColor.white.withAlphaComponent(0.07)
+        videoLinkField.layer.borderWidth = 1
+        videoLinkField.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        videoLinkField.keyboardType = .URL
+        videoLinkField.autocapitalizationType = .none
+        videoLinkField.autocorrectionType = .no
+        videoLinkField.returnKeyType = .done
+        videoLinkField.delegate = self
+        videoLinkField.isHidden = true
+        detailView.addSubview(videoLinkField)
+
+        playButton.setTitle("Abspielen", for: .normal)
+        playButton.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        playButton.setTitleColor(UIColor.white.withAlphaComponent(0.9), for: .normal)
+        playButton.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        playButton.layer.borderWidth = 1
+        playButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        playButton.addTarget(self, action: #selector(playTapped), for: .touchUpInside)
+        playButton.isHidden = true
+        detailView.addSubview(playButton)
+
+        playerView.backgroundColor = .black
+        playerView.isOpaque = false
+        playerView.scrollView.isScrollEnabled = false
+        playerView.isHidden = true
+        detailView.addSubview(playerView)
 
         // ✕ oben rechts — quadratisch, weiß-transparenter Klick-Hintergrund, KEIN Glass.
         closeButton.setTitle("✕", for: .normal)
@@ -214,6 +264,81 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
         detailView.frame = CGRect(x: 0, y: 0, width: w, height: h)
         let backSide: CGFloat = 30
         backButton.frame = CGRect(x: 8, y: 8, width: backSide, height: backSide)
+        // V213 (#4): YouTube-Block — Prompt, Textbox, „Abspielen", darunter der Player.
+        let pad: CGFloat = 14
+        var y: CGFloat = 8 + backSide + 14
+        videoPromptLabel.frame = CGRect(x: pad, y: y, width: w - pad * 2, height: 38)
+        y += 38 + 10
+        videoLinkField.frame = CGRect(x: pad, y: y, width: w - pad * 2, height: 38)
+        y += 38 + 10
+        playButton.frame = CGRect(x: pad, y: y, width: 132, height: 36)
+        y += 36 + 12
+        playerView.frame = CGRect(x: pad, y: y, width: w - pad * 2,
+                                  height: max(0, h - y - pad))
+    }
+
+    // MARK: - V213 (#4): YouTube-Wiedergabe im Weltkugel-Fenster
+
+    @objc private func playTapped() {
+        guard let text = videoLinkField.text, !text.trimmingCharacters(in: .whitespaces).isEmpty,
+              let videoID = Self.youtubeVideoID(from: text) else {
+            // Ungültiger Link — Feld kurz visuell anmahnen.
+            UIView.animate(withDuration: 0.09, animations: {
+                self.videoLinkField.layer.borderColor = UIColor.systemRed.cgColor
+            }) { _ in
+                UIView.animate(withDuration: 0.3) {
+                    self.videoLinkField.layer.borderColor =
+                        UIColor.white.withAlphaComponent(0.22).cgColor
+                }
+            }
+            return
+        }
+        videoLinkField.resignFirstResponder()
+        // „dass das YouTube Video im Weltkugel Fenster abspielt" — eingebetteter
+        // YouTube-Player (nocookie) inline im Fenster.
+        let html = "<html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no\"></head>"
+            + "<body style=\"margin:0;background:#000;overflow:hidden\">"
+            + "<iframe style=\"position:absolute;inset:0;width:100%;height:100%;border:0\""
+            + " src=\"https://www.youtube-nocookie.com/embed/\(videoID)?playsinline=1&autoplay=1&rel=0\""
+            + " allow=\"autoplay; encrypted-media; picture-in-picture\" allowfullscreen></iframe>"
+            + "</body></html>"
+        playerView.isHidden = false
+        playerView.loadHTMLString(html, baseURL: nil)
+        setNeedsLayout()
+    }
+
+    /// YouTube-Video-ID aus allen gängigen Link-Formen (watch?v=, youtu.be/, shorts/, embed/).
+    static func youtubeVideoID(from text: String) -> String? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: t), let host = url.host?.lowercased() else { return nil }
+        if host.contains("youtu.be") {
+            let id = url.lastPathComponent
+            return (10...12).contains(id.count) ? id : nil
+        }
+        if host.contains("youtube.com") || host.contains("youtube-nocookie.com") {
+            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                if let v = comps.queryItems?.first(where: { $0.name == "v" })?.value,
+                   (6...15).contains(v.count) {
+                    return v
+                }
+                let parts = url.pathComponents.filter { $0 != "/" }
+                if let idx = parts.firstIndex(of: "embed"), idx + 1 < parts.count {
+                    return parts[idx + 1]
+                }
+                if let idx = parts.firstIndex(of: "shorts"), idx + 1 < parts.count {
+                    return parts[idx + 1]
+                }
+                if let idx = parts.firstIndex(of: "live"), idx + 1 < parts.count {
+                    return parts[idx + 1]
+                }
+            }
+        }
+        return nil
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        return true
     }
 
     // MARK: - Detail-Seite (V211 #5): Überblenden + Zurück
@@ -223,6 +348,16 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
         detailVisible = true
         detailView.isHidden = false
         detailView.accessibilityLabel = title
+        // V213 (#4): nur die YouTube-Detail-Seite zeigt Link + Abspielen + Player.
+        let isVideo = (title == "YouTube")
+        videoPromptLabel.isHidden = !isVideo
+        videoLinkField.isHidden = !isVideo
+        playButton.isHidden = !isVideo
+        if !isVideo {
+            playerView.isHidden = true
+            playerView.loadHTMLString("", baseURL: nil)
+        }
+        setNeedsLayout()
         UIView.animate(withDuration: 0.22, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseInOut]) {
             self.gridScroll.alpha = 0
@@ -234,6 +369,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate {
 
     @objc private func backTapped() {
         guard detailVisible else { return }
+        // V213 (#4): Wiedergabe beim Verlassen stoppen.
+        playerView.loadHTMLString("", baseURL: nil)
+        playerView.isHidden = true
         detailVisible = false
         gridScroll.isHidden = false
         UIView.animate(withDuration: 0.22, delay: 0,

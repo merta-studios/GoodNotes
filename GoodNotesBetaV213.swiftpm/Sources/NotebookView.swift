@@ -2835,12 +2835,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         customScrollIndicator.layer.cornerCurve = .continuous
         customScrollIndicator.alpha = 0
         customScrollIndicator.isHidden = true
+        // V213 (#1): Griff-Fläche 28 pt breit am rechten Rand — der 4-pt-Thumb selbst war
+        // „unzuverlässig zu erwischen". Der Pan hängt am durchsichtigen Streifen, der Thumb
+        // liegt DARÜBER (gleiche Z-Reihenfolge wie bisher).
+        customIndicatorHitStrip.backgroundColor = UIColor.white.withAlphaComponent(0.01)
+        customIndicatorHitStrip.isHidden = true
+        addSubview(customIndicatorHitStrip)
         addSubview(customScrollIndicator)
         let indPan = UIPanGestureRecognizer(target: self, action: #selector(handleCustomIndicatorPan(_:)))
         indPan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
                                     NSNumber(value: UITouch.TouchType.indirect.rawValue)]
         indPan.cancelsTouchesInView = true
-        customScrollIndicator.addGestureRecognizer(indPan)
+        customIndicatorHitStrip.addGestureRecognizer(indPan)
         customIndicatorPan = indPan
         fingerScrollView.delaysContentTouches = false
         fingerScrollView.clipsToBounds = true
@@ -6087,9 +6093,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let topY: CGFloat = isTopBarsHidden
             ? (resolvedStatusInset() + 44)
             : (dockCenter(.top).y - barHeight / 2)
-        // V212 (#2): die linke Schienen-Ecke darf den linken Schulter-Fuß (r = 23 am
-        // Bildschirmrand) nie erreichen — sonst frisst die grüne Fläche dort den Rahmen.
-        let railX = max(workspaceLeft + 12, barCornerRadius + 6)
+        // V213 (#2): „gib ihr exakt den Rand Abstand wie den Zeit Messer" — der
+        // Zeitmesser (TimerBar) sitzt mit 14 pt Rand am Bildschirmrand
+        // (`canonicalTimerBarFrame`: `bounds.width - 14`); die Rückgängig-Zeile bekommt
+        // GENAU dieselbe Randweite (V212s 18 pt waren „zu weit rechts").
+        let railX = workspaceLeft + 14
         let rail = CGRect(x: railX, y: topY,
                           width: historyWidth, height: barHeight)
         let historyButtonWidth: CGFloat = 44
@@ -14155,7 +14163,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// and Text earlier based on their true full horizontal widths, while keeping Eraser,
     /// Objects, Images, Forms, Notes, Laser, Tables, and Lasso thresholds unchanged).
     private var isCompactStickyBar3: Bool {
-        let historyRight = workspaceLeft + 12 + 2 * barHeight
+        let historyRight = workspaceLeft + 14 + 2 * barHeight
         let availableRight = (bounds.width - 12) - (historyRight + 12)
         let requiredWidth: CGFloat
         if preparedTool == .text {
@@ -14454,7 +14462,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// den oberen Ecken und frisst dort den grauen Rahmen („kein grauer Rand in der
     /// Abrundung" + „zu viel Abrundung" = die Schulter-Optik).
     private func maxTopDockVisibleWidth() -> CGFloat {
-        let historyRight = workspaceLeft + 12 + 2 * barHeight
+        let historyRight = workspaceLeft + 14 + 2 * barHeight
         let margin = barCornerRadius + 6
         return max(180, bounds.width - (historyRight + 12) - margin)
     }
@@ -14481,7 +14489,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // unter Bar 2s Schulter-Füßen (grüne Fläche fraß den Rahmen in der Abrundung).
             let margin = barCornerRadius + 6
             let barW = min(dockSize(for: .top).width, maxTopDockVisibleWidth())
-            let historyRight = workspaceLeft + 12 + 2 * barHeight
+            let historyRight = workspaceLeft + 14 + 2 * barHeight
             let minX = historyRight + 12 + barW * 0.5
             let maxX = max(minX, bounds.maxX - margin - barW * 0.5)
             let targetX = min(maxX, max(minX, workspaceMidX))
@@ -19530,6 +19538,91 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// V105 (#22) / V108 (#6): Inserts one or more pages at `.beforeCurrent`, `.afterCurrent`, or `.lastPage`,
     /// keeping undo stacks & existing page offsets coherent, then smoothly scrolls to the first inserted page!
+    // MARK: - V213 (#3): Share-Import des Import-Fensters — bestehende Systeme
+
+    /// Importierbare Seiten aus der Share-Quelle: PDF → die bestehende Raster-Pipeline
+    /// (`renderAllPDFPages`), Bilder/Ordner → `.importedImage`-Seiten (wie der Clipboard-
+    /// und File-Import). „Beachte dass das importieren wie die bisherigen Systeme auch
+    /// funktionieren muss" — hier wird NICHTS neu erfunden.
+    static func shareImportPages(from url: URL) -> [NotebookPage] {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return [] }
+        if isDir.boolValue {
+            let urls = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
+            let exts = ["jpg", "jpeg", "png", "heic", "webp", "bmp", "tiff"]
+            var pages: [NotebookPage] = []
+            for u in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+            where exts.contains(u.pathExtension.lowercased()) {
+                if let img = UIImage(contentsOfFile: u.path) {
+                    pages.append(NotebookPage(strokes: [], template: .importedImage(from: img)))
+                }
+            }
+            return pages
+        }
+        if url.pathExtension.lowercased() == "pdf" {
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else { return [] }
+            return renderAllPDFPages(fromData: data)
+        }
+        guard let img = UIImage(contentsOfFile: url.path) else { return [] }
+        return [NotebookPage(strokes: [], template: .importedImage(from: img))]
+    }
+
+    /// Einzelbild für „Als Bild einfügen" — Bilddatei direkt, PDF über die bestehende
+    /// Raster-Pipeline (erste Seite aus dem Template-Asset-Cache).
+    static func shareImportImage(from url: URL) -> UIImage? {
+        if url.pathExtension.lowercased() == "pdf" {
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+            let pages = renderAllPDFPages(fromData: data)
+            guard let first = pages.first, let imgID = first.template.importedImageID else { return nil }
+            return PageTemplateImageCache.shared.image(for: imgID)
+        }
+        return UIImage(contentsOfFile: url.path)
+    }
+
+    /// V213 (#3): Ausführung des grünen Import-Buttons.
+    /// - „Als Bild einfügen": Bild wie im Bild-Tool mittig in passender Größe
+    ///   (`insertCanvasImage`) + automatisch Lasso „Größe ändern" (das Image-Tool selbst
+    ///   wählt Modus/Selektion) — „Es wird im Lasso Größe ändern Modus ausgewählt".
+    /// - „Als neue Seite einfügen": `insertNewPages` an der gewählten Position +
+    ///   automatisch dorthin rutschen („falls man sie noch nicht anfokussiert hat").
+    /// - „Dokument auswählen": Seiten ANS ENDE des Ziel-Dokuments („auf die letzte
+    ///   Seite"), dann öffnet sich das Dokument und springt zur ersten importierten Seite.
+    func performShareImport(shareURL: URL, targetDocumentID: UUID?, asImage: Bool,
+                            position: PageInsertPosition,
+                            completion: @escaping (Bool) -> Void) {
+        let url = shareURL
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let pages = Self.shareImportPages(from: url)
+            let image = asImage ? Self.shareImportImage(from: url) : nil
+            DispatchQueue.main.async {
+                guard let self else { completion(false); return }
+                if asImage {
+                    guard let image else { completion(false); return }
+                    self.insertCanvasImage(image, atScreenPoint: self.imageInsertionAnchorScreenPoint())
+                    completion(true)
+                    return
+                }
+                guard !pages.isEmpty else { completion(false); return }
+                if let target = targetDocumentID, target != self.activeDocumentID {
+                    DocumentLibraryStore.shared.appendPages(
+                        pages, toDocumentID: target, sourceWindowID: UUID()
+                    ) { firstIdx, _ in
+                        self.openDocument(id: target) {
+                            if let firstIdx, self.pages.indices.contains(firstIdx) {
+                                self.switchActivePage(to: firstIdx, scrollToVisible: true)
+                            }
+                            completion(true)
+                        }
+                    }
+                } else {
+                    self.insertNewPages(pages, at: position)
+                    completion(true)
+                }
+            }
+        }
+    }
+
     private func insertNewPages(_ newPages: [NotebookPage], at position: PageInsertPosition) {
         guard !newPages.isEmpty else { return }
         // Stop the independent frame driver before changing page arrays and
@@ -20046,7 +20139,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let desiredPixelW = max(targetRect.width * zoom, 360) * contentScaleFactor
             let fullBucket = PageRenderCache.bucketWidth(forPixelWidth: desiredPixelW)
             let previewBucket = min(fullBucket, 1280)
-            let bucket = directVisibleRange.contains(idx) ? fullBucket : previewBucket
+            // V213 (#1): „lädt beim scrollen nicht die Seiten" — während schneller Fahrt
+            // (Finger/Scrollbar/Deceleration) überall kleine Buckets (sofort sichtbar),
+            // erst im Ruhezustand die Full-Res-Buckets. Der Ruhe-Upgrade läuft über
+            // `indicatorSyncTick` (forceRefresh) nach Bewegungsende.
+            let fastMotion = customIndicatorPressed || fingerScrollView.isTracking ||
+                fingerScrollView.isDragging || fingerScrollView.isDecelerating
+            if fastMotion { needsFullResUpgradeAfterMotion = true }
+            let bucket = (!fastMotion && directVisibleRange.contains(idx)) ? fullBucket : previewBucket
 
             if !forceRefresh && slot.pageIndex == idx && slot.renderedRevision == rev &&
                slot.renderedBucketWidth >= bucket && slot.imageView.image != nil {
@@ -21078,6 +21178,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // Rand des Blattes. Native-Indikator raus („greift manchmal nicht und flackert und
     // ist nicht schön"). Dicker-bei-Gedrückt-Halten BLEIBT („wehe").
     private let customScrollIndicator = UIView()
+    /// V213 (#1): 28-pt-Griffzone am rechten Rand (Pan-Ziel), Thumb darüber.
+    private let customIndicatorHitStrip = UIView()
+    /// V213 (#1): nach schneller Fahrt Full-Res-Upgrade der Seiten-Buckets im Stand.
+    private var needsFullResUpgradeAfterMotion = false
+    /// V213 (#1): Display-Link — Thumb-Position JEDS Frame (auch bei eigener Motion,
+    /// wo `scrollViewDidScroll` nicht feuert = „aktualisiert nur alle halbe Sekunden").
+    private var indicatorDisplayLink: CADisplayLink?
     private var customIndicatorPan: UIPanGestureRecognizer?
     private var customIndicatorPressed = false
     private var customIndicatorDragStartOffsetY: CGFloat = 0
@@ -21119,6 +21226,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if customScrollIndicator.alpha < 0.02 {
                 UIView.animate(withDuration: 0.18) { self.customScrollIndicator.alpha = 1 }
             }
+            // V213 (#1): Position läuft über den Display-Link — der alte 0,4-s-Flash-
+            // Throttle darf das Layout NICHT mehr drosseln („nur alle halbe Sekunden").
+            ensureIndicatorDisplayLink()
             if !immediate, now - lastScrollIndicatorFlashAt < 0.4 {
                 scheduleIndicatorDeadline()
                 return
@@ -21142,14 +21252,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             return
         }
         customScrollIndicator.isHidden = false
-        let trackInset: CGFloat = 6
-        // V212 (#1): „die scroll bar ist gar nicht mehr sichtbar" — der Track startete
-        // bei y = 6 (VIEW-URSPRUNG) und wanderte damit HINTER die undurchsichtigen
-        // grünen Bars 1/2 oben (barContainer, volle Breite). Jetzt liegt der Track im
-        // SICHTBAREN Blattbereich ZWISCHEN den Content-Insets, exakt wie der native
-        // Indikator.
-        let trackTopInScroll = insetTop + trackInset
-        let trackH = max(40, visibleH - trackInset * 2)
+        customIndicatorHitStrip.isHidden = false
+        // V212 (#1): Track im SICHTBAREN Blattbereich zwischen den Content-Insets (hinter
+        // den opaken Bars war er unsichtbar). V213 (#1): „geht nicht bis zum Sichtbereich
+        // Rand" — trackInset = 0, der Track spannt die VOLLE sichtbare Höhe ein.
+        let trackTopInScroll = insetTop
+        let trackH = max(40, visibleH)
         let thumbH = max(32, floor(trackH * visibleH / contentH))
         let maxOffset = contentH - visibleH
         let offsetProgress = max(0, min(1,
@@ -21161,6 +21269,41 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let y = scroll.frame.minY + thumbYInScroll
         customScrollIndicator.frame = CGRect(x: x, y: y, width: baseW, height: thumbH)
         customScrollIndicator.layer.cornerRadius = baseW * 0.5
+        // Griff-Zone: 28 pt breit, volle Track-Höhe am rechten Rand.
+        customIndicatorHitStrip.frame = CGRect(x: scroll.frame.maxX - 28,
+                                               y: scroll.frame.minY + trackTopInScroll,
+                                               width: 28, height: trackH)
+    }
+
+    /// V213 (#1): Display-Link — Thumb JEDS Frame nachführen (auch während eigener
+    /// Slide-/Glide-Motion, in der kein `scrollViewDidScroll` feuert).
+    private func ensureIndicatorDisplayLink() {
+        guard indicatorDisplayLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(indicatorSyncTick))
+        link.add(to: .main, forMode: .common)
+        indicatorDisplayLink = link
+    }
+
+    private func stopIndicatorDisplayLink() {
+        indicatorDisplayLink?.invalidate()
+        indicatorDisplayLink = nil
+    }
+
+    @objc private func indicatorSyncTick() {
+        if !customScrollIndicator.isHidden {
+            layoutCustomScrollIndicator()
+        }
+        let idle = !customIndicatorPressed && !fingerScrollView.isTracking &&
+            !fingerScrollView.isDragging && !fingerScrollView.isDecelerating
+        if idle && needsFullResUpgradeAfterMotion {
+            // V213 (#1): nach Bewegungsende die schnellen Preview-Buckets auf
+            // Full-Res nachziehen („Seiten laden beim Scrollen" → scharf im Stand).
+            needsFullResUpgradeAfterMotion = false
+            updateVisiblePassivePages(forceRefresh: true)
+        }
+        if idle && customScrollIndicator.alpha < 0.02 {
+            stopIndicatorDisplayLink()
+        }
     }
 
     @objc private func handleCustomIndicatorPan(_ g: UIPanGestureRecognizer) {
@@ -21168,6 +21311,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .began:
             customIndicatorPressed = true
             customIndicatorDragStartOffsetY = fingerScrollView.contentOffset.y
+            // V213 (#1): Seite/Thumb laufen IMMER synchron — Display-Link an.
+            ensureIndicatorDisplayLink()
             UIView.animate(withDuration: 0.18) {
                 self.customScrollIndicator.backgroundColor = UIColor.label.withAlphaComponent(0.55)
             }
@@ -21176,8 +21321,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let scroll = fingerScrollView
             let contentH = scroll.contentSize.height
             let visibleH = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
-            let trackInset: CGFloat = 6
-            let trackH = scroll.bounds.height - trackInset * 2
+            // V213 (#1): Track-Höhe EXAKT wie in layoutCustomScrollIndicator (volle
+            // Sichtbereich-Höhe) — sonst wandert der Thumb beim Ziehen aus der Spur.
+            let trackH = max(40, visibleH)
             let thumbH = customScrollIndicator.frame.height
             let travel = max(1, trackH - thumbH)
             let deltaThumb = g.translation(in: self).y
@@ -36269,7 +36415,7 @@ extension NotebookView: UITextViewDelegate {
             let bar3VisualLen = min(dockSize(for: .right).width, maxSideDockVisibleLength())
             let bar3Top = rightDockCenter.y - bar3VisualLen * 0.5
             if (normalX + width) > (bar3Left - 10) && (canonicalHistory.maxY + 8) > bar3Top {
-                let minLeft = workspaceLeft + 12 + 2 * barHeight + 10
+                let minLeft = workspaceLeft + 14 + 2 * barHeight + 10
                 let shiftedX = max(minLeft, bar3Left - 10 - width)
                 return CGRect(x: shiftedX, y: canonicalHistory.minY,
                               width: width, height: canonicalHistory.height)
