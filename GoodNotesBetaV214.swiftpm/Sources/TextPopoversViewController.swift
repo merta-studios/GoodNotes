@@ -2243,11 +2243,6 @@ final class TextBoxStylePopoverViewController: UIViewController, BubbleHostedPan
         let outgoing = (page == .tabs) ? tabsContentView : settingsView
         let incoming = (next == .tabs) ? tabsContentView : settingsView
         page = next
-        // V214 (#4c): „Papierkorb Zustände werden beim wieder rein gehen nicht
-        // zurückgesetzt" — beim Wiedereintreten Auswahl/Papierkorb-Inhalt zurücksetzen.
-        if next == .trash {
-            trashContentView.resetState()
-        }
         let targetSize = desiredSize(for: next, segment: tabsControl.selectedSegmentIndex)
         let contentTop: CGFloat = (next == .settings) ? 66 : 110
         let targetPageSize = CGSize(width: max(1, targetSize.width - 28),
@@ -7755,6 +7750,9 @@ final class SettingsModalOverlayView: UIView {
     /// — mit Rechts-nach-links-Rutschanimation" — normale Settings-Route.
     @objc private func openTrashWindow(_ sender: RoundedActionButton) {
         onInteraction?(sender, sender.wasPressedByPencil)
+        // V214 (#4c): „Papierkorb Zustände werden beim wieder rein gehen nicht
+        // zurückgesetzt" — beim Wiedereintreten Auswahl/Inhalt zurücksetzen.
+        trashContentView.resetState()
         navigate(to: .trash, forward: true)
     }
 
@@ -7772,7 +7770,14 @@ final class SettingsModalOverlayView: UIView {
         }
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
         alert.addAction(UIAlertAction(title: "Bestätigen", style: .default))
-        present(alert, animated: true)
+        var r: UIResponder? = self
+        while let cur = r {
+            if let vc = cur as? UIViewController {
+                vc.present(alert, animated: true)
+                return
+            }
+            r = cur.next
+        }
     }
 
     @objc private func languageGermanTapped(_ sender: RoundedActionButton) {

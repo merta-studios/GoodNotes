@@ -60,13 +60,13 @@ final class TrashWindowView: UIView {
         closeButton.isHidden = true
 
         // V214 (#4): Liquid-Glass-Buttons überall im Papierkorb.
-        applyLiquidGlass(to: selectButton, title: "Alle auswählen",
-                         imageName: "B04SelectGreen", foreground: AppTheme.ink)
+        Self.applyLiquidGlass(to: selectButton, title: "Alle auswählen",
+                              imageName: "B04SelectGreen", foreground: AppTheme.ink)
         selectButton.addTarget(self, action: #selector(selectTapped), for: .touchUpInside)
         panelClip.addSubview(selectButton)
 
-        applyLiquidGlass(to: doneButton, title: "Fertig",
-                         imageName: nil, foreground: AppTheme.penSelection)
+        Self.applyLiquidGlass(to: doneButton, title: "Fertig",
+                              imageName: nil, foreground: AppTheme.penSelection)
         doneButton.isHidden = true
         doneButton.addTarget(self, action: #selector(doneTapped), for: .touchUpInside)
         panelClip.addSubview(doneButton)
@@ -101,8 +101,8 @@ final class TrashWindowView: UIView {
             // V213 (#5a): Icons 22 pt aspektgetreu; V214 (#4) in Liquid Glass.
             btn.imageView?.contentMode = .scaleAspectFit
             // V214 (#4): „Nichts sind Liquid Glass Buttons" — die Options-Zeile ist Glas.
-            applyLiquidGlass(to: btn, title: title, imageName: icon,
-                             foreground: icon == "G08DeleteRed" ? .systemRed : AppTheme.ink)
+            Self.applyLiquidGlass(to: btn, title: title, imageName: icon,
+                                  foreground: icon == "G08DeleteRed" ? .systemRed : AppTheme.ink)
             btn.addTarget(self, action: #selector(selectionActionTapped(_:)), for: .touchUpInside)
             selectionBar.addSubview(btn)
         }
@@ -119,7 +119,7 @@ final class TrashWindowView: UIView {
     // MARK: - Daten
 
     /// V213 (#5a): Blattwerk-Icons aspektgetreu auf 22 pt (vorher naturgroß = „gedehnt").
-    private func trashIcon(_ name: String) -> UIImage? {
+    private static func trashIcon(_ name: String) -> UIImage? {
         guard let raw = BlattwerkArtwork.fixed(name, traits: traitCollection) else { return nil }
         return UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { _ in
             raw.draw(in: CGRect(x: 0, y: 0, width: 22, height: 22))
@@ -178,7 +178,7 @@ final class TrashWindowView: UIView {
     /// GlassCloseButton) mit Blattwerk-Icon (22 pt) + Titel.
     static func applyLiquidGlass(to button: UIButton, title: String, imageName: String?,
                                  foreground: UIColor) {
-        var img: UIImage? = imageName.flatMap { trashIcon($0) }
+        var img: UIImage? = imageName.flatMap { TrashWindowView.trashIcon($0) }
         if img == nil, let name = imageName, let sys = UIImage(systemName: name) {
             img = sys
         }
