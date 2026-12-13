@@ -353,17 +353,16 @@ final class TrashWindowView: UIView {
         // (Ordner-Auswahl wie im Home-Bewegen-Fenster).
         let notebookIDs = ids.filter { entryIsNotebook[$0] == true }
         if notebookIDs.count == ids.count {
-            let modal = HomeMoveModalOverlay(mode: .notebooks(
-                ids: notebookIDs, folderID: nil,
-                singleItemName: notebookIDs.count == 1 ? "1 Notizbuch"
-                    : "\(notebookIDs.count) Notizbücher"))
+            let modal = HomeMoveModalOverlay(mode: .libraryItems(
+                folderIDs: [], documentIDs: Set(notebookIDs)))
             modal.frame = bounds
-            modal.onConfirmMoveNotebooks = { [weak self, weak modal] targetFolderID in
+            modal.onConfirmMoveItems = { [weak self, weak modal] targetFolderID in
                 modal?.dismissAnimated {
                     for id in notebookIDs {
                         DocumentLibraryStore.shared.restoreDocumentFromTrash(id: id)
                     }
-                    DocumentLibraryStore.shared.moveDocuments(notebookIDs, to: targetFolderID)
+                    DocumentLibraryStore.shared.moveDocuments(Set(notebookIDs),
+                                                             toParent: targetFolderID)
                     self?.reloadItems()
                     self?.refreshSelectionChrome()
                 }
@@ -495,7 +494,7 @@ final class TrashItemCard: UIControl {
     private let nameLabel = UILabel()
     // V215 (#5): „Ankreuzen wie typische App-Checks" — der app-typische
     // SelectionCircleBadge (wie im Papier-/Umschlag-Fenster), kein eigener Badge.
-    private let checkCircle = SelectionCircleBadge(style: .appTypicalCheck)
+    private let checkCircle = SelectionCircleBadge()
 
     /// V213 (#5e): Notizbuch-Karte — Vorschau asynchron über den Bibliotheks-Thumbnail.
     init(notebook: HomeDocumentItem) {
@@ -562,9 +561,9 @@ final class TrashItemCard: UIControl {
     required init?(coder: NSCoder) { return nil }
 
     func setSelectionVisible(_ visible: Bool, selected: Bool) {
+        // V215 (#5): app-typischer Check — SelectionCircleBadge wie im Papierfenster.
         checkCircle.isHidden = !visible
-        checkBadge.backgroundColor = selected ? AppTheme.penSelection : UIColor.black.withAlphaComponent(0.18)
-        checkGlyph.isHidden = !selected
+        checkCircle.isSelected = selected
     }
 
     @objc private func tapped() {
@@ -655,9 +654,7 @@ final class TrashActionPopoverViewController: UIViewController {
             row.hoverSurfaceColor = UIColor.black.withAlphaComponent(0.05)
             row.pressedSurfaceColor = AppTheme.pressed
             row.layer.borderWidth = 0
-            row.textLabel?.font = AppTheme.futuraDemi(15)
-            row.textLabel?.textColor = color
-            row.textLabel?.textAlignment = .left
+            row.setLabel(title, color: color)
             row.showsArrow = false
             row.usesFullPillCorners = true
             row.customCornerRadius = 22
@@ -665,7 +662,7 @@ final class TrashActionPopoverViewController: UIViewController {
                 let scaled = UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { _ in
                     raw.draw(in: CGRect(x: 0, y: 0, width: 22, height: 22))
                 }.withRenderingMode(.alwaysOriginal)
-                row.setImage(scaled, for: .normal)
+                row.setLeadingIcon(scaled)
             }
             row.addTarget(self, action: #selector(rowTapped(_:)), for: .touchUpInside)
             row.frame = CGRect(x: rowX, y: ry, width: rowW, height: rowH)
