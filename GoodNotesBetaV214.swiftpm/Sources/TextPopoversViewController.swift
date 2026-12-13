@@ -5495,6 +5495,9 @@ final class SettingsModalOverlayView: UIView {
     private let trashContentView = TrashWindowView(frame: .zero)
     private let handwritingScroll = BubbleScrollView()
     private let handwritingDescriptionLabel = UILabel()
+    /// V214 (#7): grüne Option „Handschrift hinzufügen" (Apple-Eingabe „Benenne deine
+    /// Handschrift:") — Bestätigen/Abbrechen schließt nur die Eingabe.
+    private let addHandwritingButton = RoundedActionButton(frame: .zero)
     private let rootHelpButton = RoundedActionButton(frame: .zero)
 
     // Sprache Page Views
@@ -6035,7 +6038,19 @@ final class SettingsModalOverlayView: UIView {
                                        for: .touchUpInside)
         rootScroll.addSubview(ownHandwritingButton)
 
-        // Untermenü "Eigene Handschrift": leer + Beschreibungstext.
+        // Untermenü "Eigene Handschrift": grüne Option + Beschreibungstext.
+        // V214 (#7): „grüne Option Handschrift hinzufügen" → Apple-Eingabe
+        // „Benenne deine Handschrift:" — danach passiert vorerst nichts weiter.
+        addHandwritingButton.setLabel("Handschrift hinzufügen", color: .white)
+        addHandwritingButton.restingColor = UIColor.systemGreen
+        addHandwritingButton.hoverSurfaceColor = UIColor.systemGreen.withAlphaComponent(0.86)
+        addHandwritingButton.pressedSurfaceColor = UIColor.systemGreen.withAlphaComponent(0.72)
+        addHandwritingButton.showsArrow = false
+        addHandwritingButton.usesFullPillCorners = true
+        addHandwritingButton.customCornerRadius = 22
+        addHandwritingButton.addTarget(self, action: #selector(addHandwritingTapped),
+                                       for: .touchUpInside)
+        handwritingScroll.addSubview(addHandwritingButton)
         handwritingDescriptionLabel.text = "Füge deine eigene Handschrift hinzu, um zukünftig Text in deine Handschrift umwandeln zu lassen oder KI-Antworten als Handschrift importieren zu lassen."
         handwritingDescriptionLabel.font = AppTheme.futuraMedium(12.5)
         handwritingDescriptionLabel.textColor = AppTheme.muted
@@ -7284,8 +7299,11 @@ final class SettingsModalOverlayView: UIView {
         rootScroll.contentSize = CGSize(width: w, height: max(h + 1, helpY + rowH + 24))
 
         // V210 (#6): "Eigene Handschrift" — leeres Untermenü + Beschreibungstext.
-        handwritingDescriptionLabel.frame = CGRect(x: pad + 16, y: 24, width: listW - 32, height: 88)
-        handwritingScroll.contentSize = CGSize(width: w, height: max(h + 1, 24 + 88 + 24))
+        addHandwritingButton.frame = CGRect(x: pad + 16, y: 24, width: listW - 32, height: 50)
+        handwritingDescriptionLabel.frame = CGRect(x: pad + 16, y: 24 + 50 + 14,
+                                                   width: listW - 32, height: 88)
+        handwritingScroll.contentSize = CGSize(width: w,
+                                               height: max(h + 1, 24 + 50 + 14 + 88 + 24))
 
         // Sprache
         languageGermanButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
@@ -7732,7 +7750,34 @@ final class SettingsModalOverlayView: UIView {
     /// — mit Rechts-nach-links-Rutschanimation" — normale Settings-Route.
     @objc private func openTrashWindow(_ sender: RoundedActionButton) {
         onInteraction?(sender, sender.wasPressedByPencil)
+        // V214 (#4c): „Papierkorb Zustände werden beim wieder rein gehen nicht
+        // zurückgesetzt" — beim Wiedereintreten Auswahl/Inhalt zurücksetzen.
+        trashContentView.resetState()
         navigate(to: .trash, forward: true)
+    }
+
+    /// V214 (#7): „Handschrift hinzufügen" → Apple-Eingabe „Benenne deine Handschrift:".
+    /// Nach Bestätigen oder Abbrechen passiert vorerst nichts weiter (nur Schließen).
+    @objc private func addHandwritingTapped(_ sender: UIControl) {
+        HomePencilHaptics.tap(in: sender)
+        let alert = UIAlertController(
+            title: "Benenne deine Handschrift:",
+            message: nil,
+            preferredStyle: .alert)
+        alert.addTextField { field in
+            field.placeholder = "Name"
+            field.autocapitalizationType = .sentences
+        }
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Bestätigen", style: .default))
+        var r: UIResponder? = self
+        while let cur = r {
+            if let vc = cur as? UIViewController {
+                vc.present(alert, animated: true)
+                return
+            }
+            r = cur.next
+        }
     }
 
     @objc private func languageGermanTapped(_ sender: RoundedActionButton) {

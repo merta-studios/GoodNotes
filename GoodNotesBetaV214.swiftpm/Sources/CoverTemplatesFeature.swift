@@ -1066,7 +1066,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
     // V213 (#6): seitliche Auswahl „Seite"/"Vorlage" — EXAKT wie im Papierfenster
     // (Apple-UISegmentedControl, y 14 über dem Hero, zentriert). „Seite" wechselt zur
     // Papier-Seite (`onSwitchToPaperSide`), „Vorlage" bleibt hier.
-    private let sideSegment = UISegmentedControl(items: ["Seite", "Vorlage"])
+    private let sideSegment = UISegmentedControl(items: ["Papier", "Umschlag"])
     /// V213 (#6): Wechsel zur Seiten-/Papier-Seite (im Erstellen-Fenster: Picker tauschen).
     var onSwitchToPaperSide: (() -> Void)?
     private let listSection = UIView()
@@ -1283,6 +1283,9 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         // Papier-/Seite-Seite, „Vorlage" bleibt im Umschlag-Fenster.
         sideSegment.selectedSegmentIndex = 1
         sideSegment.addTarget(self, action: #selector(sideSegmentChanged(_:)), for: .valueChanged)
+        // V214 (#5): nicht im „Notizbuch erstellen"-Kontext (isModal) — dort gehört
+        // keine Seiten-/Vorlage-Auswahl hin.
+        sideSegment.isHidden = isEmbeddedInModal
         bodyScroll.addSubview(sideSegment)
 
         sectionHeaderLabel.text = "Umschlag-Vorlagen"
@@ -2214,7 +2217,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
 
         let sidePad: CGFloat = 22
         // V213 (#6): Segment „Seite"/"Vorlage" wie im Papierfenster (y 14, 32 pt).
-        sideSegment.isHidden = false
+        sideSegment.isHidden = isEmbeddedInModal
         var segShift: CGFloat = 0
         let segW2: CGFloat = min(300, panelW - sidePad * 2)
         sideSegment.frame = CGRect(x: round((panelW - segW2) * 0.5), y: 14,
@@ -2443,22 +2446,16 @@ private final class CoverCardControl: UIControl {
     init(title: String) {
         super.init(frame: .zero)
         shadowWrap.isUserInteractionEnabled = false
-        // V207 (#6b): Schatten EXAKT Home-Werte (0.24 / 8.5 / 7.5·3.5).
-        shadowWrap.layer.shadowColor = UIColor.black.cgColor
-        shadowWrap.layer.shadowOpacity = 0.24
-        shadowWrap.layer.shadowRadius = 8.5
-        shadowWrap.layer.shadowOffset = CGSize(width: 7.5, height: 3.5)
+        // V214 (#6): „es sollte exakt wie das Papierfenster sein" — die Papierfenster-
+        // Karten (TemplateCardButton) sind SCHATTENLOS („Schatten NUR am Umschlag"
+        // galt fürs Hero); Kacheln = klar, runde Ecken, kein Rahmen.
+        shadowWrap.layer.shadowOpacity = 0
         addSubview(shadowWrap)
 
         imageView.contentMode = .scaleToFill
-        // V207 (#6b): Ecken perfekt rund wie Home (8.5 continuous), LINKS ECKIG,
-        // rechts abgerundet.
-        imageView.layer.cornerRadius = 8.5
+        imageView.layer.cornerRadius = 6
         imageView.layer.cornerCurve = .continuous
-        imageView.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         imageView.clipsToBounds = true
-        imageView.layer.borderWidth = 0.65
-        imageView.layer.borderColor = UIColor.black.withAlphaComponent(0.10).cgColor
         shadowWrap.addSubview(imageView)
 
         badgeView.contentMode = .scaleAspectFit
@@ -2467,7 +2464,7 @@ private final class CoverCardControl: UIControl {
         addSubview(badgeView)
 
         titleLabel.text = title
-        titleLabel.font = AppTheme.futuraMedium(12)
+        titleLabel.font = AppTheme.futuraDemi(11.5)
         titleLabel.textColor = AppTheme.ink
         titleLabel.textAlignment = .center
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -2477,7 +2474,7 @@ private final class CoverCardControl: UIControl {
         renameBtn.setImage(UIImage(systemName: "pencil",
                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)),
                            for: .normal)
-        renameBtn.tintColor = AppTheme.penSelection
+        renameBtn.tintColor = AppTheme.muted
         renameBtn.isHidden = true
         renameBtn.addTarget(self, action: #selector(renTapped), for: .touchUpInside)
         addSubview(renameBtn)
@@ -2487,13 +2484,14 @@ private final class CoverCardControl: UIControl {
 
     override var isHighlighted: Bool {
         didSet {
-            // V213 (#7): Druck-Feedback wie die Papierfenster-Karten (Flächen-Tönung,
-            // 0.13 s) statt Spring-Scale.
-            UIView.animate(withDuration: 0.13, delay: 0,
+            // V214 (#6): Druck-Feedback EXAKT wie die Papierfenster-Karten
+            // (AccessoryButton `animatePressScale`: Scale 0,97 + Pressed-Tönung, 0,16 s).
+            UIView.animate(withDuration: 0.16, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.transform = self.isHighlighted
+                    ? CGAffineTransform(scaleX: 0.97, y: 0.97) : .identity
                 self.backgroundColor = self.isHighlighted
-                    ? UIColor.black.withAlphaComponent(0.06)
-                    : .clear
+                    ? AppTheme.pressed : .clear
             }
         }
     }

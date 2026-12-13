@@ -3447,7 +3447,6 @@ final class ImportModalOverlayView: UIView {
     // V213 (#3): grüner Import-Button — Optik EXAKT wie „Bewegen" im Bewegen-Fenster
     // (gefüllte Kapsel, AppTheme.penSelection, futuraDemi 16.5) + Apple-Lade-Spinner.
     private let importButton = UIButton(type: .system)
-    private let importFooterDivider = UIView()
     private var importButtonShown = false
     private var importInFlight = false
     private var shareURL: URL?
@@ -3601,9 +3600,6 @@ final class ImportModalOverlayView: UIView {
         step3QuestionLabel.text = "Welche Seite?"
         step3QuestionLabel.font = AppTheme.futuraDemi(16)
         step3QuestionLabel.textColor = AppTheme.ink
-        importFooterDivider.backgroundColor = AppTheme.border
-        importFooterDivider.isHidden = true
-        docTreeScroll.addSubview(importFooterDivider)
         var impCfg = UIButton.Configuration.filled()
         impCfg.baseBackgroundColor = AppTheme.penSelection
         impCfg.baseForegroundColor = .white
@@ -3719,7 +3715,7 @@ final class ImportModalOverlayView: UIView {
             }
         }
         updateImportSelectionChrome()
-        updateImportButtonVisibility()
+        updateImportButtonVisibility(commitLayout: false)
         // V212 (#3a): „die Typen Auswahl ist immer noch leicht verzögert und ruckelnd" —
         // die Auswahl-Optik kommt SOFORT im selben Event (kein Verzug); nur die schwere
         // Baum-Arbeit läuft im nächsten Runloop-Tick (kein Ruckeln im Tap), das Layout
@@ -3845,9 +3841,9 @@ final class ImportModalOverlayView: UIView {
                 // V209 (#6c): Fade-in des zweiten Schritts statt hartem Auftauchen.
                 fadeViews.forEach { $0.alpha = 0 }
             }
-            self.setNeedsLayout()
-            self.layoutIfNeeded()
             // V212 (#3f/g): Layout + Sichtbarkeit ÜBERBLENDET (kein Springen).
+            // V214 (#2): NUR EINE Layout-Pass (die animierte) — zwei Layouts pro
+            // Tap waren das verbliebene „leicht ruckelige".
             UIView.animate(withDuration: 0.24, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
                 self.setNeedsLayout()
@@ -4113,7 +4109,8 @@ final class ImportModalOverlayView: UIView {
     /// auf"), „Als neue Seite" = nach Schritt-3-Wahl unter dem Inhalt, „Dokument
     /// auswählen" = nach der Notizbuch-Wahl unter dem Baum — in beiden Fällen wird zu
     /// ihm hin gescrollt.
-    private func updateImportButtonVisibility(scrollToButton: Bool = false) {
+    private func updateImportButtonVisibility(scrollToButton: Bool = false,
+                                              commitLayout: Bool = true) {
         let current = selectedImportOption === currentDocButton
         let imageMode = current && insertAsImageButton.isSelectedMode
         let pageMode = current && insertAsPageButton.isSelectedMode
@@ -4123,19 +4120,17 @@ final class ImportModalOverlayView: UIView {
         guard ready, shareURL != nil, !importInFlight else {
             if !importInFlight {
                 importButton.isHidden = true
-                importFooterDivider.isHidden = true
                 importButtonShown = false
             }
             return
         }
         importButton.isHidden = false
-        importFooterDivider.isHidden = false
         importButtonShown = true
-        setNeedsLayout()
-        layoutIfNeeded()
-        if scrollToButton, !imageMode {
-            docTreeScroll.scrollRectToVisible(importButton.frame.insetBy(dx: -14, dy: -14),
-                                              animated: true)
+        // V214 (#2): Button sitzt IMMER fest unten („unten bleiben, nicht mit ins
+        // Scroll-Frame") — Layout-Commit gebündelbar (Tap-Jank).
+        if commitLayout {
+            setNeedsLayout()
+            layoutIfNeeded()
         }
     }
 
@@ -4211,6 +4206,9 @@ final class ImportModalOverlayView: UIView {
                     // nichts an der Struktur und müssen nichts mehr aufbauen.
                     self.buildDocTreeIfNeeded()
                     self.rebuildTreeRows()
+                    // V214 (#2): „Dokumente Baum sind schon sichtbar" — der Baum
+                    // erscheint erst nach Typ-Auswahl „Dokument auswählen".
+                    for row in self.docTreeRows { row.isHidden = true }
                     self.stepBadge.isHidden = false
                     self.questionLabel.isHidden = false
                     self.selectionDivider.isHidden = false
@@ -4381,36 +4379,19 @@ final class ImportModalOverlayView: UIView {
                                                       width: optW3, height: optH3))
             contentBottom = max(contentBottom, s3ContentY + optH3 + 12)
         }
-        // V213 (#3): Import-Button-Platzierung — „Als Bild" = fest unten in panelClip
-        // („nicht als scrolling Frame sondern einfach unten auf"), sonst UNTER dem Inhalt
-        // im Scroll-Rahmen („taucht darunter auf zu dem gescrollt wird"), Optik wie
-        // „Bewegen" (Kapsel + Trennlinie wie im Bewegen-Fenster).
+        // V214 (#2): „Import Knopf ohne Trennlinie über sich, etwas höher, unten
+        // BLEIBEN — nicht mit ins Scroll-Frame" — IMMER fest unten in panelClip,
+        // OHNE Trennlinie, ein Stück höher (y = side - impH - 30). Der Scroll-Inhalt
+        // endet über dem Button.
+        let impH: CGFloat = 52
         if importButtonShown {
-            let hair = 1.0 / max(1, traitCollection.displayScale)
-            let impH: CGFloat = 52
-            let imageModePinned = insertAsImageButton.isSelectedMode &&
-                selectedImportOption === currentDocButton
-            if imageModePinned {
-                if importButton.superview !== panelClip {
-                    panelClip.addSubview(importButton)
-                    panelClip.addSubview(importFooterDivider)
-                }
-                importFooterDivider.frame = CGRect(x: 0, y: side - impH - 34, width: side, height: hair)
-                importButton.frame = CGRect(x: sidePad, y: side - impH - 22,
-                                            width: side - sidePad * 2, height: impH)
-                panelClip.bringSubviewToFront(importButton)
-                panelClip.bringSubviewToFront(importFooterDivider)
-            } else {
-                if importButton.superview !== docTreeScroll {
-                    docTreeScroll.addSubview(importButton)
-                    docTreeScroll.addSubview(importFooterDivider)
-                }
-                let btnY = contentBottom + 18
-                importFooterDivider.frame = CGRect(x: 0, y: btnY - 12, width: side, height: hair)
-                importButton.frame = CGRect(x: sidePad, y: btnY,
-                                            width: side - sidePad * 2, height: impH)
-                contentBottom = btnY + impH + 10
+            if importButton.superview !== panelClip {
+                panelClip.addSubview(importButton)
             }
+            importButton.frame = CGRect(x: sidePad, y: side - impH - 30,
+                                        width: side - sidePad * 2, height: impH)
+            panelClip.bringSubviewToFront(importButton)
+            contentBottom = min(contentBottom, side - impH - 38)
         }
         docTreeScroll.contentSize = CGSize(width: side, height: contentBottom + 16)
         // V211 (#3f): „Inhalt geschrumpft … wird beim Scrollen zurückgegangen, das soll
