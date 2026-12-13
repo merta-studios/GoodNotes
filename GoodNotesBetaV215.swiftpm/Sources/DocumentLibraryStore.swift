@@ -142,6 +142,8 @@ struct PersistedBar1Tab: Codable, Equatable {
     var contentOffsetY: CGFloat
     var hasCustomViewport: Bool
     var sidebarVisible: Bool
+    /// V215 (#10): Zustand der zweiten Seitenleiste („Dokument durchsuchen").
+    var searchSidebarVisible: Bool
     var rulerVisible: Bool
     var rulerCenterNormX: CGFloat
     var rulerCenterNormY: CGFloat
@@ -158,6 +160,7 @@ struct PersistedBar1Tab: Codable, Equatable {
          contentOffsetY: CGFloat = 0,
          hasCustomViewport: Bool = false,
          sidebarVisible: Bool = false,
+         searchSidebarVisible: Bool = false,
          rulerVisible: Bool = false,
          rulerCenterNormX: CGFloat = 0.5,
          rulerCenterNormY: CGFloat = 0.5,
@@ -173,12 +176,44 @@ struct PersistedBar1Tab: Codable, Equatable {
         self.contentOffsetY = contentOffsetY
         self.hasCustomViewport = hasCustomViewport
         self.sidebarVisible = sidebarVisible
+        self.searchSidebarVisible = searchSidebarVisible
         self.rulerVisible = rulerVisible
         self.rulerCenterNormX = rulerCenterNormX
         self.rulerCenterNormY = rulerCenterNormY
         self.rulerAngle = rulerAngle
         self.zoomViewActive = zoomViewActive
         self.zoomRectDoc = zoomRectDoc
+    }
+
+    /// V215 (#10): Abwärtskompatibles Decoding — ältere Tab-Dateien kennen
+    /// `searchSidebarVisible` noch nicht (Default: false).
+    private enum CodingKeys: String, CodingKey {
+        case id, documentID, title, activePageIndex, zoomScale, contentOffsetX,
+             contentOffsetY, hasCustomViewport, sidebarVisible, searchSidebarVisible,
+             rulerVisible, rulerCenterNormX, rulerCenterNormY, rulerAngle,
+             zoomViewActive, zoomRectDoc
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(UUID.self, forKey: .id),
+            documentID: try c.decode(UUID.self, forKey: .documentID),
+            title: try c.decode(String.self, forKey: .title),
+            activePageIndex: try c.decodeIfPresent(Int.self, forKey: .activePageIndex) ?? 0,
+            zoomScale: try c.decodeIfPresent(CGFloat.self, forKey: .zoomScale) ?? 1.0,
+            contentOffsetX: try c.decodeIfPresent(CGFloat.self, forKey: .contentOffsetX) ?? 0,
+            contentOffsetY: try c.decodeIfPresent(CGFloat.self, forKey: .contentOffsetY) ?? 0,
+            hasCustomViewport: try c.decodeIfPresent(Bool.self, forKey: .hasCustomViewport) ?? false,
+            sidebarVisible: try c.decodeIfPresent(Bool.self, forKey: .sidebarVisible) ?? false,
+            searchSidebarVisible: try c.decodeIfPresent(Bool.self, forKey: .searchSidebarVisible) ?? false,
+            rulerVisible: try c.decodeIfPresent(Bool.self, forKey: .rulerVisible) ?? false,
+            rulerCenterNormX: try c.decodeIfPresent(CGFloat.self, forKey: .rulerCenterNormX) ?? 0.5,
+            rulerCenterNormY: try c.decodeIfPresent(CGFloat.self, forKey: .rulerCenterNormY) ?? 0.5,
+            rulerAngle: try c.decodeIfPresent(CGFloat.self, forKey: .rulerAngle) ?? 0,
+            zoomViewActive: try c.decodeIfPresent(Bool.self, forKey: .zoomViewActive) ?? false,
+            zoomRectDoc: try c.decodeIfPresent(CGRect.self, forKey: .zoomRectDoc)
+        )
     }
 }
 

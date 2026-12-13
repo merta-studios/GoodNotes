@@ -115,6 +115,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // The opener wins the hit test while its window is open. A bubble can
     // overlap the same button (especially in the first layout after launch).
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        // V215 (#1): „wieso kann man während man die scroll bar zieht andere Sachen
+        // machen?" — solange der Scrollbar-Thumb gezogen wird, geht JEDER Treffer nur
+        // noch an die Griff-Zone (alles andere gesperrt).
+        if customIndicatorPressed {
+            if customIndicatorHitStrip.superview === self,
+               customIndicatorHitStrip.frame.contains(point) {
+                let local = customIndicatorHitStrip.convert(point, from: self)
+                return customIndicatorHitStrip.hitTest(local, with: event) ?? customIndicatorHitStrip
+            }
+            return nil
+        }
         // V190 (#7): Block ALL background interaction while an export is in progress.
         if let progress = exportProgressOverlay, !progress.isHidden {
             if progress.superview === self {
@@ -376,6 +387,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var zoom: CGFloat
         /// V181 (#10): Each tab remembers its own sidebar (Seitenleiste) state.
         var sidebarVisible: Bool = false
+        /// V215 (#10): Zustand der ZWEITEN Seitenleiste („Dokument durchsuchen") pro Dokument.
+        var searchSidebarVisible: Bool = false
         /// V185 (#10): Independent per-tab Zoom View state.
         var isZoomViewActive: Bool = false
         var zoomViewState: ZoomViewState = ZoomViewState()
@@ -567,6 +580,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let bar2Left = ["Sidebar", "Search", "World", "ReadOnly"].map { _ in PreparedBarButton(frame: .zero) }
     private let bar2Right = ["AddPage", "Share", "More"].map { _ in PreparedBarButton(frame: .zero) }
     private let sidebarSelectedTile = UIView()
+    // V215 (#10): zweite Seitenleiste „Dokument durchsuchen" (Lupe in Bar 2) — eigener
+    // Auswahl-Kachel hinter der Lupe, NIE gleichzeitig mit der Seitenleiste.
+    private let searchSelectedTile = UIView()
+    private enum SidebarContentMode { case pages, search }
+    private var sidebarContentMode: SidebarContentMode = .pages
     /// V206 (#10): Auswahl-Kachel hinter der Weltkugel (wie Sidebar/Menü/Teilen).
     private let worldSelectedTile = UIView()
     private var globeWindow: GlobeWindowView?
@@ -2370,7 +2388,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         bar2ScrollView.addSubview(bar2CompactRightDivider)
         // V96 (#11) & V104 (#9/#16) & V105 (#20): White selection tiles behind Sidebar, Add Page,
         // Share, More (`…`), Zoom View, Ruler, and Timer while active/open.
-        for tile in [sidebarSelectedTile, worldSelectedTile, addPageSelectedTile, shareSelectedTile,
+        for tile in [sidebarSelectedTile, searchSelectedTile, worldSelectedTile,
+                     addPageSelectedTile, shareSelectedTile,
                      moreSelectedTile, zoomViewSelectedTile, timerSelectedTile, rulerSelectedTile] {
             tile.backgroundColor = .white
             tile.layer.cornerRadius = 13
@@ -2391,6 +2410,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 button.hoverSurfaceColor = AppTheme.toolHover
                 button.pressedSurfaceColor = AppTheme.pressed
                 let isSidebarBtn = (button === bar2Left[0])
+                let isSearchBtn = (button === bar2Left[1])
                 let isWorldBtn = (button === bar2Left[2])
                 let isReadOnlyBtn = (button === bar2Left[3])
                 let isAddPageBtn = (button === bar2Right[0])
@@ -2419,7 +2439,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     // V96 (#1): Animate the entire Read-Only pill (including white background) on tap.
                     button.onPressedChange = { [weak self] in self?.updateSelectedTilePress() }
                 }
-                button.accessibilityLabel = (isSidebarBtn || isWorldBtn || isReadOnlyBtn || isAddPageBtn
+                button.accessibilityLabel = (isSidebarBtn || isSearchBtn || isWorldBtn
+                                             || isReadOnlyBtn || isAddPageBtn
                                              || isShareBtn || isMoreBtn)
                     ? labels[index]
                     : (labels[index] + " (noch ohne Funktion)")
@@ -2429,6 +2450,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     self.buttonFeedback(view, wasPencil: pencil)
                     if isSidebarBtn {
                         self.toggleSidebar()
+                    } else if isSearchBtn {
+                        // V215 (#10): Lupe → zweite Seitenleiste „Dokument durchsuchen".
+                        self.toggleSearchSidebar()
                     } else if isWorldBtn {
                         self.toggleGlobeWindow()
                     } else if isReadOnlyBtn {
@@ -12602,15 +12626,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         panel.onOpenMoreTemplates = { [weak self] position in
             self?.presentMoreTemplatesOverlay(changeCurrentPage: false, insertPosition: position)
         }
-        // V214 (#5): „Vorlage"-Modus des „Seite hinzufügen"-Popovers = „Vorlage ändern".
-        panel.onApplyToCurrentPage = { [weak self] descriptor in
-            guard let self else { return }
-            PageTemplateStore.shared.recordUsed(descriptor)
-            self.applyTemplateToActivePage(descriptor, scaleExistingContent: true)
-        }
-        panel.onOpenMoreTemplatesChangeCurrent = { [weak self] position in
-            self?.presentMoreTemplatesOverlay(changeCurrentPage: true, insertPosition: position)
-        }
         panel.onImportSource = { [weak self] source, position in
             self?.startPageImport(source: source, position: position)
         }
@@ -12642,15 +12657,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         panel.onOpenMoreTemplates = { [weak self] _ in
             self?.presentMoreTemplatesOverlay(changeCurrentPage: false, insertPosition: .lastPage)
         }
-        panel.onApplyToCurrentPage = { [weak self] descriptor in
-            guard let self else { return }
-            PageTemplateStore.shared.recordUsed(descriptor)
-            self.applyTemplateToActivePage(descriptor, scaleExistingContent: true)
-        }
-        panel.onOpenMoreTemplatesChangeCurrent = { [weak self] position in
-            self?.presentMoreTemplatesOverlay(changeCurrentPage: true, insertPosition: position)
-        }
-        panel.onImportSource = { [weak self] source, _ in
+                panel.onImportSource = { [weak self] source, _ in
             self?.startPageImport(source: source, position: .lastPage)
         }
         let edge: DockEdge? = (sidebarPresentedAsWindow || sidebarPresentedAsSheet) ? nil : .left
@@ -13414,7 +13421,53 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if !isSidebarOpen {
             dismissAllOpenPopovers(animated: true, restorePreparedTool: false)
         }
+        // V215 (#10): Seitenleiste = Modus „Seiten" — bei schon offener Such-Leiste
+        // wechselt ein Tap per Überblendung („Wechsel bei schon offener Leiste").
+        if isSidebarOpen, sidebarContentMode != .pages {
+            transitionSidebarContent(to: .pages)
+            return
+        }
         setSidebarOpen(!isSidebarOpen, animated: true)
+    }
+
+    /// V215 (#10): zweite Seitenleiste „Dokument durchsuchen" (Lupe in Bar 2) —
+    /// gleiche Darstellung (Klein/Groß/Fenster) wie die Seitenleiste, nie beide
+    /// gleichzeitig, Zustand pro Dokument gespeichert.
+    private func toggleSearchSidebar() {
+        warmTemplateImageVariants()
+        if !isSidebarOpen {
+            dismissAllOpenPopovers(animated: true, restorePreparedTool: false)
+        }
+        if isSidebarOpen, sidebarContentMode != .search {
+            transitionSidebarContent(to: .search)
+            return
+        }
+        if isSidebarOpen {
+            setSidebarOpen(false, animated: true)
+            return
+        }
+        sidebarContentMode = .search
+        pagesSidebar.showingSearchPlaceholder = true
+        setSidebarOpen(true, animated: true)
+    }
+
+    /// V215 (#10): Inhalts-Wechsel bei offener Leiste = Überblendung.
+    private func transitionSidebarContent(to mode: SidebarContentMode) {
+        sidebarContentMode = mode
+        UIView.transition(with: pagesSidebar, duration: 0.22,
+                          options: [.transitionCrossDissolve, .beginFromCurrentState,
+                                    .allowUserInteraction]) {
+            self.pagesSidebar.showingSearchPlaceholder = (mode == .search)
+            self.pagesSidebar.setNeedsLayout()
+            self.pagesSidebar.layoutIfNeeded()
+        }
+        syncSidebarTiles()
+    }
+
+    /// V215 (#10): Auswahl-Kacheln je nach Modus (Seitenleiste vs. Suche).
+    private func syncSidebarTiles() {
+        sidebarSelectedTile.alpha = (isSidebarOpen && sidebarContentMode == .pages) ? 1 : 0
+        searchSelectedTile.alpha = (isSidebarOpen && sidebarContentMode == .search) ? 1 : 0
     }
 
     private func layoutSidebarSheetFrame() {
@@ -13517,13 +13570,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             panel.transform = .identity
             UIView.animate(withDuration: 0.22, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-                self.sidebarSelectedTile.alpha = 1
+                self.sidebarSelectedTile.alpha = self.sidebarContentMode == .pages ? 1 : 0
+                self.searchSelectedTile.alpha = self.sidebarContentMode == .search ? 1 : 0
                 self.sidebarSelectedTile.transform = .identity
                 backdrop.alpha = 1
                 panel.alpha = 1
             }
         } else {
-            sidebarSelectedTile.alpha = 1
+            syncSidebarTiles()
             sidebarSelectedTile.transform = .identity
             backdrop.alpha = 1
             panel.alpha = 1
@@ -13565,6 +13619,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                            options: [.curveEaseIn, .beginFromCurrentState, .allowUserInteraction]) {
                 if restoreHidden {
                     self.sidebarSelectedTile.alpha = 0
+                    self.searchSelectedTile.alpha = 0
                     self.sidebarSelectedTile.transform = .identity
                 }
                 backdrop.alpha = 0
@@ -13794,6 +13849,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 UIView.animate(withDuration: 0.24, delay: 0,
                                options: [.curveEaseIn, .beginFromCurrentState, .allowUserInteraction]) {
                     self.sidebarSelectedTile.alpha = 0
+                    self.searchSelectedTile.alpha = 0
                     self.sidebarSelectedTile.transform = .identity
                     self.sidebarSheetBubble.transform = CGAffineTransform(translationX: 0, y: slideY)
                 } completion: { _ in finishSheetClose() }
@@ -18062,6 +18118,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             sidebarSelectedTile.layer.cornerRadius = 13
             sidebarSelectedTile.frame = bar2Left[0].frame.insetBy(dx: 1, dy: 1)
+                searchSelectedTile.frame = bar2Left[1].frame.insetBy(dx: 1, dy: 1)
                 worldSelectedTile.frame = bar2Left[2].frame.insetBy(dx: 1, dy: 1)
                 worldSelectedTile.alpha = (globeWindow != nil) ? 1 : 0
             sidebarSelectedTile.alpha = isSidebarOpen ? 1 : 0
@@ -18148,6 +18205,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 sidebarSelectedTile.layer.cornerRadius = 13
                 sidebarSelectedTile.frame = bar2Left[0].frame.insetBy(dx: 1, dy: 1)
+                searchSelectedTile.frame = bar2Left[1].frame.insetBy(dx: 1, dy: 1)
                 worldSelectedTile.frame = bar2Left[2].frame.insetBy(dx: 1, dy: 1)
                 worldSelectedTile.alpha = (globeWindow != nil) ? 1 : 0
                 sidebarSelectedTile.alpha = isSidebarOpen ? 1 : 0
@@ -18285,6 +18343,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             sidebarSelectedTile.layer.cornerRadius = 13
             sidebarSelectedTile.frame = bar2Left[0].frame.insetBy(dx: 1, dy: 1)
+                searchSelectedTile.frame = bar2Left[1].frame.insetBy(dx: 1, dy: 1)
                 worldSelectedTile.frame = bar2Left[2].frame.insetBy(dx: 1, dy: 1)
                 worldSelectedTile.alpha = (globeWindow != nil) ? 1 : 0
             sidebarSelectedTile.alpha = isSidebarOpen ? 1 : 0
@@ -21200,8 +21259,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V213 (#1): nach schneller Fahrt Full-Res-Upgrade der Seiten-Buckets im Stand.
     private var needsFullResUpgradeAfterMotion = false
     /// V214 (#1): angezeigte Thumb-Geometrie (weiches Nachziehen nach Zoom-Sprüngen).
+    /// V215 (#1): gleitend (zeitbasiert, NUR im Display-Link) + Breite mitgezogen.
     private var indicatorShownThumbY: CGFloat = 0
     private var indicatorShownThumbH: CGFloat = 0
+    private var indicatorShownThumbW: CGFloat = 4
+    private var indicatorLastLerpAt: CFTimeInterval = 0
+    private var indicatorAlphaLastAt: CFTimeInterval = 0
     /// V213 (#1): Display-Link — Thumb-Position JEDS Frame (auch bei eigener Motion,
     /// wo `scrollViewDidScroll` nicht feuert = „aktualisiert nur alle halbe Sekunden").
     private var indicatorDisplayLink: CADisplayLink?
@@ -21243,11 +21306,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let immediateAllowed = immediate && now - lastIndicatorUserActivityAt < 2.8
         if userDriven || immediateAllowed {
             scrollIndicatorVisibleUntil = max(scrollIndicatorVisibleUntil, deadline)
-            if customScrollIndicator.alpha < 0.02 {
-                UIView.animate(withDuration: 0.18) { self.customScrollIndicator.alpha = 1 }
-            }
-            // V213 (#1): Position läuft über den Display-Link — der alte 0,4-s-Flash-
-            // Throttle darf das Layout NICHT mehr drosseln („nur alle halbe Sekunden").
+            // V215 (#1): Alpha/Position fahren ausschließlich im Display-Link.
             ensureIndicatorDisplayLink()
             if !immediate, now - lastScrollIndicatorFlashAt < 0.4 {
                 scheduleIndicatorDeadline()
@@ -21284,22 +21343,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             (scroll.contentOffset.y + insetTop) / max(1, maxOffset)))
         let targetYInScroll = trackTopInScroll + offsetProgress * (trackH - thumbH)
         // Dicker bei Gedrückt-Halten: 4 pt ruhig, 10 pt beim Ziehen/Halten (bleibt!).
-        let baseW: CGFloat = customIndicatorPressed ? 10 : 4
-        let x = scroll.frame.maxX - baseW - 4
+        let targetW: CGFloat = customIndicatorPressed ? 10 : 4
         let targetY = scroll.frame.minY + targetYInScroll
-        // V214 (#1): „beim zoomen … springt danach irgendwie" — nach Zoom-Settle-
-        // Sprüngen zieht der Thumb (Y und Höhe) weich nach; beim Ziehen snappt er 1:1.
-        if customIndicatorPressed {
+        // V215 (#1): „smoother und gleitend … manchmal springt oder flackert" — der
+        // Thumb GLITTET zeitbasiert (NUR im Display-Link, max. einmal pro Frame;
+        // mehrere Layout-Aufrufe pro Frame zogen sonst die Lerp mehrfach = Flackern).
+        // Beim Ziehen snappt er 1:1.
+        if customIndicatorPressed || indicatorShownThumbH < 1 {
             indicatorShownThumbY = targetY
             indicatorShownThumbH = thumbH
+            indicatorShownThumbW = targetW
+            indicatorLastLerpAt = CACurrentMediaTime()
         } else {
-            if indicatorShownThumbH < 1 { indicatorShownThumbY = targetY; indicatorShownThumbH = thumbH }
-            indicatorShownThumbY += (targetY - indicatorShownThumbY) * 0.35
-            indicatorShownThumbH += (thumbH - indicatorShownThumbH) * 0.35
+            let now = CACurrentMediaTime()
+            let dt = max(1.0 / 240.0, min(1.0 / 30.0, now - indicatorLastLerpAt))
+            indicatorLastLerpAt = now
+            let k = CGFloat(min(1.0, dt * 14.0))
+            indicatorShownThumbY += (targetY - indicatorShownThumbY) * k
+            indicatorShownThumbH += (thumbH - indicatorShownThumbH) * k
+            indicatorShownThumbW += (targetW - indicatorShownThumbW) * k
         }
+        let x = scroll.frame.maxX - indicatorShownThumbW - 4
         customScrollIndicator.frame = CGRect(x: x, y: indicatorShownThumbY,
-                                             width: baseW, height: indicatorShownThumbH)
-        customScrollIndicator.layer.cornerRadius = baseW * 0.5
+                                             width: indicatorShownThumbW,
+                                             height: indicatorShownThumbH)
+        customScrollIndicator.layer.cornerRadius = indicatorShownThumbW * 0.5
         // Griff-Zone: 28 pt breit, volle Track-Höhe am rechten Rand.
         customIndicatorHitStrip.frame = CGRect(x: scroll.frame.maxX - 28,
                                                y: scroll.frame.minY + trackTopInScroll,
@@ -21335,15 +21403,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if active {
             lastIndicatorUserActivityAt = now
             scrollIndicatorVisibleUntil = max(scrollIndicatorVisibleUntil, now + 2.8)
-            if customScrollIndicator.alpha < 0.02 {
-                UIView.animate(withDuration: 0.18) { self.customScrollIndicator.alpha = 1 }
-            }
-        } else if now > scrollIndicatorVisibleUntil, !customIndicatorPressed {
-            if customScrollIndicator.alpha > 0.02 {
-                UIView.animate(withDuration: 0.3) { self.customScrollIndicator.alpha = 0 }
-            } else {
-                stopIndicatorDisplayLink()
-            }
+        }
+        // V215 (#1): Alpha wird AUSSCHLIESSLICH hier pro Frame gefahren (weiches
+        // Ein-/Ausblenden, keine konkurrierenden UIView.animate-Blöcke = kein Flackern).
+        let alphaTarget: CGFloat = (active || now < scrollIndicatorVisibleUntil) ? 1 : 0
+        let aDt = max(1.0 / 240.0, min(1.0 / 30.0, now - indicatorAlphaLastAt))
+        indicatorAlphaLastAt = now
+        let aK = CGFloat(min(1.0, aDt * (alphaTarget > customScrollIndicator.alpha ? 10.0 : 4.5)))
+        if abs(customScrollIndicator.alpha - alphaTarget) > 0.01 {
+            customScrollIndicator.alpha += (alphaTarget - customScrollIndicator.alpha) * aK
+        } else {
+            customScrollIndicator.alpha = alphaTarget
+        }
+        if !active && customScrollIndicator.alpha <= 0.01 {
+            stopIndicatorDisplayLink()
         }
         if !active && needsFullResUpgradeAfterMotion {
             // V213 (#1): nach Bewegungsende die schnellen Preview-Buckets auf
@@ -21416,9 +21489,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.scheduleIndicatorDeadline()
                 return
             }
-            if !self.customIndicatorPressed {
-                UIView.animate(withDuration: 0.3) { self.customScrollIndicator.alpha = 0 }
-            }
+            // V215 (#1): Fade läuft FRAME-GETRIEBEN im Display-Link — hier nur
+            // sicherstellen, dass der Link läuft (Dead-End-Angst raus).
+            self.ensureIndicatorDisplayLink()
         }
         scrollIndicatorDeadlineWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: work)
@@ -37423,6 +37496,7 @@ extension NotebookView: UITextViewDelegate {
             pan: CGPoint(x: pt.contentOffsetX, y: pt.contentOffsetY),
             zoom: pt.zoomScale,
             sidebarVisible: pt.sidebarVisible,
+            searchSidebarVisible: pt.searchSidebarVisible,
             isZoomViewActive: pt.zoomViewActive,
             zoomViewState: zState,
             hasZoomViewBeenActivated: pt.zoomRectDoc != nil,
@@ -37444,6 +37518,7 @@ extension NotebookView: UITextViewDelegate {
             contentOffsetY: item.pan.y,
             hasCustomViewport: item.hasCustomViewport,
             sidebarVisible: item.sidebarVisible,
+            searchSidebarVisible: item.searchSidebarVisible,
             rulerVisible: item.isRulerVisible,
             rulerCenterNormX: item.rulerOriginInHost?.x ?? 0.5,
             rulerCenterNormY: item.rulerOriginInHost?.y ?? 0.5,
@@ -37482,7 +37557,7 @@ extension NotebookView: UITextViewDelegate {
                 UIView.performWithoutAnimation {
                     self.isApplyingTabRestore = true
                     self.rebuildBar1TabViews()
-                    self.restoreBar1TabSidebarState(snapshot.sidebarVisible)
+                    self.restoreBar1TabSidebarState(snapshot.sidebarVisible, search: snapshot.searchSidebarVisible)
                     self.applyBar1TabState(snapshot)
                     self.restoreBar1TabToolOverlays(from: snapshot)
                     self.isApplyingTabRestore = false
@@ -37727,7 +37802,7 @@ extension NotebookView: UITextViewDelegate {
                 UIView.performWithoutAnimation {
                     self.isApplyingTabRestore = true
                     self.rebuildBar1TabViews()
-                    self.restoreBar1TabSidebarState(snap.sidebarVisible)
+                    self.restoreBar1TabSidebarState(snap.sidebarVisible, search: snap.searchSidebarVisible)
                     self.applyBar1TabState(snap)
                     self.restoreBar1TabToolOverlays(from: snap)
                     self.isApplyingTabRestore = false
@@ -37788,6 +37863,7 @@ extension NotebookView: UITextViewDelegate {
             pan: .zero,
             zoom: 1.0,
             sidebarVisible: false,
+            searchSidebarVisible: false,
             isZoomViewActive: false,
             zoomViewState: ZoomViewState(),
             hasZoomViewBeenActivated: false,
@@ -38094,6 +38170,7 @@ extension NotebookView: UITextViewDelegate {
                 snap.pan = pan
                 snap.zoom = zoom
                 snap.sidebarVisible = isSidebarOpen
+            snap.searchSidebarVisible = isSidebarOpen && sidebarContentMode == .search
                 snap.isRulerVisible = isRulerVisible
                 snap.isZoomViewActive = isZoomViewActive
                 existingByDoc[item.documentID] = snap
@@ -38311,6 +38388,7 @@ extension NotebookView: UITextViewDelegate {
         bar1Tabs[idx].pan = pan
         bar1Tabs[idx].zoom = zoom
         bar1Tabs[idx].sidebarVisible = isSidebarOpen
+        bar1Tabs[idx].searchSidebarVisible = isSidebarOpen && sidebarContentMode == .search
         // V185 (#10): Persist independent per-tab Zoom View and Ruler states.
         bar1Tabs[idx].isZoomViewActive = isZoomViewActive
         bar1Tabs[idx].zoomViewState = zoomViewState
@@ -38329,10 +38407,16 @@ extension NotebookView: UITextViewDelegate {
     }
 
     /// V181 (#10) / V185 (#10): Snap sidebar instantaneously to the target tab's saved state (zero animation).
-    private func restoreBar1TabSidebarState(_ visible: Bool) {
+    private func restoreBar1TabSidebarState(_ visible: Bool, search: Bool = false) {
         stopSidebarTransition()
+        // V215 (#10): Modus der Seitenleiste (Seiten vs. „Dokument durchsuchen")
+        // wird pro Dokument mitgespeichert und wiederhergestellt.
+        sidebarContentMode = search ? .search : .pages
+        pagesSidebar.showingSearchPlaceholder = search
         if isSidebarOpen != visible {
             setSidebarOpen(visible, animated: false)
+        } else {
+            syncSidebarTiles()
         }
     }
 
@@ -38597,7 +38681,7 @@ extension NotebookView: UITextViewDelegate {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 self.isApplyingTabRestore = true
-                self.restoreBar1TabSidebarState(target.sidebarVisible)
+                self.restoreBar1TabSidebarState(target.sidebarVisible, search: target.searchSidebarVisible)
                 self.applyBar1TabState(target)
                 self.restoreBar1TabToolOverlays(from: target)
                 if !target.hasCustomViewport {
@@ -38688,7 +38772,7 @@ extension NotebookView: UITextViewDelegate {
             if target.hasLoadedPages && !target.pages.isEmpty {
                 UIView.performWithoutAnimation {
                     isApplyingTabRestore = true
-                    restoreBar1TabSidebarState(target.sidebarVisible)
+                    restoreBar1TabSidebarState(target.sidebarVisible, search: target.searchSidebarVisible)
                     applyBar1TabState(target)
                     restoreBar1TabToolOverlays(from: target)
                     isApplyingTabRestore = false
@@ -38744,7 +38828,7 @@ extension NotebookView: UITextViewDelegate {
                         if self.activeBar1TabID == tID {
                             UIView.performWithoutAnimation {
                                 self.isApplyingTabRestore = true
-                                self.restoreBar1TabSidebarState(snap.sidebarVisible)
+                                self.restoreBar1TabSidebarState(snap.sidebarVisible, search: snap.searchSidebarVisible)
                                 self.applyBar1TabState(snap)
                                 self.restoreBar1TabToolOverlays(from: snap)
                                 self.isApplyingTabRestore = false
@@ -38786,7 +38870,7 @@ extension NotebookView: UITextViewDelegate {
         if !keptWasActive {
             activeBar1TabID = kept.id
             UIView.performWithoutAnimation {
-                restoreBar1TabSidebarState(kept.sidebarVisible)
+                restoreBar1TabSidebarState(kept.sidebarVisible, search: kept.searchSidebarVisible)
                 applyBar1TabState(kept)
                 restoreBar1TabToolOverlays(from: kept)
             }

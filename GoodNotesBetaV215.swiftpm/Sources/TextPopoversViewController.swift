@@ -6041,10 +6041,10 @@ final class SettingsModalOverlayView: UIView {
         // Untermenü "Eigene Handschrift": grüne Option + Beschreibungstext.
         // V214 (#7): „grüne Option Handschrift hinzufügen" → Apple-Eingabe
         // „Benenne deine Handschrift:" — danach passiert vorerst nichts weiter.
-        addHandwritingButton.setLabel("Handschrift hinzufügen", color: .white)
-        addHandwritingButton.restingColor = UIColor.systemGreen
-        addHandwritingButton.hoverSurfaceColor = UIColor.systemGreen.withAlphaComponent(0.86)
-        addHandwritingButton.pressedSurfaceColor = UIColor.systemGreen.withAlphaComponent(0.72)
+        // V215 (#9): grau (nicht grün), mit Plus-Icon, UNTER der Beschreibung.
+        addHandwritingButton.setLabel("Handschrift hinzufügen")
+        addHandwritingButton.setLeadingIcon(UIImage(systemName: "plus",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
         addHandwritingButton.showsArrow = false
         addHandwritingButton.usesFullPillCorners = true
         addHandwritingButton.customCornerRadius = 22
@@ -7299,11 +7299,12 @@ final class SettingsModalOverlayView: UIView {
         rootScroll.contentSize = CGSize(width: w, height: max(h + 1, helpY + rowH + 24))
 
         // V210 (#6): "Eigene Handschrift" — leeres Untermenü + Beschreibungstext.
-        addHandwritingButton.frame = CGRect(x: pad + 16, y: 24, width: listW - 32, height: 50)
-        handwritingDescriptionLabel.frame = CGRect(x: pad + 16, y: 24 + 50 + 14,
+        handwritingDescriptionLabel.frame = CGRect(x: pad + 16, y: 24,
                                                    width: listW - 32, height: 88)
+        addHandwritingButton.frame = CGRect(x: pad + 16, y: 24 + 88 + 14,
+                                            width: listW - 32, height: 50)
         handwritingScroll.contentSize = CGSize(width: w,
-                                               height: max(h + 1, 24 + 50 + 14 + 88 + 24))
+                                               height: max(h + 1, 24 + 88 + 14 + 50 + 24))
 
         // Sprache
         languageGermanButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))

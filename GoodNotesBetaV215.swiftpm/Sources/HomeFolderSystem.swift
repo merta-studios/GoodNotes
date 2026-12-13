@@ -2247,8 +2247,8 @@ final class HomeFolderActionMenuOverlay: UIView, UITextFieldDelegate {
         // Group 1: Ordner anpassen (`B02FolderGreen`) + Inhalte raus (`B02FolderExtractGreen`)
         editButton.setLabel("Ordner anpassen")
         editButton.setLeadingIcon(Self.scaledIcon("B02FolderGreen", fallback: "folder.badge.gearshape", color: AppTheme.penSelection, traits: traitCollection))
-        editButton.usesFullPillCorners = false
-        editButton.customCornerRadius = 20
+        editButton.usesFullPillCorners = true
+        editButton.customCornerRadius = 22
         editButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         editButton.showsArrow = false
         editButton.addTarget(self, action: #selector(editTapped), for: .touchUpInside)
@@ -2256,8 +2256,8 @@ final class HomeFolderActionMenuOverlay: UIView, UITextFieldDelegate {
 
         unpackButton.setLabel("Inhalte raus")
         unpackButton.setLeadingIcon(Self.scaledIcon("B02FolderExtractGreen", fallback: "folder.badge.minus", color: AppTheme.penSelection, traits: traitCollection))
-        unpackButton.usesFullPillCorners = false
-        unpackButton.customCornerRadius = 20
+        unpackButton.usesFullPillCorners = true
+        unpackButton.customCornerRadius = 22
         unpackButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         unpackButton.showsArrow = false
         unpackButton.isEnabled = hasChildren
@@ -2272,8 +2272,8 @@ final class HomeFolderActionMenuOverlay: UIView, UITextFieldDelegate {
         // Group 2: Bewegen (`B04MoveBookGreen`) + Kopieren (`B01Copy`) + Einfügen (`B01Paste`)
         moveButton.setLabel("Bewegen")
         moveButton.setLeadingIcon(Self.scaledIcon("B04MoveBookGreen", fallback: "folder", color: AppTheme.penSelection, traits: traitCollection))
-        moveButton.usesFullPillCorners = false
-        moveButton.customCornerRadius = 20
+        moveButton.usesFullPillCorners = true
+        moveButton.customCornerRadius = 22
         moveButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         moveButton.showsArrow = false
         moveButton.addTarget(self, action: #selector(moveTapped), for: .touchUpInside)
@@ -2285,8 +2285,8 @@ final class HomeFolderActionMenuOverlay: UIView, UITextFieldDelegate {
 
         copyButton.setLabel("Kopieren")
         copyButton.setLeadingIcon(Self.scaledIcon("B01Copy", fallback: "doc.on.doc", color: AppTheme.penSelection, traits: traitCollection))
-        copyButton.usesFullPillCorners = false
-        copyButton.customCornerRadius = 20
+        copyButton.usesFullPillCorners = true
+        copyButton.customCornerRadius = 22
         copyButton.layer.maskedCorners = []
         copyButton.showsArrow = false
         copyButton.addTarget(self, action: #selector(copyTapped), for: .touchUpInside)
@@ -2294,8 +2294,8 @@ final class HomeFolderActionMenuOverlay: UIView, UITextFieldDelegate {
 
         pasteButton.setLabel("Einfügen")
         pasteButton.setLeadingIcon(Self.scaledIcon("B01Paste", fallback: "doc.on.clipboard", color: AppTheme.penSelection, traits: traitCollection))
-        pasteButton.usesFullPillCorners = false
-        pasteButton.customCornerRadius = 20
+        pasteButton.usesFullPillCorners = true
+        pasteButton.customCornerRadius = 22
         pasteButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         pasteButton.showsArrow = false
         pasteButton.isEnabled = canPaste
@@ -2310,8 +2310,8 @@ final class HomeFolderActionMenuOverlay: UIView, UITextFieldDelegate {
         // Group 3: In den Papierkorb (red trash icon)
         deleteButton.setLabel("In den Papierkorb", destructive: true)
         deleteButton.setLeadingIcon(Self.scaledIcon("B01Delete", fallback: "trash", color: .systemRed, traits: traitCollection))
-        deleteButton.usesFullPillCorners = false
-        deleteButton.customCornerRadius = 20
+        deleteButton.usesFullPillCorners = true
+        deleteButton.customCornerRadius = 22
         deleteButton.layer.maskedCorners = [
             .layerMinXMinYCorner, .layerMaxXMinYCorner,
             .layerMinXMaxYCorner, .layerMaxXMaxYCorner
@@ -3284,8 +3284,10 @@ final class HomeNotebookActionMenuOverlay: UIView, UITextFieldDelegate {
             }.withRenderingMode(.alwaysOriginal)
             btn.setLeadingIcon(scaled)
         }
-        btn.usesFullPillCorners = false
-        btn.customCornerRadius = radius
+        // V215 (#4): „nicht so abgerundet wie typisch andere Optionen der App" —
+        // typische App-Optionen = volle Kapsel r = 22 wie die Settings-Zeilen.
+        btn.usesFullPillCorners = true
+        btn.customCornerRadius = 22
         btn.layer.maskedCorners = corners
         btn.showsArrow = false
     }

@@ -1,12 +1,14 @@
 import UIKit
 import WebKit
+import PhotosUI
 
 // V206 (#10): Weltkugel-Fenster. DESIGN APP-FREMD — bewusst KEIN GoodNotes-Look:
 // leeres dunkelgraues, quadratisches/eckiges Fenster (KEIN cornerRadius), sehr leichter
 // transparent-weißer Rand, ganz leichter kurzer Schatten. Kein Liquid Glass am ✕.
 // Z-Index: über ALLES. Harte Ausnahme: die Lasso-Bar und die Apple-Pencil-Squeeze-Bar
 // dürfen darüber liegen (sie leben in NotebookView — dokumentierte Ausnahme).
-final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDelegate {
+final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDelegate,
+    UITextViewDelegate, PHPickerViewControllerDelegate {
 
     static let defaultSize = CGSize(width: 360, height: 300)
     private static let minSize = CGSize(width: 220, height: 170)
@@ -31,6 +33,22 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         cfg.mediaTypesRequiringUserActionForPlayback = []
         return cfg
     }())
+    // V215 (#3): KI-Assistent-Chat-Seite — TextBox wie die YouTube-Box unten, wächst
+    // mit den Zeilen (max. halbe Fensterhöhe, darüber Scrollen in der Box), rechts ein
+    // quadratischer Absenden-Button (ohne Funktion), Placeholder „Welche Frage hast du?"
+    // mittig, links ein Plus-Button → Foto-Galerie (max. 3 Bilder als Vorschau-Felder
+    // ÜBER der Box, kleines ✕ zum Löschen), oben links unter „Zurück" ein Menü-Button
+    // (ohne Funktion).
+    private let chatMenuButton = UIButton(type: .system)
+    private let chatPlusButton = UIButton(type: .system)
+    private let chatInputTextView = UITextView()
+    private let chatPlaceholderLabel = UILabel()
+    private let chatSendButton = UIButton(type: .system)
+    private let chatAttachmentsBar = UIView()
+    private var chatChipViews: [UIImageView] = []
+    private var chatChipCloseButtons: [UIButton] = []
+    private var chatAttachments: [UIImage] = []
+    private var chatInputH: CGFloat = 44
     private let backButton = UIButton(type: .system)
     private var detailVisible = false
     private let closeButton = UIButton(type: .system)
@@ -102,6 +120,14 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
         videoLinkField.placeholder = "https://www.youtube.com/watch?v=..."
         videoLinkField.font = UIFont.systemFont(ofSize: 13)
+        // V215 (#3): „Text links und rechts mehr Abstand … von der Höhe her mittig".
+        videoLinkField.contentVerticalAlignment = .center
+        let fieldPad = UIView(frame: CGRect(x: 0, y: 0, width: 12, height: 1))
+        videoLinkField.leftView = fieldPad
+        videoLinkField.leftViewMode = .always
+        let fieldPadR = UIView(frame: CGRect(x: 0, y: 0, width: 12, height: 1))
+        videoLinkField.rightView = fieldPadR
+        videoLinkField.rightViewMode = .always
         videoLinkField.textColor = .white
         videoLinkField.backgroundColor = UIColor.white.withAlphaComponent(0.07)
         videoLinkField.layer.borderWidth = 1
@@ -129,6 +155,52 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         playerView.scrollView.isScrollEnabled = false
         playerView.isHidden = true
         detailView.addSubview(playerView)
+
+        // V215 (#3): KI-Chat-Bausteine (im dunklen Detail-Design).
+        chatMenuButton.setImage(UIImage(systemName: "list.bullet",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)),
+            for: .normal)
+        chatMenuButton.tintColor = UIColor.white.withAlphaComponent(0.85)
+        chatMenuButton.backgroundColor = UIColor(white: 0.28, alpha: 1)
+        chatMenuButton.layer.cornerRadius = 6
+        chatMenuButton.layer.borderWidth = 1
+        chatMenuButton.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        detailView.addSubview(chatMenuButton)
+
+        chatPlusButton.setImage(UIImage(systemName: "plus",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
+            for: .normal)
+        chatPlusButton.tintColor = UIColor(white: 0.22, alpha: 1)
+        chatPlusButton.backgroundColor = .white
+        chatPlusButton.layer.cornerRadius = 8
+        chatPlusButton.addTarget(self, action: #selector(chatPlusTapped), for: .touchUpInside)
+        detailView.addSubview(chatPlusButton)
+
+        chatInputTextView.backgroundColor = .white
+        chatInputTextView.layer.cornerRadius = 8
+        chatInputTextView.font = UIFont.systemFont(ofSize: 13)
+        chatInputTextView.textContainerInset = UIEdgeInsets(top: 11, left: 8, bottom: 11, right: 8)
+        chatInputTextView.textContainer.lineFragmentPadding = 4
+        chatInputTextView.delegate = self
+        chatInputTextView.isScrollEnabled = false
+        detailView.addSubview(chatInputTextView)
+
+        chatPlaceholderLabel.text = "Welche Frage hast du?"
+        chatPlaceholderLabel.font = UIFont.systemFont(ofSize: 13)
+        chatPlaceholderLabel.textColor = UIColor(white: 0.62, alpha: 1)
+        chatPlaceholderLabel.textAlignment = .center
+        chatInputTextView.addSubview(chatPlaceholderLabel)
+
+        chatSendButton.setImage(UIImage(systemName: "arrow.up",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)),
+            for: .normal)
+        chatSendButton.tintColor = .white
+        chatSendButton.backgroundColor = AppTheme.penSelection
+        chatSendButton.layer.cornerRadius = 8
+        detailView.addSubview(chatSendButton)
+
+        chatAttachmentsBar.isHidden = true
+        detailView.addSubview(chatAttachmentsBar)
 
         // ✕ oben rechts — quadratisch, weiß-transparenter Klick-Hintergrund, KEIN Glass.
         closeButton.setTitle("✕", for: .normal)
@@ -265,13 +337,46 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         detailView.frame = CGRect(x: 0, y: 0, width: w, height: h)
         let backSide: CGFloat = 30
         backButton.frame = CGRect(x: 8, y: 8, width: backSide, height: backSide)
-        // V214 (#3): Prompt + „Abspielen" ZENTRIERT („Titel und Abspielen zentrieren").
-        // Im Play-Modus (playerView sichtbar) füllt der Player die ganze Detail-Fläche.
+        // V214 (#3): Prompt + „Abspielen" ZENTRIERT. V215 (#3): „Text links und rechts
+        // mehr Abstand … alles von der Höhe her mittig zentriert" — der Block
+        // (Prompt + Feld + Abspielen) sitzt VERTIKAL MITTIG in der Detail-Fläche.
         let pad: CGFloat = 14
         let topY: CGFloat = 8 + backSide + 14
-        videoPromptLabel.frame = CGRect(x: pad, y: topY, width: w - pad * 2, height: 38)
-        videoLinkField.frame = CGRect(x: pad, y: topY + 48, width: w - pad * 2, height: 38)
-        playButton.frame = CGRect(x: round((w - 132) * 0.5), y: topY + 96, width: 132, height: 36)
+        let blockH: CGFloat = 38 + 10 + 38 + 10 + 36
+        let blockY = topY + max(0, round((h - topY - pad - blockH) * 0.5))
+        videoPromptLabel.frame = CGRect(x: pad, y: blockY, width: w - pad * 2, height: 38)
+        videoLinkField.frame = CGRect(x: pad, y: blockY + 48, width: w - pad * 2, height: 38)
+        playButton.frame = CGRect(x: round((w - 132) * 0.5), y: blockY + 96, width: 132, height: 36)
+        // V215 (#3): KI-Chat-Layout — Box unten (wie die YouTube-Box), Plus links,
+        // quadratischer Absenden rechts, Bild-Vorschauen darüber, Menü unter „Zurück".
+        if !chatInputTextView.isHidden {
+            chatMenuButton.frame = CGRect(x: 12, y: 8 + backSide + 10, width: 34, height: 34)
+            let sendSide: CGFloat = 38
+            let plusSide: CGFloat = 38
+            let maxChatH = max(44, floor(h * 0.5))
+            chatInputH = min(max(44, chatInputH), maxChatH)
+            chatInputTextView.isScrollEnabled = chatInputH >= maxChatH - 0.5
+            let inputY = h - 12 - chatInputH
+            chatPlusButton.frame = CGRect(x: 12, y: inputY + (chatInputH - plusSide) * 0.5,
+                                          width: plusSide, height: plusSide)
+            chatSendButton.frame = CGRect(x: w - 12 - sendSide,
+                                          y: inputY + (chatInputH - sendSide) * 0.5,
+                                          width: sendSide, height: sendSide)
+            chatInputTextView.frame = CGRect(x: 12 + plusSide + 8, y: inputY,
+                                             width: w - (12 + plusSide + 8) * 2, height: chatInputH)
+            chatPlaceholderLabel.frame = chatInputTextView.bounds
+            let chipsH: CGFloat = chatAttachments.isEmpty ? 0 : (44 + 8)
+            chatAttachmentsBar.frame = CGRect(x: 12, y: inputY - chipsH,
+                                              width: w - 24, height: chipsH)
+            chatAttachmentsBar.isHidden = chatAttachments.isEmpty
+            for (i, chip) in chatChipViews.enumerated() {
+                chip.frame = CGRect(x: CGFloat(i) * 54, y: 0, width: 44, height: 44)
+                if i < chatChipCloseButtons.count {
+                    chatChipCloseButtons[i].frame = CGRect(x: CGFloat(i) * 54 + 30, y: -4,
+                                                           width: 20, height: 20)
+                }
+            }
+        }
         if playerView.isHidden {
             playerView.frame = CGRect(x: pad, y: topY + 144, width: w - pad * 2,
                                       height: max(0, h - topY - 144 - pad))
@@ -301,15 +406,26 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             return
         }
         videoLinkField.resignFirstResponder()
-        // V214 (#3): „Abspielen funktioniert nicht — YouTube Fehler 153" = fehlender
-        // Referer beim `loadHTMLString(baseURL: nil)`. Die Embed-Seite DIREKT als
-        // Anfrage laden (echter Origin/Referer) — Fehler 153 weg. Titel + Eingabe
-        // verschwinden, der Player füllt die Detail-Fläche.
-        let embedURLString = "https://www.youtube-nocookie.com/embed/\(videoID)"
-            + "?playsinline=1&autoplay=1&rel=0"
-        if let embedURL = URL(string: embedURLString) {
-            playerView.load(URLRequest(url: embedURL))
-        }
+        // V215 (#3): „es kommt immer noch Fehler 153" — YouTube verlangt seit 2025 einen
+        // HTTP-Referer auf Embed-Anfragen. Eine DIREKTE Top-Level-Anfrage trägt KEINEN
+        // Referer (deshalb half V214s loadRequest nicht). GOOGLE-DOKU-FIX: lokales
+        // HTML mit `baseURL` = https://<Bundle-ID> — die IFrame-Anfrage trägt damit
+        // automatisch den Referer; zusätzlich `widget_referrer` + Referrer-Policy.
+        let appReferrer = ("https://" + (Bundle.main.bundleIdentifier
+            ?? "de.mertastudios.goodnotes.betav29")).lowercased()
+        let referrerEnc = appReferrer.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        let html = "<html><head>"
+            + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no\">"
+            + "<meta name=\"referrer\" content=\"strict-origin-when-cross-origin\"></head>"
+            + "<body style=\"margin:0;background:#000;overflow:hidden\">"
+            + "<iframe style=\"position:absolute;inset:0;width:100%;height:100%;border:0\""
+            + " src=\"https://www.youtube.com/embed/\(videoID)?playsinline=1&autoplay=1&rel=0&widget_referrer=\(referrerEnc)\""
+            + " referrerpolicy=\"strict-origin-when-cross-origin\""
+            + " allow=\"autoplay; encrypted-media; picture-in-picture\" allowfullscreen></iframe>"
+            + "</body></html>"
+        playerView.customUserAgent = "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)"
+            + " AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        playerView.loadHTMLString(html, baseURL: URL(string: appReferrer))
         playerView.isHidden = false
         setNeedsLayout()
     }
@@ -350,6 +466,97 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     // MARK: - Detail-Seite (V211 #5): Überblenden + Zurück
 
+    // MARK: - V215 (#3): KI-Chat
+
+    @objc private func chatPlusTapped() {
+        // Plus-Button → Foto-Galerie, max. 3 Bilder insgesamt.
+        guard chatAttachments.count < 3 else { return }
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.filter = .images
+        config.selectionLimit = max(1, 3 - chatAttachments.count)
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = self
+        var responder: UIResponder? = next
+        while let cur = responder {
+            if let vc = cur as? UIViewController {
+                vc.present(picker, animated: true)
+                return
+            }
+            responder = cur.next
+        }
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        let free = 3 - chatAttachments.count
+        for result in results.prefix(max(0, free)) {
+            result.itemProvider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
+                guard let image = object as? UIImage else { return }
+                DispatchQueue.main.async {
+                    guard let self, self.chatAttachments.count < 3 else { return }
+                    self.chatAttachments.append(image)
+                    self.refreshChatAttachments()
+                    self.setNeedsLayout()
+                }
+            }
+        }
+    }
+
+    private func refreshChatAttachments() {
+        for chip in chatChipViews { chip.removeFromSuperview() }
+        for btn in chatChipCloseButtons { btn.removeFromSuperview() }
+        chatChipViews = []
+        chatChipCloseButtons = []
+        for (index, image) in chatAttachments.enumerated() {
+            let chip = UIImageView(image: image)
+            chip.contentMode = .scaleAspectFill
+            chip.clipsToBounds = true
+            chip.layer.cornerRadius = 8
+            chip.layer.borderWidth = 1
+            chip.layer.borderColor = UIColor.white.withAlphaComponent(0.25).cgColor
+            chatAttachmentsBar.addSubview(chip)
+            chatChipViews.append(chip)
+            let close = UIButton(type: .system)
+            close.setImage(UIImage(systemName: "xmark.circle.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)),
+                for: .normal)
+            close.tintColor = UIColor.white
+            close.layer.shadowColor = UIColor.black.cgColor
+            close.layer.shadowOpacity = 0.45
+            close.layer.shadowRadius = 2
+            close.layer.shadowOffset = CGSize(width: 0, height: 1)
+            close.tag = index
+            close.addTarget(self, action: #selector(chatChipCloseTapped(_:)), for: .touchUpInside)
+            chatAttachmentsBar.addSubview(close)
+            chatChipCloseButtons.append(close)
+        }
+    }
+
+    @objc private func chatChipCloseTapped(_ sender: UIButton) {
+        // Kleines ✕ am Vorschau-Feld löscht genau dieses Bild.
+        let index = sender.tag
+        guard index >= 0 && index < chatAttachments.count else { return }
+        chatAttachments.remove(at: index)
+        refreshChatAttachments()
+        setNeedsLayout()
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        guard textView === chatInputTextView else { return }
+        chatPlaceholderLabel.isHidden = !textView.text.isEmpty
+        // V215 (#3): Box wächst mit den Zeilen bis zur halben Fensterhöhe, darüber
+        // scrollt sie intern.
+        let maxChatH = max(44, floor(detailView.bounds.height * 0.5))
+        let fitW = textView.bounds.width > 1 ? textView.bounds.width : 200
+        let fitting = ceil(textView.sizeThatFits(
+            CGSize(width: fitW, height: .greatestFiniteMagnitude)).height)
+        let target = min(max(44, fitting), maxChatH)
+        if abs(target - chatInputH) > 0.5 {
+            chatInputH = target
+            setNeedsLayout()
+        }
+    }
+
     private func showDetail(title: String) {
         guard !detailVisible else { return }
         detailVisible = true
@@ -360,6 +567,13 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         videoPromptLabel.isHidden = !isVideo
         videoLinkField.isHidden = !isVideo
         playButton.isHidden = !isVideo
+        // V215 (#3): „KI-Assistent" bekommt unten die Chat-TextBox wie bei YouTube.
+        let isChat = (title == "KI-Assistent")
+        chatMenuButton.isHidden = !isChat
+        chatPlusButton.isHidden = !isChat
+        chatInputTextView.isHidden = !isChat
+        chatSendButton.isHidden = !isChat
+        chatAttachmentsBar.isHidden = !isChat || chatAttachments.isEmpty
         if !isVideo {
             playerView.isHidden = true
             playerView.loadHTMLString("", baseURL: nil)
@@ -376,6 +590,13 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func backTapped() {
         guard detailVisible else { return }
+        // V215 (#3): KI-Chat beim Verlassen zurücksetzen.
+        chatInputTextView.text = ""
+        chatPlaceholderLabel.isHidden = false
+        chatInputH = 44
+        chatAttachments.removeAll()
+        refreshChatAttachments()
+        chatInputTextView.resignFirstResponder()
         // V214 (#3): „beim Abspielen … zurück Knopf oben links führt einen zurück zu
         // der link Eingabe" — im Play-Modus zurück zur Eingabe, nicht raus.
         if !playerView.isHidden {
