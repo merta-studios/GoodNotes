@@ -1285,7 +1285,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         sideSegment.addTarget(self, action: #selector(sideSegmentChanged(_:)), for: .valueChanged)
         // V214 (#5): nicht im „Notizbuch erstellen"-Kontext (isModal) — dort gehört
         // keine Seiten-/Vorlage-Auswahl hin.
-        sideSegment.isHidden = isModal
+        sideSegment.isHidden = isEmbeddedInModal
         bodyScroll.addSubview(sideSegment)
 
         sectionHeaderLabel.text = "Umschlag-Vorlagen"
@@ -2217,7 +2217,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
 
         let sidePad: CGFloat = 22
         // V213 (#6): Segment „Seite"/"Vorlage" wie im Papierfenster (y 14, 32 pt).
-        sideSegment.isHidden = isModal
+        sideSegment.isHidden = isEmbeddedInModal
         var segShift: CGFloat = 0
         let segW2: CGFloat = min(300, panelW - sidePad * 2)
         sideSegment.frame = CGRect(x: round((panelW - segW2) * 0.5), y: 14,

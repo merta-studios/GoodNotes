@@ -120,7 +120,7 @@ final class TrashWindowView: UIView {
 
     /// V213 (#5a): Blattwerk-Icons aspektgetreu auf 22 pt (vorher naturgroß = „gedehnt").
     private static func trashIcon(_ name: String) -> UIImage? {
-        guard let raw = BlattwerkArtwork.fixed(name, traits: traitCollection) else { return nil }
+        guard let raw = BlattwerkArtwork.fixed(name, traits: UITraitCollection.current) else { return nil }
         return UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { _ in
             raw.draw(in: CGRect(x: 0, y: 0, width: 22, height: 22))
         }.withRenderingMode(.alwaysOriginal)
