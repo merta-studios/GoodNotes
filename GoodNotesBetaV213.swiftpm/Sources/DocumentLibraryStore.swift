@@ -1834,6 +1834,50 @@ final class DocumentLibraryStore: @unchecked Sendable {
         }
     }
 
+    /// V213 (#5): „Im Papierkorb landen keine Notizbücher" — gelöschte Notizbücher
+    /// müssen im Papierkorb sichtbar WIEDERHERSTELLBAR sein.
+    func restoreDocumentFromTrash(id: UUID, sourceWindowID: UUID? = nil) {
+        stateLock.lock()
+        guard let idx = documents.firstIndex(where: { $0.id == id }), documents[idx].isTrashed else {
+            stateLock.unlock()
+            return
+        }
+        documents[idx].isTrashed = false
+        documents[idx].trashedAt = nil
+        documents[idx].updatedAt = Date()
+        stateLock.unlock()
+        scheduleSaveIndex()
+        postLibraryChanged(sourceWindowID: sourceWindowID, documentID: id)
+    }
+
+    /// V213 (#5): Notizbuch ENDGÜLTIG löschen — Seiten-Dateien, Manifest und
+    /// Papierkorb-Reste dieses Dokuments mit entfernen.
+    func purgeDocumentPermanently(id: UUID, sourceWindowID: UUID? = nil) {
+        stateLock.lock()
+        documents.removeAll { $0.id == id }
+        let beforeCount = tabSession.tabs.count
+        tabSession.tabs.removeAll { $0.documentID == id }
+        var tabRemoved = beforeCount != tabSession.tabs.count
+        if tabRemoved {
+            if let active = tabSession.activeTabID,
+               !tabSession.tabs.contains(where: { $0.id == active }) {
+                tabSession.activeTabID = tabSession.tabs.first?.id
+            }
+        }
+        stateLock.unlock()
+        let fm = FileManager.default
+        try? fm.removeItem(at: pagesFolderURL(for: id))
+        try? fm.removeItem(at: manifestURL(for: id))
+        PageTrashStore.shared.purgePages(ofDocument: id)
+        if copiedDocumentID == id { copiedDocumentID = nil }
+        scheduleSaveIndex()
+        postLibraryChanged(sourceWindowID: sourceWindowID, documentID: id)
+        if tabRemoved {
+            scheduleSaveTabs(immediate: true)
+            postTabsChanged(sourceWindowID: sourceWindowID)
+        }
+    }
+
     func moveDocumentToTrash(id: UUID, sourceWindowID: UUID? = nil) {
         var changed = false
         var tabRemoved = false

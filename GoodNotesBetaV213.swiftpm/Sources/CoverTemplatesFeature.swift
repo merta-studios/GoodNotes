@@ -1063,6 +1063,12 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
     private let colorPaletteTray = UIView()
     private var colorSwatchButtons: [UIControl] = []
 
+    // V213 (#6): seitliche Auswahl „Seite"/"Vorlage" — EXAKT wie im Papierfenster
+    // (Apple-UISegmentedControl, y 14 über dem Hero, zentriert). „Seite" wechselt zur
+    // Papier-Seite (`onSwitchToPaperSide`), „Vorlage" bleibt hier.
+    private let sideSegment = UISegmentedControl(items: ["Seite", "Vorlage"])
+    /// V213 (#6): Wechsel zur Seiten-/Papier-Seite (im Erstellen-Fenster: Picker tauschen).
+    var onSwitchToPaperSide: (() -> Void)?
     private let listSection = UIView()
     private let sectionHeaderLabel = UILabel()
     private let editToggleButton = UIButton(type: .system)
@@ -1109,26 +1115,36 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         selectedCover
     }
 
+    @objc private func sideSegmentChanged(_ sender: UISegmentedControl) {
+        if sender.selectedSegmentIndex == 0 {
+            // V213 (#6): „Seite" — zur Papier-/Seite-Seite wechseln.
+            sender.selectedSegmentIndex = 1
+            HomePencilHaptics.tap(in: sender)
+            onSwitchToPaperSide?()
+        }
+    }
+
+    /// V213 (#7): „es soll exakt wie das Papierfenster sein" — DIESELBE zentrierte
+    /// Fenster-Überblendung wie alle anderen Fenster (reiner Opazitäts-Fade, KEIN
+    /// Scale-Transform, 0.22/0.16 EaseOut/EaseIn). Vorher: Spring 0.28 + 0.94-Scale.
     func presentAnimated() {
         layoutIfNeeded()
         backdropView.alpha = 0
         panel.alpha = 0
-        panel.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-        UIView.animate(withDuration: 0.28, delay: 0,
-                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+        panel.transform = .identity
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             self.backdropView.alpha = 1
             self.panel.alpha = 1
-            self.panel.transform = .identity
         }
     }
 
+    /// V213 (#7): Spiegel-Schließen — dieselbe einheitliche Überblendung wie alle Fenster.
     func dismissAnimated(completion: @escaping () -> Void) {
-        UIView.animate(withDuration: 0.17, delay: 0,
+        UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseIn]) {
             self.backdropView.alpha = 0
             self.panel.alpha = 0
-            self.panel.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
         } completion: { _ in
             self.removeFromSuperview()
             completion()
@@ -1261,6 +1277,13 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
 
         listSection.backgroundColor = AppTheme.surface
         bodyScroll.addSubview(listSection)
+
+        // V213 (#6): Apple-UISegmentedControl „Seite"/"Vorlage" — Optik/Position wie im
+        // Papierfenster (y 14 über dem Hero, zentriert, 32 pt). „Seite" wechselt zur
+        // Papier-/Seite-Seite, „Vorlage" bleibt im Umschlag-Fenster.
+        sideSegment.selectedSegmentIndex = 1
+        sideSegment.addTarget(self, action: #selector(sideSegmentChanged(_:)), for: .valueChanged)
+        bodyScroll.addSubview(sideSegment)
 
         sectionHeaderLabel.text = "Umschlag-Vorlagen"
         sectionHeaderLabel.font = AppTheme.futuraDemi(17)
@@ -1427,9 +1450,9 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
             self.layoutIfNeeded()
         }
         if animated {
+            // V213 (#7): flaches EaseOut wie im Papierfenster (kein Spring).
             UIView.animate(withDuration: 0.24, delay: 0,
-                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut],
                            animations: changes)
         } else {
             changes()
@@ -1776,7 +1799,13 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
             boundingBox: CGSize(width: 240, height: 280),
             scale: max(2.0, traitCollection.displayScale)
         )
-        previewImageView.image = img
+        // V213 (#7): Hero-Vorschau weich überblenden — wie im Papierfenster (vorher
+        // harter Bild-Swap = „hässliche Animationen").
+        UIView.transition(with: previewImageView, duration: 0.18,
+                          options: [.transitionCrossDissolve, .beginFromCurrentState,
+                                    .allowUserInteraction]) {
+            self.previewImageView.image = img
+        }
         setNeedsLayout()
     }
 
@@ -1873,8 +1902,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         }
         rebuildSettingsRows()
         UIView.animate(withDuration: 0.22, delay: 0,
-                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             self.layoutIfNeeded()
         }
     }
@@ -1936,11 +1964,12 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         pickerSheetCard = card
         bg.alpha = 0
         card.alpha = 0
-        card.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
-        UIView.animate(withDuration: 0.20, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0) {
+        card.transform = .identity
+        // V213 (#7): einheitliche Überblendung (Fade, kein Scale/Spring).
+        UIView.animate(withDuration: 0.20, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             bg.alpha = 1
             card.alpha = 1
-            card.transform = .identity
         }
     }
 
@@ -2184,7 +2213,14 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         }
 
         let sidePad: CGFloat = 22
-        var cursorY: CGFloat = 0
+        // V213 (#6): Segment „Seite"/"Vorlage" wie im Papierfenster (y 14, 32 pt).
+        sideSegment.isHidden = false
+        var segShift: CGFloat = 0
+        let segW2: CGFloat = min(300, panelW - sidePad * 2)
+        sideSegment.frame = CGRect(x: round((panelW - segW2) * 0.5), y: 14,
+                                   width: segW2, height: 32)
+        segShift = 14 + 32 + 12
+        var cursorY: CGFloat = segShift
 
         if mode == .browse {
             let isCompact = panelW < 520
@@ -2208,7 +2244,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
                 let boxH: CGFloat = 192
                 var fw = boxW, fh = fw * aspect
                 if fh > boxH { fh = boxH; fw = fh / max(0.2, aspect) }
-                previewShadowWrap.frame = CGRect(x: round((panelW - fw) * 0.5), y: 18, width: round(fw), height: round(fh))
+                previewShadowWrap.frame = CGRect(x: round((panelW - fw) * 0.5), y: 18 + segShift, width: round(fw), height: round(fh))
                 previewImageView.frame = previewShadowWrap.bounds
                 var sy = previewShadowWrap.frame.maxY + 18
                 if selectedCover.hasEditableSettings {
@@ -2233,7 +2269,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
                     ? (rowsH + (trayH > 0 ? 10 + trayH : 0))
                     : 54
                 let heroH = max(248, rightTotalH + 36)
-                heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: heroH)
+                heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: heroH + segShift)
 
                 let maxPW = min(leftW - 12, 196)
                 let maxPH = heroH - 42
@@ -2241,12 +2277,12 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
                 if fh > maxPH { fh = maxPH; fw = fh / max(0.2, aspect) }
                 previewShadowWrap.frame = CGRect(
                     x: round(sidePad + (leftW - fw) * 0.5),
-                    y: round((heroH - fh) * 0.5),
+                    y: round((heroH - fh) * 0.5) + segShift,
                     width: round(fw), height: round(fh)
                 )
                 previewImageView.frame = previewShadowWrap.bounds
 
-                let ry = round((heroH - rightTotalH) * 0.5)
+                let ry = round((heroH - rightTotalH) * 0.5) + segShift
                 if selectedCover.hasEditableSettings {
                     settingsCard.frame = CGRect(x: rightX, y: ry, width: rightW, height: rowsH)
                     layoutSettingsCardRows(rowH: rowH)
@@ -2319,6 +2355,8 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         let listH = max(contentRect.height - cursorY, ly)
         listSection.frame = CGRect(x: 0, y: cursorY, width: panelW, height: listH)
         bodyScroll.contentSize = CGSize(width: panelW, height: cursorY + listH)
+        // V213 (#6): Segment liegt über Hero UND Liste („komplett weg"-Falle).
+        bodyScroll.bringSubviewToFront(sideSegment)
     }
 
     private func layoutSettingsCardRows(rowH: CGFloat) {
@@ -2449,8 +2487,13 @@ private final class CoverCardControl: UIControl {
 
     override var isHighlighted: Bool {
         didSet {
-            UIView.animate(withDuration: 0.16, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0) {
-                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+            // V213 (#7): Druck-Feedback wie die Papierfenster-Karten (Flächen-Tönung,
+            // 0.13 s) statt Spring-Scale.
+            UIView.animate(withDuration: 0.13, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.backgroundColor = self.isHighlighted
+                    ? UIColor.black.withAlphaComponent(0.06)
+                    : .clear
             }
         }
     }

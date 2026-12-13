@@ -9,7 +9,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV212App: App {
+struct GoodNotesBetaV213App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
@@ -421,6 +421,14 @@ private final class NotebookHostViewController: UIViewController {
             }
         }
         overlay.frame = rootView.bounds
+        // V213 (#6): „Seite" im Segment — zum Papierfenster wechseln.
+        overlay.onSwitchToPaperSide = { [weak self, weak overlay] in
+            overlay?.removeFromSuperview()
+            if self?.homeCoverTemplatesOverlay === overlay {
+                self?.homeCoverTemplatesOverlay = nil
+            }
+            self?.presentHomeManageTemplatesOverlay()
+        }
         rootView.addSubview(overlay)
         homeCoverTemplatesOverlay = overlay
         overlay.startInDirectEditMode()
@@ -473,6 +481,19 @@ private final class NotebookHostViewController: UIViewController {
         // V206 (#8d): „Aktuelles Dokument" ist nur in einem Dokument bedienbar — im
         // Hauptmenü abgedunkelt und nicht anklickbar.
         modal.isInDocument = homeScreenView.isHidden
+        // V213 (#3): „programmiere den Button dass er klappt" — die Ausführung läuft über
+        // die BESTEHENDEN Import-Systeme des Notebooks (PDF-Raster, .importedImage-Seiten,
+        // insertNewPages/appendPages, Bild-Tool-Einfügen) + Apple-Lade-Spinner im Modal.
+        modal.onImportRequest = { [weak self, weak modal] url, targetDocID, asImage, position in
+            guard let self else {
+                modal?.finishImport(success: false)
+                return
+            }
+            self.notebookView.performShareImport(shareURL: url, targetDocumentID: targetDocID,
+                                                 asImage: asImage, position: position) { success in
+                modal?.finishImport(success: success)
+            }
+        }
         modal.onDismiss = { [weak self, weak modal] in
             modal?.dismissAnimated {
                 if self?.importModalOverlay === modal {

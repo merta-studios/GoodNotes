@@ -250,6 +250,14 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
         picker.onEmbeddedClose = { [weak self] in
             self?.closeTapped()
         }
+        // V213 (#6): Segment „Seite" — im Erstellen-Fenster zum Papier-Picker tauschen.
+        picker.onSwitchToPaperSide = { [weak self, weak picker] in
+            guard let self, let picker else { return }
+            self.popSubOverlay(picker) {
+                if self.activeCoverOverlay === picker { self.activeCoverOverlay = nil }
+                self.openPaperPicker()
+            }
+        }
         activeCoverOverlay = picker
         pushSubOverlay(picker)
     }

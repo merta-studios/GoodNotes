@@ -288,7 +288,7 @@ final class PageRenderCache {
         let q = OperationQueue()
         q.name = "de.merta.goodnotes.passivePageRender"
         q.qualityOfService = .userInitiated
-        q.maxConcurrentOperationCount = 2
+        q.maxConcurrentOperationCount = 4
         return q
     }()
     /// V201 (#1): in-flight renders keyed by the FULL `CacheKey` — a quick-bucket pass and

@@ -458,7 +458,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     // completely normal page template — applying one bakes the cover artwork into the page.
     private var coverModeActive = false
     private var selectedCoverItem: CoverTemplateDescriptor?
-    private let paperCoverSegment = UISegmentedControl(items: ["Papier", "Umschlag"])
+    // V213 (#6): „seitliche Auswahl mit Seite und Vorlage" — Labels wie benannt.
+    private let paperCoverSegment = UISegmentedControl(items: ["Seite", "Vorlage"])
 
     /// V210 (#8): Träger der seitlichen Auswahl (Papier/Umschlag) — der Slider-Pill
     /// rutscht zwischen beiden Hälften („Rutsch-Animation"). Zuvor waren Slider +
@@ -3069,7 +3070,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         // nach unten Richtung Mitte"). Kein segShift mehr, die Inhalte rücken hoch.
         // V211 (#7): Apple-UISegmentedControl ÜBER „Papier" und „Papier Einstellungen"
         // („nicht darunter") — in BEIDEN Fenstern (Mehr Vorlagen + Vorlage bearbeiten).
-        let segNowVisible = !isEmbeddedInModal
+        // V213 (#6): „IST WIEDER KOMPLETT WEG" — das Segment war im Embedded-Modus
+        // (Seite bearbeiten / Vorlage ändern im Erstellen-Fenster) versteckt
+        // (`!isEmbeddedInModal`). Jetzt IMMER sichtbar, in BEIDEN Fenstern.
+        let segNowVisible = true
         paperCoverSegment.isHidden = !segNowVisible
         let segH2: CGFloat = 32
         var segShift: CGFloat = 0
