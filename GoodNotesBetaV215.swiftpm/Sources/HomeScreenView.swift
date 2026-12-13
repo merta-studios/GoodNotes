@@ -3829,10 +3829,21 @@ final class ImportModalOverlayView: UIView {
             guard let self else { return }
             // V212 (#3a): die schwere Baum-Arbeit gehört hierher (deferred möglich) und
             // läuft OHNE Implizit-Animationen — sie war das „ruckelnde" Element im Tap.
+            // V215 (#2): „Typen immer noch verzögert und laggy" — die Baum-Arbeit
+            // läuft im nächsten Runloop-Tick (Tap sofort flüssig), danach animiertes
+            // Layout der Zeilen.
             if selPick {
-                UIView.performWithoutAnimation {
-                    self.buildDocTreeIfNeeded()
-                    self.rebuildTreeRows()
+                DispatchQueue.main.async {
+                    UIView.performWithoutAnimation {
+                        self.buildDocTreeIfNeeded()
+                        self.rebuildTreeRows()
+                    }
+                    self.setNeedsLayout()
+                    UIView.animate(withDuration: 0.24, delay: 0,
+                                   options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+                        self.setNeedsLayout()
+                        self.layoutIfNeeded()
+                    }
                 }
             }
             let fadeViews: [UIView] = [self.step2Badge, self.step2QuestionLabel,
@@ -4119,12 +4130,27 @@ final class ImportModalOverlayView: UIView {
             (pickMode && selectedDocID != nil)
         guard ready, shareURL != nil, !importInFlight else {
             if !importInFlight {
-                importButton.isHidden = true
+                // V215 (#2): Button wird weich AUSgeblendet statt hart zu verschwinden.
                 importButtonShown = false
+                UIView.animate(withDuration: 0.18, delay: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.importButton.alpha = 0
+                } completion: { _ in
+                    if !self.importButtonShown { self.importButton.isHidden = true }
+                }
             }
             return
         }
+        let wasHidden = importButton.isHidden
         importButton.isHidden = false
+        if wasHidden {
+            importButton.alpha = 0
+            // V215 (#2): Button wird weich EINgeblendet.
+            UIView.animate(withDuration: 0.22, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+                self.importButton.alpha = 1
+            }
+        }
         importButtonShown = true
         // V214 (#2): Button sitzt IMMER fest unten („unten bleiben, nicht mit ins
         // Scroll-Frame") — Layout-Commit gebündelbar (Tap-Jank).
@@ -4391,8 +4417,13 @@ final class ImportModalOverlayView: UIView {
             importButton.frame = CGRect(x: sidePad, y: side - impH - 30,
                                         width: side - sidePad * 2, height: impH)
             panelClip.bringSubviewToFront(importButton)
-            contentBottom = min(contentBottom, side - impH - 38)
         }
+        // V215 (#2): „man kann nicht immer scrollen wenn es nötig wäre" — der alte
+        // min()-Clamp verkleinerte die Content-Höhe (Rest unsichtbar) UND der
+        // Scroll-Rahmen ging hinter den Button. Jetzt: echte Content-Höhe + Rahmen
+        // endet über dem Button.
+        docTreeScroll.frame = CGRect(x: 0, y: 0, width: side,
+                                     height: importButtonShown ? (side - impH - 36) : side)
         docTreeScroll.contentSize = CGSize(width: side, height: contentBottom + 16)
         // V211 (#3f): „Inhalt geschrumpft … wird beim Scrollen zurückgegangen, das soll
         // nicht sein" — der Offset wandert bei geschrumpfter Höhe weich nach oben.

@@ -1070,6 +1070,12 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
     /// V213 (#6): Wechsel zur Seiten-/Papier-Seite (im Erstellen-Fenster: Picker tauschen).
     var onSwitchToPaperSide: (() -> Void)?
     private let listSection = UIView()
+    // V215 (#8): Captions EXAKT wie im Papierfenster (futuraMedium(12.5), muted,
+    // zentriert): „Umschlag" (oben), „Umschlag Einstellungen:" (rechts), Bottom-
+    // Type-Label (unter der Vorschau auf capY).
+    private let topCaptionLabel = UILabel()
+    private let settingsTopLabel = UILabel()
+    private let bottomTypeLabel = UILabel()
     private let sectionHeaderLabel = UILabel()
     private let editToggleButton = UIButton(type: .system)
     private let categoriesStack = UIView()
@@ -1132,7 +1138,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         backdropView.alpha = 0
         panel.alpha = 0
         panel.transform = .identity
-        UIView.animate(withDuration: 0.22, delay: 0,
+        UIView.animate(withDuration: 0.24, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             self.backdropView.alpha = 1
             self.panel.alpha = 1
@@ -1253,6 +1259,14 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         lockedNoticeLabel.font = AppTheme.futuraMedium(13.5)
         lockedNoticeLabel.textColor = .secondaryLabel
         lockedNoticeLabel.textAlignment = .center
+        // V215 (#8): Captions wie im Papierfenster.
+        for cap in [topCaptionLabel, settingsTopLabel, bottomTypeLabel] {
+            cap.font = AppTheme.futuraMedium(12.5)
+            cap.textColor = AppTheme.muted
+            cap.textAlignment = .center
+            cap.isHidden = true
+            bodyScroll.addSubview(cap)
+        }
         lockedNoticeLabel.numberOfLines = 0
         lockedNoticeLabel.isHidden = true
         heroGraySection.addSubview(lockedNoticeLabel)
@@ -1531,7 +1545,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         let tl = UILabel()
         tl.tag = 1
         tl.text = title
-        tl.font = AppTheme.futuraDemi(15)
+        tl.font = AppTheme.futuraDemi(15.5)
         tl.textColor = AppTheme.ink
         tl.isUserInteractionEnabled = false
         ctrl.addSubview(tl)
@@ -1562,7 +1576,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         let tl = UILabel()
         tl.tag = 1
         tl.text = title
-        tl.font = AppTheme.futuraDemi(15)
+        tl.font = AppTheme.futuraDemi(15.5)
         tl.textColor = AppTheme.ink
         tl.isUserInteractionEnabled = false
         ctrl.addSubview(tl)
@@ -1706,7 +1720,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
             let lbl = UILabel()
             lbl.tag = 11
             lbl.text = cat.title
-            lbl.font = AppTheme.futuraDemi(15)
+            lbl.font = AppTheme.futuraDemi(15.5)
             lbl.textColor = AppTheme.ink
             header.addSubview(lbl)
 
@@ -1904,7 +1918,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
             colorPaletteExpandedSlot = slot
         }
         rebuildSettingsRows()
-        UIView.animate(withDuration: 0.22, delay: 0,
+        UIView.animate(withDuration: 0.24, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             self.layoutIfNeeded()
         }
@@ -1969,7 +1983,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         card.alpha = 0
         card.transform = .identity
         // V213 (#7): einheitliche Überblendung (Fade, kein Scale/Spring).
-        UIView.animate(withDuration: 0.20, delay: 0,
+        UIView.animate(withDuration: 0.22, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             bg.alpha = 1
             card.alpha = 1
@@ -2222,12 +2236,16 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         let segW2: CGFloat = min(300, panelW - sidePad * 2)
         sideSegment.frame = CGRect(x: round((panelW - segW2) * 0.5), y: 14,
                                    width: segW2, height: 32)
-        segShift = 14 + 32 + 12
+        // V215 (#7): „beim Notizbuch erstellen beim Umschlag ist nicht mehr alles auf
+        // der richtigen Höhe" — im Embedded-Modus ist das Segment UNSICHTBAR, es darf
+        // auch KEINEN Versatz erzeugen.
+        segShift = isEmbeddedInModal ? 0 : (14 + 32 + 12)
         var cursorY: CGFloat = segShift
 
         if mode == .browse {
             let isCompact = panelW < 520
-            let rowH: CGFloat = 45
+            // V215 (#8): Zeilenhöhe 46 wie im Papierfenster.
+            let rowH: CGFloat = 46
             let rowsH = selectedCover.hasEditableSettings ? CGFloat(settingRows.count) * rowH : 0
             let aspect = selectedCover.aspectRatio
 
@@ -2242,59 +2260,88 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
                 trayH = 12 * 2 + CGFloat(numRows) * swatchSide + CGFloat(max(0, numRows - 1)) * swatchGap
             }
 
+            // V215 (#8): „Umschlag-Fenster EXAKT nach dem Papierfenster" — dasselbe
+            // Skelett: graue Sektion mit FESTER Höhe (kein springendes heroH), Caption
+            // „Umschlag" oben, „Umschlag Einstellungen:" über den Zeilen, Bottom-Type-
+            // Label unter der Vorschau auf capY — alles futuraMedium(12.5)/muted.
+            let rowsTotalH = rowsH + (trayH > 0 ? 10 + trayH : 0)
+            let grayY = segShift + 40
+            let grayH: CGFloat = isCompact
+                ? max(564, 22 + 404 + 46 + 22 + rowsTotalH + 24)
+                : max(382, max(420, rowsTotalH + 48))
+            heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: grayY + grayH)
+
+            topCaptionLabel.text = "Umschlag"
+            topCaptionLabel.isHidden = false
+            topCaptionLabel.frame = CGRect(x: 0, y: grayY - 32, width: panelW, height: 20)
+            bottomTypeLabel.text = selectedCover.title
+            bottomTypeLabel.isHidden = false
+            settingsTopLabel.text = "Umschlag Einstellungen:"
+            settingsTopLabel.isHidden = false
+
             if isCompact {
-                let boxW: CGFloat = min(176, panelW - 80)
-                let boxH: CGFloat = 192
-                var fw = boxW, fh = fw * aspect
-                if fh > boxH { fh = boxH; fw = fh / max(0.2, aspect) }
-                previewShadowWrap.frame = CGRect(x: round((panelW - fw) * 0.5), y: 18 + segShift, width: round(fw), height: round(fh))
+                let heroW: CGFloat = 280
+                let heroBoxH: CGFloat = 404
+                let maxPW = heroW - 16
+                let maxPH = heroBoxH - 16
+                var fw = maxPW, fh = fw * aspect
+                if fh > maxPH { fh = maxPH; fw = fh / max(0.2, aspect) }
+                previewShadowWrap.frame = CGRect(x: sidePad + (heroW - fw) * 0.5,
+                                                 y: grayY + 22 + (heroBoxH - fh) * 0.5,
+                                                 width: round(fw), height: round(fh))
                 previewImageView.frame = previewShadowWrap.bounds
-                var sy = previewShadowWrap.frame.maxY + 18
+                let capY = grayY + 22 + heroBoxH + 30
+                bottomTypeLabel.frame = CGRect(x: sidePad, y: capY, width: heroW, height: 20)
+                let settingsBandTop = grayY + 22 + heroBoxH + 46
+                settingsTopLabel.frame = CGRect(x: sidePad, y: settingsBandTop - 22,
+                                                width: panelW - sidePad * 2, height: 18)
                 if selectedCover.hasEditableSettings {
-                    settingsCard.frame = CGRect(x: sidePad, y: sy, width: panelW - sidePad * 2, height: rowsH)
+                    settingsCard.frame = CGRect(x: sidePad, y: settingsBandTop + 22,
+                                                width: panelW - sidePad * 2, height: rowsH)
                     layoutSettingsCardRows(rowH: rowH)
-                    sy = settingsCard.frame.maxY + (trayH > 0 ? 10 : 0)
                     if trayH > 0 {
-                        colorPaletteTray.frame = CGRect(x: sidePad, y: sy, width: panelW - sidePad * 2, height: trayH)
-                        layoutColorSwatches(in: colorPaletteTray.bounds, side: swatchSide, gap: swatchGap)
-                        sy = colorPaletteTray.frame.maxY
+                        colorPaletteTray.frame = CGRect(x: sidePad,
+                                                        y: settingsCard.frame.maxY + 10,
+                                                        width: panelW - sidePad * 2, height: trayH)
+                        layoutColorSwatches(in: colorPaletteTray.bounds,
+                                            side: swatchSide, gap: swatchGap)
                     }
                 } else {
-                    lockedNoticeLabel.frame = CGRect(x: sidePad, y: sy, width: panelW - sidePad * 2, height: 48)
-                    sy = lockedNoticeLabel.frame.maxY
+                    lockedNoticeLabel.frame = CGRect(x: sidePad, y: settingsBandTop + 22,
+                                                     width: panelW - sidePad * 2, height: 54)
                 }
-                heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: sy + 18)
             } else {
                 let leftW = (panelW - sidePad * 2 - 22) * 0.44
                 let rightX = sidePad + leftW + 22
                 let rightW = panelW - rightX - sidePad
-                let rightTotalH = selectedCover.hasEditableSettings
-                    ? (rowsH + (trayH > 0 ? 10 + trayH : 0))
-                    : 54
-                let heroH = max(248, rightTotalH + 36)
-                heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: heroH + segShift)
-
-                let maxPW = min(leftW - 12, 196)
-                let maxPH = heroH - 42
+                let heroW: CGFloat = 238
+                let heroBoxH: CGFloat = 336
+                let maxPW = heroW - 16
+                let maxPH = heroBoxH - 16
                 var fw = maxPW, fh = fw * aspect
                 if fh > maxPH { fh = maxPH; fw = fh / max(0.2, aspect) }
-                previewShadowWrap.frame = CGRect(
-                    x: round(sidePad + (leftW - fw) * 0.5),
-                    y: round((heroH - fh) * 0.5) + segShift,
-                    width: round(fw), height: round(fh)
-                )
+                previewShadowWrap.frame = CGRect(x: sidePad + (leftW - fw) * 0.5,
+                                                 y: grayY + 22 + (heroBoxH - fh) * 0.5,
+                                                 width: round(fw), height: round(fh))
                 previewImageView.frame = previewShadowWrap.bounds
-
-                let ry = round((heroH - rightTotalH) * 0.5) + segShift
+                let capY = grayY + 22 + heroBoxH + 30
+                bottomTypeLabel.frame = CGRect(x: sidePad, y: capY, width: leftW, height: 20)
+                settingsTopLabel.frame = CGRect(x: rightX, y: grayY + 4,
+                                                width: rightW, height: 18)
                 if selectedCover.hasEditableSettings {
-                    settingsCard.frame = CGRect(x: rightX, y: ry, width: rightW, height: rowsH)
+                    settingsCard.frame = CGRect(x: rightX, y: grayY + 22,
+                                                width: rightW, height: rowsH)
                     layoutSettingsCardRows(rowH: rowH)
                     if trayH > 0 {
-                        colorPaletteTray.frame = CGRect(x: rightX, y: settingsCard.frame.maxY + 10, width: rightW, height: trayH)
-                        layoutColorSwatches(in: colorPaletteTray.bounds, side: swatchSide, gap: swatchGap)
+                        colorPaletteTray.frame = CGRect(x: rightX,
+                                                        y: settingsCard.frame.maxY + 10,
+                                                        width: rightW, height: trayH)
+                        layoutColorSwatches(in: colorPaletteTray.bounds,
+                                            side: swatchSide, gap: swatchGap)
                     }
                 } else {
-                    lockedNoticeLabel.frame = CGRect(x: rightX, y: ry, width: rightW, height: 54)
+                    lockedNoticeLabel.frame = CGRect(x: rightX, y: grayY + 22,
+                                                     width: rightW, height: 54)
                 }
             }
             previewShadowWrap.layer.shadowPath = UIBezierPath(roundedRect: previewShadowWrap.bounds, cornerRadius: 10).cgPath

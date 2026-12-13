@@ -459,7 +459,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private var coverModeActive = false
     private var selectedCoverItem: CoverTemplateDescriptor?
     // V213 (#6): „seitliche Auswahl mit Seite und Vorlage" — Labels wie benannt.
-    private let paperCoverSegment = UISegmentedControl(items: ["Seite", "Vorlage"])
+    private let paperCoverSegment = UISegmentedControl(items: ["Papier", "Umschlag"])
 
     /// V210 (#8): Träger der seitlichen Auswahl (Papier/Umschlag) — der Slider-Pill
     /// rutscht zwischen beiden Hälften („Rutsch-Animation"). Zuvor waren Slider +
@@ -3107,15 +3107,17 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 rowsTotalH = rowH * 3
                     + (showBorderless ? rowH : 0)
                     + (showThickness ? rowH : 0)
-                    + (showSlider ? sliderRowH : 0)
+                    // V215 (#7): Slider-Zeile IMMER reservieren („Papier Einstellungen
+                    // nicht mehr auf der richtigen Höhe") — das Aufklappen verschiebt
+                    // sonst nichts mehr, aber die Höhe bleibt immer passend.
+                    + (showThickness ? sliderRowH : 0)
                     + (showCustomSize ? (customSizeH + 8) : 0)
             }
 
             if isCompact {
                 // V110 (#6): Constant gray hero height — never jumps when settings appear/disappear!
-                let grayH: CGFloat = 564
-                heroGraySection.frame = CGRect(x: 0, y: heroShift, width: panelW, height: grayH)
-
+                // V215 (#7): …aber WACHSEND, falls die Einstellungen nicht in die feste
+                // Höhe passen („Papier Einstellungen nicht mehr auf der richtigen Höhe").
                 let topCapY: CGFloat = 16 + segShift
                 heroTopCaptionLabel.frame = CGRect(x: sidePad, y: topCapY, width: panelW - sidePad * 2, height: 18)
                 let previewArea = CGRect(x: (panelW - 150) * 0.5, y: topCapY + 24, width: 150, height: 162)
@@ -3125,6 +3127,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 let settingsBandTop = heroBottomTypeLabel.frame.maxY + 10
                 // V207 (#6d): unten Platz für das Segment (am unteren Rahmen).
                 let segReserve: CGFloat = segNowVisible ? (segH2 + 14) : 0
+                let grayH: CGFloat = max(564, settingsBandTop + 22 + rowsTotalH + 24 + segReserve)
+                heroGraySection.frame = CGRect(x: 0, y: heroShift, width: panelW, height: grayH)
                 let settingsBandH = max(120, grayH - settingsBandTop - 12 - segReserve)
                 let settingsBlockH = isCustomItem ? 0 : (22 + rowsTotalH)
                 let setY = round(settingsBandTop + (settingsBandH - settingsBlockH) * 0.5)
@@ -3153,7 +3157,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 let rightW = panelW - rightX - sidePad
                 // V110 (#6): Generous constant gray hero height so the rear gray area NEVER
                 // resizes regardless of which template options or inline slider are visible!
-                let grayH: CGFloat = 382
+                // V215 (#7): …aber WACHSEND, falls die Einstellungen nicht passen.
+                let grayH: CGFloat = max(382, max(260, 22 + rowsTotalH) + 48)
                 heroGraySection.frame = CGRect(x: 0, y: heroShift, width: panelW, height: grayH)
 
                 // Left: "Papier" above, large preview centered, template type below

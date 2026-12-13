@@ -258,12 +258,16 @@ final class TrashWindowView: UIView {
     private func refreshSelectionChrome() {
         doneButton.isHidden = !selectionMode
         let all = Set(entryOrder)
-        selectButton.setTitle(!selectionMode || selectedIDs.count < all.count
-                              ? "Alle auswählen" : "Alle abwählen", for: .normal)
-        selectionBar.isHidden = !selectionMode || selectedIDs.isEmpty
-        // V213 (#5d): „die Optionen falls sie da sind" — „Bewegen" gibt es nur für
-        // Seiten (Notizbücher werden wiederhergestellt/gelöscht).
-        moveButton.isHidden = selectedIDs.contains { entryIsNotebook[$0] == true }
+        // V215 (#5): Startzustand = rechts der Button „Auswählen" (nicht „Alle
+        // auswählen"); im Auswahl-Modus heißt der linke Button „Alle auswählen"
+        // (bzw. „Alle abwählen" wenn alles angehakt ist).
+        selectButton.setTitle(!selectionMode
+                              ? "Auswählen"
+                              : (selectedIDs.count < all.count ? "Alle auswählen" : "Alle abwählen"),
+                              for: .normal)
+        selectionBar.isHidden = !selectionMode
+        // V215 (#5): „Bewegen" ist im Auswahl-Modus IMMER da (App-typisch).
+        moveButton.isHidden = false
         for (id, card) in itemCards {
             card.setSelectionVisible(selectionMode, selected: selectedIDs.contains(id))
         }
@@ -293,7 +297,8 @@ final class TrashWindowView: UIView {
             self?.restoreEntries(ids)
         }
         popup.onMove = { [weak self] in
-            self?.presentMoveModal(ids: ids.filter { self?.entryIsNotebook[$0] != true })
+            // V215 (#5): „Bewegen" für alle Auswahl-Typen.
+            self?.presentMoveModal(ids: ids)
         }
         popup.onPurge = { [weak self] in
             self?.confirmPurge(ids: ids)
@@ -310,7 +315,8 @@ final class TrashWindowView: UIView {
         if sender === restoreButton {
             restoreEntries(ids)
         } else if sender === moveButton {
-            presentMoveModal(ids: ids.filter { entryIsNotebook[$0] != true })
+            // V215 (#5): „Bewegen" funktioniert jetzt für Seiten UND Notizbücher.
+            presentMoveModal(ids: ids)
         } else if sender === purgeButton {
             confirmPurge(ids: ids)
         }
@@ -343,7 +349,33 @@ final class TrashWindowView: UIView {
 
     /// „Bewegen öffnet das Bewegen Fenster mit ‚1 gelöschte Seite'".
     private func presentMoveModal(ids: [UUID]) {
-        guard let firstID = ids.first, let item = PageTrashStore.shared.item(id: firstID) else { return }
+        // V215 (#5): „Bewegen" gibt es jetzt IMMER — auch für Notizbücher
+        // (Ordner-Auswahl wie im Home-Bewegen-Fenster).
+        let notebookIDs = ids.filter { entryIsNotebook[$0] == true }
+        if notebookIDs.count == ids.count {
+            let modal = HomeMoveModalOverlay(mode: .libraryItems(
+                folderIDs: [], documentIDs: Set(notebookIDs)))
+            modal.frame = bounds
+            modal.onConfirmMoveItems = { [weak self, weak modal] targetFolderID in
+                modal?.dismissAnimated {
+                    for id in notebookIDs {
+                        DocumentLibraryStore.shared.restoreDocumentFromTrash(id: id)
+                    }
+                    DocumentLibraryStore.shared.moveDocuments(Set(notebookIDs),
+                                                             toParent: targetFolderID)
+                    self?.reloadItems()
+                    self?.refreshSelectionChrome()
+                }
+            }
+            modal.onDismiss = { [weak modal] in
+                modal?.dismissAnimated {}
+            }
+            addSubview(modal)
+            modal.presentAnimated()
+            return
+        }
+        guard let firstID = ids.filter({ entryIsNotebook[$0] != true }).first,
+              let item = PageTrashStore.shared.item(id: firstID) else { return }
         let preview = PageTemplateRenderer.previewImage(for: item.page.template,
                                                         boundingBox: CGSize(width: 80, height: 104))
         let modal = HomeMoveModalOverlay(mode: .pages(sourceDocumentID: item.documentID,
@@ -412,10 +444,13 @@ final class TrashWindowView: UIView {
         let rowY: CGFloat = 13
         let barH: CGFloat = 40
         let selW: CGFloat = 158
-        selectButton.frame = CGRect(x: 110, y: rowY, width: selW, height: barH)
+        // V215 (#5): Start = „Auswählen" RECHTS; Auswahl-Modus = „Alle auswählen"
+        // LINKS, dann Wiederherstellen | Bewegen | Endgültig löschen, „Fertig" rechts.
+        let selX: CGFloat = selectionMode ? 110 : (panelW - 52 - 8 - selW)
+        selectButton.frame = CGRect(x: selX, y: rowY, width: selW, height: barH)
         doneButton.frame = CGRect(x: panelW - 52 - 8 - 76, y: rowY, width: 76, height: barH)
         let optX = 110 + selW + 10
-        let barW = max(60, (doneButton.isHidden ? panelW - 52 - 10 : doneButton.frame.minX - 10) - optX)
+        let barW = max(60, doneButton.frame.minX - 10 - optX)
         selectionBar.frame = CGRect(x: optX, y: rowY, width: barW, height: barH)
         let btnW = selectionBar.bounds.width / 3
         restoreButton.frame = CGRect(x: 0, y: 0, width: btnW, height: barH)
@@ -432,7 +467,9 @@ final class TrashWindowView: UIView {
         let availW = panelW - pad * 2
         let cols = max(1, Int((availW + spacing) / (Self.cardW + spacing)))
         let cellW = floor((availW - spacing * CGFloat(cols - 1)) / CGFloat(cols))
-        let cellH = Self.cardPreviewH + 34
+        // V215 (#5): „Raster höhenmäßig zusammengequetscht" — mehr Zellhöhe für
+        // Vorschau + Namen.
+        let cellH = Self.cardPreviewH + 46
         for (i, entryID) in entryOrder.enumerated() {
             guard let card = itemCards[entryID] else { continue }
             let col = i % cols
@@ -455,8 +492,9 @@ final class TrashItemCard: UIControl {
     private let previewBox = UIView()
     private let previewImage = UIImageView()
     private let nameLabel = UILabel()
-    private let checkBadge = UIView()
-    private let checkGlyph = UIImageView()
+    // V215 (#5): „Ankreuzen wie typische App-Checks" — der app-typische
+    // SelectionCircleBadge (wie im Papier-/Umschlag-Fenster), kein eigener Badge.
+    private let checkCircle = SelectionCircleBadge()
 
     /// V213 (#5e): Notizbuch-Karte — Vorschau asynchron über den Bibliotheks-Thumbnail.
     init(notebook: HomeDocumentItem) {
@@ -513,25 +551,19 @@ final class TrashItemCard: UIControl {
         nameLabel.textAlignment = .center
         nameLabel.lineBreakMode = .byTruncatingTail
         addSubview(nameLabel)
-        checkBadge.backgroundColor = AppTheme.penSelection
-        checkBadge.layer.cornerRadius = 11
-        checkBadge.isHidden = true
+        checkCircle.isHidden = true
         // V211 (#6): Badge/Label fangen KEINE Touches ab („kann man nicht anklicken").
-        checkBadge.isUserInteractionEnabled = false
-        addSubview(checkBadge)
-        checkGlyph.image = UIImage(systemName: "checkmark")
-        checkGlyph.tintColor = .white
-        checkGlyph.contentMode = .scaleAspectFit
-        checkBadge.addSubview(checkGlyph)
+        checkCircle.isUserInteractionEnabled = false
+        addSubview(checkCircle)
         addTarget(self, action: #selector(tapped), for: .touchUpInside)
     }
 
     required init?(coder: NSCoder) { return nil }
 
     func setSelectionVisible(_ visible: Bool, selected: Bool) {
-        checkBadge.isHidden = !visible
-        checkBadge.backgroundColor = selected ? AppTheme.penSelection : UIColor.black.withAlphaComponent(0.18)
-        checkGlyph.isHidden = !selected
+        // V215 (#5): app-typischer Check — SelectionCircleBadge wie im Papierfenster.
+        checkCircle.isHidden = !visible
+        checkCircle.isSelected = selected
     }
 
     @objc private func tapped() {
@@ -552,13 +584,16 @@ final class TrashItemCard: UIControl {
         super.layoutSubviews()
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 12).cgPath
         // A5-Porträt-Verhältnis (0,72) — Vorschau mittig über dem Namen.
-        let boxW = floor((bounds.width - 16) * 0.72)
-        previewBox.frame = CGRect(x: floor((bounds.width - boxW) * 0.5), y: 6,
-                                  width: boxW, height: min(bounds.height - 34, floor(boxW / 0.72)))
+        // V215 (#5): Box HÖHEN-getrieben (füllt die Zellhöhe, A5-Porträt 0,72) —
+        // vorher breiten-getrieben = „zusammengequetscht".
+        let boxH = min(bounds.height - 40, floor((bounds.width - 16) / 0.72))
+        let boxW = floor(boxH * 0.72)
+        previewBox.frame = CGRect(x: floor((bounds.width - boxW) * 0.5), y: 8,
+                                  width: boxW, height: boxH)
         previewImage.frame = previewBox.bounds
-        nameLabel.frame = CGRect(x: 0, y: bounds.height - 26, width: bounds.width, height: 22)
-        checkBadge.frame = CGRect(x: bounds.width - 26, y: 6, width: 22, height: 22)
-        checkGlyph.frame = checkBadge.bounds.insetBy(dx: 4, dy: 4)
+        nameLabel.frame = CGRect(x: 4, y: 8 + boxH + 6,
+                                 width: bounds.width - 8, height: bounds.height - (14 + boxH))
+        checkCircle.frame = CGRect(x: bounds.width - 28, y: 8, width: 22, height: 22)
     }
 }
 
@@ -577,11 +612,12 @@ final class TrashActionPopoverViewController: UIViewController {
 
     init(count: Int, showsMove: Bool) {
         self.count = count
-        self.showsMove = showsMove
+        // V215 (#5): „das Popup hat noch immer kein Bewegen-Option" — die Zeile ist
+        // jetzt IMMER da.
+        self.showsMove = true
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .popover
-        let rows = showsMove ? 3 : 2
-        preferredContentSize = CGSize(width: 252, height: 44 + 48 * CGFloat(rows) + 10)
+        preferredContentSize = CGSize(width: 300, height: 44 + 47 * 3 + 12)
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(count:showsMove:)") }
@@ -597,25 +633,51 @@ final class TrashActionPopoverViewController: UIViewController {
         summaryLabel.textAlignment = .center
         view.addSubview(summaryLabel)
 
-        var rows: [(String, String, UIColor, Int)] = [
+        // V215 (#5): „immer noch kein richtiges Fenster der App" — die Zeilen sind
+        // jetzt APP-TYPISCHE Optionen wie die Seitenleisten-Zeilen (RoundedActionButton
+        // mit Icon + Label, volle Kapsel, getrennt durch Trennlinien) statt
+        // Liquid-Glass-Kapseln, und „Bewegen" ist IMMER dabei.
+        let rowH: CGFloat = 46
+        let rowX: CGFloat = 12
+        let rowW: CGFloat = 300 - 24
+        let rows: [(String, String, UIColor, Int)] = [
             ("Wiederherstellen", "B03ArrowLeftBlack", AppTheme.ink, 1),
+            ("Bewegen", "B04MoveBookGreen", AppTheme.ink, 2),
+            ("Endgültig löschen", "G08DeleteRed", UIColor.systemRed, 3),
         ]
-        if showsMove {
-            rows.append(("Bewegen", "B04MoveBookGreen", AppTheme.ink, 2))
-        }
-        rows.append(("Endgültig löschen", "G08DeleteRed", UIColor.systemRed, 3))
         var ry: CGFloat = 44
-        for (title, icon, color, tag) in rows {
-            let row = UIButton(type: .system)
+        for (index, entry) in rows.enumerated() {
+            let (title, icon, color, tag) = entry
+            let row = RoundedActionButton()
             row.tag = tag
-            TrashWindowView.applyLiquidGlass(to: row, title: title, imageName: icon,
-                                             foreground: color)
+            row.restingColor = .clear
+            row.hoverSurfaceColor = UIColor.black.withAlphaComponent(0.05)
+            row.pressedSurfaceColor = AppTheme.pressed
+            row.layer.borderWidth = 0
+            row.setLabel(title, color: color)
+            row.showsArrow = false
+            row.usesFullPillCorners = true
+            row.customCornerRadius = 22
+            if let raw = BlattwerkArtwork.fixed(icon, traits: UITraitCollection.current) {
+                let scaled = UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { _ in
+                    raw.draw(in: CGRect(x: 0, y: 0, width: 22, height: 22))
+                }.withRenderingMode(.alwaysOriginal)
+                row.setLeadingIcon(scaled)
+            }
             row.addTarget(self, action: #selector(rowTapped(_:)), for: .touchUpInside)
-            row.frame = CGRect(x: 12, y: ry, width: 252 - 24, height: 42)
+            row.frame = CGRect(x: rowX, y: ry, width: rowW, height: rowH)
             view.addSubview(row)
-            ry += 48
+            ry += rowH
+            if index < rows.count - 1 {
+                let divider = UIView()
+                divider.backgroundColor = UIColor.black.withAlphaComponent(0.08)
+                divider.isUserInteractionEnabled = false
+                divider.frame = CGRect(x: rowX + 14, y: ry, width: rowW - 28, height: 1)
+                view.addSubview(divider)
+                ry += 1
+            }
         }
-        summaryLabel.frame = CGRect(x: 12, y: 8, width: 252 - 24, height: 28)
+        summaryLabel.frame = CGRect(x: 12, y: 8, width: 300 - 24, height: 28)
     }
 
     @objc private func rowTapped(_ sender: UIButton) {

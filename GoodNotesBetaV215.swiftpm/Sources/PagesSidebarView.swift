@@ -115,6 +115,19 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
 
     private(set) var displayMode: PagesDisplayMode = PagesDisplayMode.persisted
 
+    /// V215 (#10): zweite Seitenleiste „Dokument durchsuchen" — SELBE Leiste
+    /// (Klein/Groß/Fenster wie die Seitenleiste), anderer Inhalt: Titel „Dokument
+    /// durchsuchen" + die grünen Buttons (Inhalt folgt später).
+    var showingSearchPlaceholder: Bool = false {
+        didSet {
+            guard showingSearchPlaceholder != oldValue else { return }
+            titleLabel.text = showingSearchPlaceholder ? "Dokument durchsuchen" : "Seiten"
+            gridScrollView.isHidden = showingSearchPlaceholder
+            sectionSegmented.isHidden = showingSearchPlaceholder
+            setNeedsLayout()
+        }
+    }
+
     private enum FilterMode: String {
         case allPages
         case bookmarksOnly
