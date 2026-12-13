@@ -96,6 +96,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         videoPromptLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .medium)
         videoPromptLabel.textColor = UIColor.white.withAlphaComponent(0.85)
         videoPromptLabel.numberOfLines = 2
+        videoPromptLabel.textAlignment = .center
         videoPromptLabel.isHidden = true
         detailView.addSubview(videoPromptLabel)
 
@@ -264,17 +265,23 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         detailView.frame = CGRect(x: 0, y: 0, width: w, height: h)
         let backSide: CGFloat = 30
         backButton.frame = CGRect(x: 8, y: 8, width: backSide, height: backSide)
-        // V213 (#4): YouTube-Block — Prompt, Textbox, „Abspielen", darunter der Player.
+        // V214 (#3): Prompt + „Abspielen" ZENTRIERT („Titel und Abspielen zentrieren").
+        // Im Play-Modus (playerView sichtbar) füllt der Player die ganze Detail-Fläche.
         let pad: CGFloat = 14
-        var y: CGFloat = 8 + backSide + 14
-        videoPromptLabel.frame = CGRect(x: pad, y: y, width: w - pad * 2, height: 38)
-        y += 38 + 10
-        videoLinkField.frame = CGRect(x: pad, y: y, width: w - pad * 2, height: 38)
-        y += 38 + 10
-        playButton.frame = CGRect(x: pad, y: y, width: 132, height: 36)
-        y += 36 + 12
-        playerView.frame = CGRect(x: pad, y: y, width: w - pad * 2,
-                                  height: max(0, h - y - pad))
+        let topY: CGFloat = 8 + backSide + 14
+        videoPromptLabel.frame = CGRect(x: pad, y: topY, width: w - pad * 2, height: 38)
+        videoLinkField.frame = CGRect(x: pad, y: topY + 48, width: w - pad * 2, height: 38)
+        playButton.frame = CGRect(x: round((w - 132) * 0.5), y: topY + 96, width: 132, height: 36)
+        if playerView.isHidden {
+            playerView.frame = CGRect(x: pad, y: topY + 144, width: w - pad * 2,
+                                      height: max(0, h - topY - 144 - pad))
+        } else {
+            videoPromptLabel.isHidden = true
+            videoLinkField.isHidden = true
+            playButton.isHidden = true
+            playerView.frame = CGRect(x: pad, y: topY, width: w - pad * 2,
+                                      height: max(0, h - topY - pad))
+        }
     }
 
     // MARK: - V213 (#4): YouTube-Wiedergabe im Weltkugel-Fenster
@@ -294,16 +301,16 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             return
         }
         videoLinkField.resignFirstResponder()
-        // „dass das YouTube Video im Weltkugel Fenster abspielt" — eingebetteter
-        // YouTube-Player (nocookie) inline im Fenster.
-        let html = "<html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no\"></head>"
-            + "<body style=\"margin:0;background:#000;overflow:hidden\">"
-            + "<iframe style=\"position:absolute;inset:0;width:100%;height:100%;border:0\""
-            + " src=\"https://www.youtube-nocookie.com/embed/\(videoID)?playsinline=1&autoplay=1&rel=0\""
-            + " allow=\"autoplay; encrypted-media; picture-in-picture\" allowfullscreen></iframe>"
-            + "</body></html>"
+        // V214 (#3): „Abspielen funktioniert nicht — YouTube Fehler 153" = fehlender
+        // Referer beim `loadHTMLString(baseURL: nil)`. Die Embed-Seite DIREKT als
+        // Anfrage laden (echter Origin/Referer) — Fehler 153 weg. Titel + Eingabe
+        // verschwinden, der Player füllt die Detail-Fläche.
+        let embedURLString = "https://www.youtube-nocookie.com/embed/\(videoID)"
+            + "?playsinline=1&autoplay=1&rel=0"
+        if let embedURL = URL(string: embedURLString) {
+            playerView.load(URLRequest(url: embedURL))
+        }
         playerView.isHidden = false
-        playerView.loadHTMLString(html, baseURL: nil)
         setNeedsLayout()
     }
 
@@ -369,6 +376,18 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func backTapped() {
         guard detailVisible else { return }
+        // V214 (#3): „beim Abspielen … zurück Knopf oben links führt einen zurück zu
+        // der link Eingabe" — im Play-Modus zurück zur Eingabe, nicht raus.
+        if !playerView.isHidden {
+            playerView.stopLoading()
+            playerView.loadHTMLString("", baseURL: nil)
+            playerView.isHidden = true
+            videoPromptLabel.isHidden = false
+            videoLinkField.isHidden = false
+            playButton.isHidden = false
+            setNeedsLayout()
+            return
+        }
         // V213 (#4): Wiedergabe beim Verlassen stoppen.
         playerView.loadHTMLString("", baseURL: nil)
         playerView.isHidden = true

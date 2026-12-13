@@ -17,9 +17,9 @@ final class TrashWindowView: UIView {
     private let headerBar = UIView()
     private let titleLabel = UILabel()
     private let closeButton = UIButton(type: .system)
-    // V213 (#5c): „der auswählen Button soll so aussehen wie im Haupt Menü" — EXAKT die
-    // `HomeLabeledIconButton` des Hauptmenüs (B04SelectGreen + Label).
-    private let selectButton = HomeLabeledIconButton(assetName: "B04SelectGreen", title: "Auswählen")
+    // V214 (#4): „Alle auswählen"-Knopf als echter Liquid-Glass-Button (Blattwerk-Icon),
+    // OBEN neben den Optionen („ist zu weit unten", „Nichts sind Liquid Glass Buttons").
+    private let selectButton = UIButton(type: .system)
     private let doneButton = UIButton(type: .system)
     private let headerDivider = UIView()
     private let gridScroll = TrashGridScrollView()
@@ -59,13 +59,14 @@ final class TrashWindowView: UIView {
         titleLabel.isHidden = true
         closeButton.isHidden = true
 
-        // V213 (#5c): Auswahl-Button wie im Hauptmenü.
+        // V214 (#4): Liquid-Glass-Buttons überall im Papierkorb.
+        applyLiquidGlass(to: selectButton, title: "Alle auswählen",
+                         imageName: "B04SelectGreen", foreground: AppTheme.ink)
         selectButton.addTarget(self, action: #selector(selectTapped), for: .touchUpInside)
         panelClip.addSubview(selectButton)
 
-        doneButton.setTitle("Fertig", for: .normal)
-        doneButton.titleLabel?.font = AppTheme.futuraDemi(13.5)
-        doneButton.setTitleColor(AppTheme.penSelection, for: .normal)
+        applyLiquidGlass(to: doneButton, title: "Fertig",
+                         imageName: nil, foreground: AppTheme.penSelection)
         doneButton.isHidden = true
         doneButton.addTarget(self, action: #selector(doneTapped), for: .touchUpInside)
         panelClip.addSubview(doneButton)
@@ -89,9 +90,7 @@ final class TrashWindowView: UIView {
         emptyLabel.isHidden = true
         panelClip.addSubview(emptyLabel)
 
-        selectionBar.backgroundColor = AppTheme.surface
-        selectionBar.layer.borderWidth = 1
-        selectionBar.layer.borderColor = AppTheme.border.cgColor
+        selectionBar.backgroundColor = .clear
         selectionBar.isHidden = true
         panelClip.addSubview(selectionBar)
         for (btn, title, icon) in [
@@ -99,16 +98,11 @@ final class TrashWindowView: UIView {
             (moveButton, "Bewegen", "B04MoveBookGreen"),
             (purgeButton, "Endgültig löschen", "G08DeleteRed"),
         ] as [(UIButton, String, String)] {
-            btn.setTitle("  \(title)", for: .normal)
-            btn.titleLabel?.font = AppTheme.futuraDemi(13.5)
-            btn.setTitleColor(icon == "G08DeleteRed" ? .systemRed : AppTheme.ink, for: .normal)
-            // V213 (#5a): „die Buttons haben nur gedehnte Icons sollen aber auch Text
-            // haben" — die 256-px-Blattwerk-PNGs wurden auf Button-Höhe gestreckt und
-            // schoben den Text raus. Jetzt 22 pt aspektgetreu + Text daneben.
-            if let img = trashIcon(icon) {
-                btn.setImage(img, for: .normal)
-            }
+            // V213 (#5a): Icons 22 pt aspektgetreu; V214 (#4) in Liquid Glass.
             btn.imageView?.contentMode = .scaleAspectFit
+            // V214 (#4): „Nichts sind Liquid Glass Buttons" — die Options-Zeile ist Glas.
+            applyLiquidGlass(to: btn, title: title, imageName: icon,
+                             foreground: icon == "G08DeleteRed" ? .systemRed : AppTheme.ink)
             btn.addTarget(self, action: #selector(selectionActionTapped(_:)), for: .touchUpInside)
             selectionBar.addSubview(btn)
         }
@@ -180,7 +174,54 @@ final class TrashWindowView: UIView {
 
     // MARK: - Interaktion
 
+    /// V214 (#4): Liquid-Glass-Button-Style (`UIButton.Configuration.glass()` wie der
+    /// GlassCloseButton) mit Blattwerk-Icon (22 pt) + Titel.
+    static func applyLiquidGlass(to button: UIButton, title: String, imageName: String?,
+                                 foreground: UIColor) {
+        var img: UIImage? = imageName.flatMap { trashIcon($0) }
+        if img == nil, let name = imageName, let sys = UIImage(systemName: name) {
+            img = sys
+        }
+        #if compiler(>=6.0)
+        if #available(iOS 26.0, *) {
+            var glass = UIButton.Configuration.glass()
+            glass.title = title
+            glass.image = img
+            glass.imagePadding = 6
+            glass.cornerStyle = .capsule
+            glass.baseForegroundColor = foreground
+            button.configuration = glass
+            return
+        }
+        #endif
+        var style = UIButton.Configuration.filled()
+        style.title = title
+        style.image = img
+        style.imagePadding = 6
+        style.cornerStyle = .capsule
+        style.baseBackgroundColor = AppTheme.surface
+        style.baseForegroundColor = foreground
+        button.configuration = style
+    }
+
+    /// V214 (#4c): „Papierkorb Zustände werden beim wieder rein gehen nicht zurückgesetzt"
+    /// — beim Wiedereintreten alles zurücksetzen + neu laden.
+    func resetState() {
+        selectionMode = false
+        selectedIDs = []
+        reloadItems()
+        refreshSelectionChrome()
+    }
+
     @objc private func backdropTapped(_ g: UITapGestureRecognizer) {
+        // V214 (#4f): „auswahl hört auf aber trotzdem wird immer das popup gezeigt" —
+        // Taps auf Karten/Buttons NICHT als Backdrop-Tap behandeln (der löschte sonst
+        // den Auswahlmodus BEVOR die Karte ihren Tap bekam).
+        var v: UIView? = hitTest(g.location(in: self), with: nil)
+        while let cur = v {
+            if cur is UIControl { return }
+            v = cur.superview
+        }
         // V211 (#6): eingebettet in den Settings — Klick daneben = Auswahl aufheben
         // (das Fenster selbst hat keinen eigenen Schließen-Knopf mehr, das macht der
         // GlassCloseButton des Settings-Headers).
@@ -216,12 +257,9 @@ final class TrashWindowView: UIView {
 
     private func refreshSelectionChrome() {
         doneButton.isHidden = !selectionMode
-        if selectionMode {
-            let all = Set(entryOrder)
-            selectButton.updateTitle(selectedIDs.count == all.count ? "Alle abwählen" : "Alle auswählen")
-        } else {
-            selectButton.updateTitle("Auswählen")
-        }
+        let all = Set(entryOrder)
+        selectButton.setTitle(!selectionMode || selectedIDs.count < all.count
+                              ? "Alle auswählen" : "Alle abwählen", for: .normal)
         selectionBar.isHidden = !selectionMode || selectedIDs.isEmpty
         // V213 (#5d): „die Optionen falls sie da sind" — „Bewegen" gibt es nur für
         // Seiten (Notizbücher werden wiederhergestellt/gelöscht).
@@ -246,28 +284,24 @@ final class TrashWindowView: UIView {
     }
 
     private func showActionPopup(for ids: [UUID], source: UIView) {
-        guard !ids.isEmpty else { return }
-        // V213 (#5b): „die Auswahl ist ein billiges Fenster im Fenster in der Mitte,
-        // kein sprechblasen Fenster wie bisher" — JETZT eine Sprechblase AN DER KARTE
-        // (mit Pfeil, ohne Vollflächen-Dimmen) wie die anderen Kontext-Popovers.
+        guard !ids.isEmpty, let host = hostViewController() else { return }
         let showsMove = ids.allSatisfy { entryIsNotebook[$0] != true }
-        let popup = TrashActionPopup(count: ids.count, showsMove: showsMove,
-                                     sourceRect: source.convert(source.bounds, to: panelClip))
-        popup.onRestore = { [weak self, weak popup] in
-            popup?.dismissSelf()
+        // V214 (#4a): ECHTES UIPopover (Sprechblase MIT Pfeil) — kein „Fenster im
+        // Fenster". Wegklicken schließt NUR das Popover, Karten/Buttons bleiben unangetastet.
+        let popup = TrashActionPopoverViewController(count: ids.count, showsMove: showsMove)
+        popup.onRestore = { [weak self] in
             self?.restoreEntries(ids)
         }
-        popup.onMove = { [weak self, weak popup] in
-            popup?.dismissSelf()
+        popup.onMove = { [weak self] in
             self?.presentMoveModal(ids: ids.filter { self?.entryIsNotebook[$0] != true })
         }
-        popup.onPurge = { [weak self, weak popup] in
-            popup?.dismissSelf()
+        popup.onPurge = { [weak self] in
             self?.confirmPurge(ids: ids)
         }
-        panelClip.addSubview(popup)
-        popup.frame = panelClip.bounds
-        popup.presentSelf()
+        popup.popoverPresentationController?.sourceView = source
+        popup.popoverPresentationController?.sourceRect = source.bounds
+        popup.popoverPresentationController?.permittedArrowDirections = [.up, .down]
+        host.present(popup, animated: true)
     }
 
     @objc private func selectionActionTapped(_ sender: UIButton) {
@@ -368,28 +402,26 @@ final class TrashWindowView: UIView {
         panel.frame = bounds
         panelClip.frame = bounds
 
-        // V213 (#5c): „auswählen klappt nicht" — die Settings-Glas-Buttons (oben links
-        // Zurück, oben rechts Kreuz) liegen ÜBER diesem View (`frame = bounds`) und
-        // fraßen die Taps auf den Auswahl-Button. Die Aktions-Zeile liegt jetzt UNTER
-        // dem Settings-Header; „die Optionen … oben neben ihm" = direkt NEBEN dem
-        // Auswahl-Button wie im Hauptmenü.
+        // V214 (#4e): „ist zu weit unten" — Auswahl-Button + Optionen OBEN in der
+        // Kopfzeile (zwischen Settings-Zurück links und Settings-Kreuz rechts), als
+        // Liquid-Glass-Kapseln; „die Optionen … oben neben ihm".
         let headerH: CGFloat = 62
         headerBar.frame = CGRect(x: 0, y: 0, width: panelW, height: headerH)
         headerDivider.frame = CGRect(x: 0, y: headerH, width: panelW,
                                      height: 1.0 / max(1, traitCollection.displayScale))
-        let rowY = headerH + 10
-        let selW = max(84, selectButton.preferredWidth)
-        selectButton.frame = CGRect(x: 14, y: rowY, width: selW, height: 42)
-        doneButton.frame = CGRect(x: panelW - 14 - 90, y: rowY, width: 90, height: 42)
-        let optX = 14 + selW + 10
-        let barH: CGFloat = 42
-        let barW = max(60, (selectionMode ? panelW - 14 - 100 : panelW - 14) - optX)
+        let rowY: CGFloat = 13
+        let barH: CGFloat = 40
+        let selW: CGFloat = 158
+        selectButton.frame = CGRect(x: 110, y: rowY, width: selW, height: barH)
+        doneButton.frame = CGRect(x: panelW - 52 - 8 - 76, y: rowY, width: 76, height: barH)
+        let optX = 110 + selW + 10
+        let barW = max(60, (doneButton.isHidden ? panelW - 52 - 10 : doneButton.frame.minX - 10) - optX)
         selectionBar.frame = CGRect(x: optX, y: rowY, width: barW, height: barH)
         let btnW = selectionBar.bounds.width / 3
         restoreButton.frame = CGRect(x: 0, y: 0, width: btnW, height: barH)
         moveButton.frame = CGRect(x: btnW, y: 0, width: btnW, height: barH)
         purgeButton.frame = CGRect(x: btnW * 2, y: 0, width: btnW, height: barH)
-        let gridY = rowY + 42 + 12
+        let gridY = headerH + 12
         gridScroll.frame = CGRect(x: 0, y: gridY, width: panelW,
                                   height: max(60, panelH - gridY))
         emptyLabel.frame = CGRect(x: 0, y: gridY + 30, width: panelW, height: 30)
@@ -448,7 +480,7 @@ final class TrashItemCard: UIControl {
         let template = item.page.template
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let img = PassivePageRenderer.render(strokes: strokes, template: template,
-                                                 pixelSize: CGSize(width: 300, height: 224),
+                                                 pixelSize: CGSize(width: 216, height: 300),
                                                  includeTemplate: true)
             DispatchQueue.main.async {
                 self?.previewImage.image = img
@@ -457,8 +489,18 @@ final class TrashItemCard: UIControl {
     }
 
     private func commonCardSetup() {
-        previewBox.backgroundColor = UIColor.black.withAlphaComponent(0.05)
-        previewBox.layer.cornerRadius = 10
+        // V214 (#4e): „gelöschte Notizbücher und Seiten Karten sehen falsch aus …
+        // falsches Verhältnis, keinen Hintergrund, keinen Schatten" — echte weiße
+        // Karte mit Schatten, die Vorschau im richtigen Seitenverhältnis (A5-Porträt).
+        backgroundColor = AppTheme.surface
+        layer.cornerRadius = 12
+        layer.cornerCurve = .continuous
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.18
+        layer.shadowRadius = 14
+        layer.shadowOffset = CGSize(width: 0, height: 6)
+        previewBox.backgroundColor = UIColor.black.withAlphaComponent(0.04)
+        previewBox.layer.cornerRadius = 8
         previewBox.layer.cornerCurve = .continuous
         previewBox.clipsToBounds = true
         previewBox.isUserInteractionEnabled = false
@@ -508,8 +550,11 @@ final class TrashItemCard: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        previewBox.frame = CGRect(x: 0, y: 0, width: bounds.width,
-                                  height: bounds.height - 30)
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 12).cgPath
+        // A5-Porträt-Verhältnis (0,72) — Vorschau mittig über dem Namen.
+        let boxW = floor((bounds.width - 16) * 0.72)
+        previewBox.frame = CGRect(x: floor((bounds.width - boxW) * 0.5), y: 6,
+                                  width: boxW, height: min(bounds.height - 34, floor(boxW / 0.72)))
         previewImage.frame = previewBox.bounds
         nameLabel.frame = CGRect(x: 0, y: bounds.height - 26, width: bounds.width, height: 22)
         checkBadge.frame = CGRect(x: bounds.width - 26, y: 6, width: 22, height: 22)
@@ -517,46 +562,41 @@ final class TrashItemCard: UIControl {
     }
 }
 
-// MARK: - Aktions-Popup (3 Aktionen MIT BLATTWERK-ICONS)
+// MARK: - Aktions-Popover (ECHTES iPadOS-UIPopover mit Pfeil, 3 Aktionen)
 
-final class TrashActionPopup: UIView {
+/// V214 (#4a): „weder Sprechblasen Fenster noch richtiges Fenster sondern im Fenster"
+/// — JETZT ein echtes UIPopover (Sprechblase MIT Pfeil, systemseitig). Wegklicken
+/// schließt NUR das Popover („nicht das andere auslösen") — UIKit-Standardverhalten.
+final class TrashActionPopoverViewController: UIViewController {
     var onRestore: (() -> Void)?
     var onMove: (() -> Void)?
     var onPurge: (() -> Void)?
 
-    private let card = UIView()
-    private let arrow = UIView()
-    private let summaryLabel = UILabel()
-    private let sourceRect: CGRect
+    private let count: Int
     private let showsMove: Bool
-    private var rowButtons: [UIButton] = []
 
-    /// V213 (#5b): Sprechblase AN der Karte — kein „Fenster im Fenster in der Mitte",
-    /// kein Vollflächen-Dimmen; Tippen daneben schließt (wie die anderen Popovers).
-    init(count: Int, showsMove: Bool, sourceRect: CGRect) {
-        self.sourceRect = sourceRect
+    init(count: Int, showsMove: Bool) {
+        self.count = count
         self.showsMove = showsMove
-        super.init(frame: .zero)
-        backgroundColor = .clear
-        card.backgroundColor = AppTheme.surface
-        card.layer.cornerRadius = 16
-        card.layer.cornerCurve = .continuous
-        card.layer.borderWidth = 1
-        card.layer.borderColor = AppTheme.border.cgColor
-        card.layer.shadowColor = UIColor.black.cgColor
-        card.layer.shadowOpacity = 0.18
-        card.layer.shadowRadius = 18
-        card.layer.shadowOffset = CGSize(width: 0, height: 8)
-        addSubview(card)
-        arrow.backgroundColor = AppTheme.surface
-        arrow.layer.borderWidth = 1
-        arrow.layer.borderColor = AppTheme.border.cgColor
-        addSubview(arrow)
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .popover
+        let rows = showsMove ? 3 : 2
+        preferredContentSize = CGSize(width: 252, height: 44 + 48 * CGFloat(rows) + 10)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(count:showsMove:)") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = AppTheme.surface
+
+        let summaryLabel = UILabel()
         summaryLabel.text = count == 1 ? "1 gelöschte Seite" : "\(count) gelöschte Seiten"
         summaryLabel.font = AppTheme.futuraDemi(13)
         summaryLabel.textColor = AppTheme.muted
         summaryLabel.textAlignment = .center
-        card.addSubview(summaryLabel)
+        view.addSubview(summaryLabel)
+
         var rows: [(String, String, UIColor, Int)] = [
             ("Wiederherstellen", "B03ArrowLeftBlack", AppTheme.ink, 1),
         ]
@@ -564,107 +604,28 @@ final class TrashActionPopup: UIView {
             rows.append(("Bewegen", "B04MoveBookGreen", AppTheme.ink, 2))
         }
         rows.append(("Endgültig löschen", "G08DeleteRed", UIColor.systemRed, 3))
+        var ry: CGFloat = 44
         for (title, icon, color, tag) in rows {
             let row = UIButton(type: .system)
             row.tag = tag
-            row.setTitle("  \(title)", for: .normal)
-            row.titleLabel?.font = AppTheme.futuraDemi(14)
-            row.setTitleColor(color, for: .normal)
-            row.contentHorizontalAlignment = .leading
-            // V213 (#5a): Icons 22 pt aspektgetreu (vorher naturgroß/gestreckt).
-            if let raw = BlattwerkArtwork.fixed(icon, traits: traitCollection) {
-                let img = UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { _ in
-                    raw.draw(in: CGRect(x: 0, y: 0, width: 22, height: 22))
-                }.withRenderingMode(.alwaysOriginal)
-                row.setImage(img, for: .normal)
-            }
-            row.imageView?.contentMode = .scaleAspectFit
+            TrashWindowView.applyLiquidGlass(to: row, title: title, imageName: icon,
+                                             foreground: color)
             row.addTarget(self, action: #selector(rowTapped(_:)), for: .touchUpInside)
-            card.addSubview(row)
-            rowButtons.append(row)
+            row.frame = CGRect(x: 12, y: ry, width: 252 - 24, height: 42)
+            view.addSubview(row)
+            ry += 48
         }
-        let tap = UITapGestureRecognizer(target: self, action: #selector(backdropTapped(_:)))
-        tap.cancelsTouchesInView = false
-        addGestureRecognizer(tap)
-    }
-
-    required init?(coder: NSCoder) { return nil }
-
-    func presentSelf() {
-        // V211 (#6): App-Standard-Überblendung (Fade + 0.96 → 1, EaseOut).
-        alpha = 0
-        card.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
-        UIView.animate(withDuration: 0.20, delay: 0,
-                       options: [.beginFromCurrentState, .curveEaseOut]) {
-            self.alpha = 1
-            self.card.transform = .identity
-        }
-    }
-
-    func dismissSelf() {
-        UIView.animate(withDuration: 0.14, animations: {
-            self.alpha = 0
-            self.card.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
-        }, completion: { _ in
-            self.removeFromSuperview()
-        })
-    }
-
-    @objc private func backdropTapped(_ g: UITapGestureRecognizer) {
-        let p = g.location(in: self)
-        if !card.frame.contains(p) { dismissSelf() }
+        summaryLabel.frame = CGRect(x: 12, y: 8, width: 252 - 24, height: 28)
     }
 
     @objc private func rowTapped(_ sender: UIButton) {
-        switch sender.tag {
-        case 1: onRestore?()
-        case 2: onMove?()
-        default: onPurge?()
+        dismiss(animated: true) {
+            switch sender.tag {
+            case 1: self.onRestore?()
+            case 2: self.onMove?()
+            default: self.onPurge?()
+            }
         }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let cardW: CGFloat = 252
-        let rowH: CGFloat = 48
-        let cardH: CGFloat = 44 + rowH * CGFloat(rowButtons.count) + 8
-        // Unter die Karte, sonst darüber; auf die Karte zentriert, an die Ränder geklemmt.
-        var y = sourceRect.maxY + 12
-        var arrowOnTop = true
-        if y + cardH > bounds.height - 12 {
-            y = sourceRect.minY - cardH - 12
-            arrowOnTop = false
-        }
-        y = max(12, y)
-        let x = min(max(12, sourceRect.midX - cardW / 2), max(12, bounds.width - cardW - 12))
-        card.frame = CGRect(x: x, y: y, width: cardW, height: cardH)
-        summaryLabel.frame = CGRect(x: 16, y: 10, width: cardW - 32, height: 28)
-        var ry: CGFloat = 44
-        for row in rowButtons {
-            row.frame = CGRect(x: 18, y: ry, width: cardW - 36, height: rowH)
-            ry += rowH
-        }
-        // Pfeil zeigt zur Quell-Karte (Wunschform aus der Eckenmaske geschnitten).
-        let arrowW: CGFloat = 18
-        let arrowH: CGFloat = 9
-        let ax = min(max(x + 18, sourceRect.midX - arrowW / 2), x + cardW - arrowW - 18)
-        let ay = arrowOnTop ? y - arrowH + 1 : y + cardH - 1
-        arrow.frame = CGRect(x: ax, y: ay, width: arrowW, height: arrowH)
-        let mask = CAShapeLayer()
-        let path = UIBezierPath()
-        if arrowOnTop {
-            path.move(to: CGPoint(x: 0, y: arrowH))
-            path.addLine(to: CGPoint(x: arrowW / 2, y: 0))
-            path.addLine(to: CGPoint(x: arrowW, y: arrowH))
-        } else {
-            path.move(to: CGPoint(x: 0, y: 0))
-            path.addLine(to: CGPoint(x: arrowW / 2, y: arrowH))
-            path.addLine(to: CGPoint(x: arrowW, y: 0))
-        }
-        path.close()
-        mask.path = path.cgPath
-        mask.fillColor = UIColor.white.cgColor
-        arrow.layer.mask = mask
     }
 }
 

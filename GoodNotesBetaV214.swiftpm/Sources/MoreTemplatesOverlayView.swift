@@ -3070,10 +3070,13 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         // nach unten Richtung Mitte"). Kein segShift mehr, die Inhalte rücken hoch.
         // V211 (#7): Apple-UISegmentedControl ÜBER „Papier" und „Papier Einstellungen"
         // („nicht darunter") — in BEIDEN Fenstern (Mehr Vorlagen + Vorlage bearbeiten).
-        // V213 (#6): „IST WIEDER KOMPLETT WEG" — das Segment war im Embedded-Modus
-        // (Seite bearbeiten / Vorlage ändern im Erstellen-Fenster) versteckt
-        // (`!isEmbeddedInModal`). Jetzt IMMER sichtbar, in BEIDEN Fenstern.
-        let segNowVisible = true
+        // V213 (#6): „IST WIEDER KOMPLETT WEG" — Segment im Embedded-Modus sichtbar.
+        // V214 (#5): „warum ist die seitliche Auswahl … im Notizbuch erstellen Fenster …
+        // das sollte in Seite hinzufügen oder Vorlage ändern Fenster sein" — das
+        // [Seite|Vorlage]-Modus-Segment sitzt jetzt IM „Seite hinzufügen"-Popover
+        // (AddPagePopoverViewController); hier bleibt Papier/Umschlag und ist im
+        // Erstellen-Fenster (Embedded) wieder AUS.
+        let segNowVisible = !isEmbeddedInModal
         paperCoverSegment.isHidden = !segNowVisible
         let segH2: CGFloat = 32
         var segShift: CGFloat = 0

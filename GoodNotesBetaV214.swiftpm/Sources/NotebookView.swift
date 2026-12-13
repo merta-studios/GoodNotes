@@ -12602,6 +12602,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         panel.onOpenMoreTemplates = { [weak self] position in
             self?.presentMoreTemplatesOverlay(changeCurrentPage: false, insertPosition: position)
         }
+        // V214 (#5): „Vorlage"-Modus des „Seite hinzufügen"-Popovers = „Vorlage ändern".
+        panel.onApplyToCurrentPage = { [weak self] descriptor in
+            guard let self else { return }
+            PageTemplateStore.shared.recordUsed(descriptor)
+            self.applyTemplateToActivePage(descriptor, scaleExistingContent: true)
+        }
+        panel.onOpenMoreTemplatesChangeCurrent = { [weak self] position in
+            self?.presentMoreTemplatesOverlay(changeCurrentPage: true, insertPosition: position)
+        }
         panel.onImportSource = { [weak self] source, position in
             self?.startPageImport(source: source, position: position)
         }
@@ -12632,6 +12641,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         panel.onOpenMoreTemplates = { [weak self] _ in
             self?.presentMoreTemplatesOverlay(changeCurrentPage: false, insertPosition: .lastPage)
+        }
+        panel.onApplyToCurrentPage = { [weak self] descriptor in
+            guard let self else { return }
+            PageTemplateStore.shared.recordUsed(descriptor)
+            self.applyTemplateToActivePage(descriptor, scaleExistingContent: true)
+        }
+        panel.onOpenMoreTemplatesChangeCurrent = { [weak self] position in
+            self?.presentMoreTemplatesOverlay(changeCurrentPage: true, insertPosition: position)
         }
         panel.onImportSource = { [weak self] source, _ in
             self?.startPageImport(source: source, position: .lastPage)
@@ -21182,6 +21199,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let customIndicatorHitStrip = UIView()
     /// V213 (#1): nach schneller Fahrt Full-Res-Upgrade der Seiten-Buckets im Stand.
     private var needsFullResUpgradeAfterMotion = false
+    /// V214 (#1): angezeigte Thumb-Geometrie (weiches Nachziehen nach Zoom-Sprüngen).
+    private var indicatorShownThumbY: CGFloat = 0
+    private var indicatorShownThumbH: CGFloat = 0
     /// V213 (#1): Display-Link — Thumb-Position JEDS Frame (auch bei eigener Motion,
     /// wo `scrollViewDidScroll` nicht feuert = „aktualisiert nur alle halbe Sekunden").
     private var indicatorDisplayLink: CADisplayLink?
@@ -21262,12 +21282,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let maxOffset = contentH - visibleH
         let offsetProgress = max(0, min(1,
             (scroll.contentOffset.y + insetTop) / max(1, maxOffset)))
-        let thumbYInScroll = trackTopInScroll + offsetProgress * (trackH - thumbH)
+        let targetYInScroll = trackTopInScroll + offsetProgress * (trackH - thumbH)
         // Dicker bei Gedrückt-Halten: 4 pt ruhig, 10 pt beim Ziehen/Halten (bleibt!).
         let baseW: CGFloat = customIndicatorPressed ? 10 : 4
         let x = scroll.frame.maxX - baseW - 4
-        let y = scroll.frame.minY + thumbYInScroll
-        customScrollIndicator.frame = CGRect(x: x, y: y, width: baseW, height: thumbH)
+        let targetY = scroll.frame.minY + targetYInScroll
+        // V214 (#1): „beim zoomen … springt danach irgendwie" — nach Zoom-Settle-
+        // Sprüngen zieht der Thumb (Y und Höhe) weich nach; beim Ziehen snappt er 1:1.
+        if customIndicatorPressed {
+            indicatorShownThumbY = targetY
+            indicatorShownThumbH = thumbH
+        } else {
+            if indicatorShownThumbH < 1 { indicatorShownThumbY = targetY; indicatorShownThumbH = thumbH }
+            indicatorShownThumbY += (targetY - indicatorShownThumbY) * 0.35
+            indicatorShownThumbH += (thumbH - indicatorShownThumbH) * 0.35
+        }
+        customScrollIndicator.frame = CGRect(x: x, y: indicatorShownThumbY,
+                                             width: baseW, height: indicatorShownThumbH)
         customScrollIndicator.layer.cornerRadius = baseW * 0.5
         // Griff-Zone: 28 pt breit, volle Track-Höhe am rechten Rand.
         customIndicatorHitStrip.frame = CGRect(x: scroll.frame.maxX - 28,
@@ -21290,19 +21321,35 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     @objc private func indicatorSyncTick() {
+        let now = CACurrentMediaTime()
+        // V214 (#1): Aktivität NUR aus echten Eingaben — der Fade läuft jetzt
+        // FRAME-GETRIEBEN hier (nicht mehr im Deadline-WorkItem, das im Dead-End
+        // `!pressed → fade` ohne Reschedule stehen blieb = „verschwindet nie").
+        let active = customIndicatorPressed || fingerScrollView.isTracking ||
+            fingerScrollView.isDragging || fingerScrollView.isDecelerating ||
+            (ownedPan?.state == .began || ownedPan?.state == .changed) ||
+            (ownedPinch?.state == .began || ownedPinch?.state == .changed)
         if !customScrollIndicator.isHidden {
             layoutCustomScrollIndicator()
         }
-        let idle = !customIndicatorPressed && !fingerScrollView.isTracking &&
-            !fingerScrollView.isDragging && !fingerScrollView.isDecelerating
-        if idle && needsFullResUpgradeAfterMotion {
+        if active {
+            lastIndicatorUserActivityAt = now
+            scrollIndicatorVisibleUntil = max(scrollIndicatorVisibleUntil, now + 2.8)
+            if customScrollIndicator.alpha < 0.02 {
+                UIView.animate(withDuration: 0.18) { self.customScrollIndicator.alpha = 1 }
+            }
+        } else if now > scrollIndicatorVisibleUntil, !customIndicatorPressed {
+            if customScrollIndicator.alpha > 0.02 {
+                UIView.animate(withDuration: 0.3) { self.customScrollIndicator.alpha = 0 }
+            } else {
+                stopIndicatorDisplayLink()
+            }
+        }
+        if !active && needsFullResUpgradeAfterMotion {
             // V213 (#1): nach Bewegungsende die schnellen Preview-Buckets auf
             // Full-Res nachziehen („Seiten laden beim Scrollen" → scharf im Stand).
             needsFullResUpgradeAfterMotion = false
             updateVisiblePassivePages(forceRefresh: true)
-        }
-        if idle && customScrollIndicator.alpha < 0.02 {
-            stopIndicatorDisplayLink()
         }
     }
 
@@ -21328,7 +21375,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let travel = max(1, trackH - thumbH)
             let deltaThumb = g.translation(in: self).y
             let maxOffset = max(1, contentH - visibleH)
-            let newOffsetY = customIndicatorDragStartOffsetY + (deltaThumb / travel) * maxOffset
+            let rawOffsetY = customIndicatorDragStartOffsetY + (deltaThumb / travel) * maxOffset
+            // V214 (#1): „man kann sie noch weiter ziehen über Start und Ende des
+            // Dokuments" — der Offset wird auf den gültigen Bereich geclempt.
+            let insetT = scroll.adjustedContentInset.top
+            let minOffsetY = -insetT
+            let maxOffsetY = maxOffset - insetT
+            let newOffsetY = min(maxOffsetY, max(minOffsetY, rawOffsetY))
             scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: newOffsetY)
             flashDocumentScrollIndicators(immediate: true)
         case .ended, .cancelled, .failed:

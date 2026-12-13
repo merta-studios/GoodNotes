@@ -2158,6 +2158,10 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
     var onInsertTemplate: ((PageTemplateDescriptor, PageInsertPosition) -> Void)?
     var onOpenMoreTemplates: ((PageInsertPosition) -> Void)?
     var onImportSource: ((AddPageImportSource, PageInsertPosition) -> Void)?
+    /// V214 (#5): „Seite"/"Vorlage"-Modus — in „Vorlage" („Vorlage ändern") wird die
+    /// gewählte Vorlage auf die AKTUELLE Seite angewandt statt eine neue Seite anzulegen.
+    var onApplyToCurrentPage: ((PageTemplateDescriptor) -> Void)?
+    var onOpenMoreTemplatesChangeCurrent: ((PageInsertPosition) -> Void)?
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
     var onActivation: ((UIView, Bool) -> Void)?
@@ -2178,6 +2182,11 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
     // entsprechen weiterhin den rawValues, da .firstPage (3) hinten steht).
     private let positionSegmented = UISegmentedControl(
         items: PageInsertPosition.allCases.filter { $0 != .firstPage }.map(\.title))
+    // V214 (#5): „die seitliche Auswahl zwischen Seite und Vorlage" — Apple-
+    // UISegmentedControl (V212: IMMER echte Apple-Segments). „Seite" = Seite
+    // hinzufügen, „Vorlage" = Vorlage ändern (gleiches Fenster, andere Aktion).
+    private let modeSegmented = UISegmentedControl(items: ["Seite", "Vorlage"])
+    private var modeIsTemplate = false
 
     // V106 (#17): Smooth horizontal ButtonScrollView (dragging on cards always scrolls!)
     private let recommendedTitleLabel = UILabel()
@@ -2231,6 +2240,25 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
         positionSegmented.addTarget(self, action: #selector(segmentChanged(_:)), for: .valueChanged)
         positionSegmented.isHidden = !showsPositionControl
         view.addSubview(positionSegmented)
+        // V214 (#5): [Seite|Vorlage]-Modus-Segment über dem Positions-Segment.
+        modeSegmented.selectedSegmentIndex = 0
+        if #available(iOS 17.0, *) {
+            modeSegmented.selectedSegmentTintColor = UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(white: 0.98, alpha: 0.92)
+                    : UIColor(red: 0.13, green: 0.62, blue: 0.28, alpha: 0.95)
+            }
+            modeSegmented.setTitleTextAttributes(
+                [.foregroundColor: UIColor.label.withAlphaComponent(0.72)], for: .normal)
+            modeSegmented.setTitleTextAttributes(
+                [.foregroundColor: UIColor { traits in
+                    traits.userInterfaceStyle == .dark ? UIColor.black : UIColor.white
+                }], for: .selected)
+        } else {
+            modeSegmented.selectedSegmentTintColor = AppTheme.penSelection
+        }
+        modeSegmented.addTarget(self, action: #selector(modeChanged(_:)), for: .valueChanged)
+        view.addSubview(modeSegmented)
 
         recommendedTitleLabel.text = "Empfohlen"
         recommendedTitleLabel.font = AppTheme.futuraDemi(13)
@@ -2405,11 +2433,15 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
         closeButton.frame = CGRect(x: w - 52, y: 10, width: 40, height: 40)
         titleLabel.frame = CGRect(x: 56, y: 16, width: max(120, w - 112), height: 28)
 
+        // V214 (#5): [Seite|Vorlage] oben (y=58), darunter das Positions-Segment.
         let segY: CGFloat = 58
         let segH: CGFloat = 36
-        positionSegmented.frame = CGRect(x: pad, y: segY, width: w - pad * 2, height: segH)
+        modeSegmented.frame = CGRect(x: pad, y: segY, width: w - pad * 2, height: segH)
+        positionSegmented.frame = CGRect(x: pad, y: segY + segH + 8,
+                                         width: w - pad * 2, height: segH)
 
-        let recLabelY = showsPositionControl ? (segY + segH + 14) : segY
+        let recLabelY = (showsPositionControl && !modeIsTemplate)
+            ? (segY + segH * 2 + 8 + 14) : (segY + segH + 8)
         recommendedTitleLabel.frame = CGRect(x: pad + 2, y: recLabelY, width: w - pad * 2, height: 18)
 
         let cardsY = recLabelY + 20
@@ -2436,6 +2468,19 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
         }
     }
 
+    /// V214 (#5): Modus „Seite" ↔ „Vorlage" — Titel wechselt zwischen
+    /// „Seite hinzufügen" und „Vorlage ändern"; im Vorlage-Modus blendet das
+    /// Positions-Segment aus (die Vorlage landet auf der AKTUELLEN Seite).
+    @objc private func modeChanged(_ sender: UISegmentedControl) {
+        modeIsTemplate = sender.selectedSegmentIndex == 1
+        titleLabel.text = modeIsTemplate ? "Vorlage ändern" : "Seite hinzufügen"
+        positionSegmented.isHidden = modeIsTemplate || !showsPositionControl
+        UIView.animate(withDuration: 0.18, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+            self.view.layoutIfNeeded()
+        }
+    }
+
     @objc private func segmentChanged(_ sender: UISegmentedControl) {
         guard let pos = PageInsertPosition(rawValue: sender.selectedSegmentIndex) else { return }
         onActivation?(sender, false)
@@ -2449,14 +2494,22 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
         let card = recommendedCards[sender.tag]
         let pos = selectedPosition
         onBubbleDismiss?()
-        onInsertTemplate?(card.template, pos)
+        if modeIsTemplate {
+            onApplyToCurrentPage?(card.template)
+        } else {
+            onInsertTemplate?(card.template, pos)
+        }
     }
 
     @objc private func moreTemplatesTapped(_ sender: RoundedActionButton) {
         onActivation?(sender, sender.wasPressedByPencil)
         let pos = selectedPosition
         onBubbleDismiss?()
-        onOpenMoreTemplates?(pos)
+        if modeIsTemplate {
+            onOpenMoreTemplatesChangeCurrent?(pos)
+        } else {
+            onOpenMoreTemplates?(pos)
+        }
     }
 
     @objc private func importImageTapped(_ sender: RoundedActionButton) {
