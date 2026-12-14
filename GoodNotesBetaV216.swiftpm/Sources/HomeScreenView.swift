@@ -3413,6 +3413,9 @@ final class ImportModalOverlayView: UIView {
     private let pickDocButton = ImportSourceOptionRow(title: "Dokument auswählen",
                                                       assetName: "B06ImportIntoDocumentGreen")
     private let activitySpinner = UIActivityIndicatorView(style: .large)
+    /// V216 (#1): Lade-Fenster wie beim Export nach 3 s Spinning — MIT Kreuz (Import).
+    private var importLoadingWindow: LoadingStatusWindowView?
+    private var importLoadingWork: DispatchWorkItem?
     // V208 (#7): SCHRITT 2 unter der Trennlinie — „2" + Folgefrage + Inhalt.
     // Bei „Dokument auswählen" die EXAKTE Auswahl wie im Bewegen-Fenster (Baum aus
     // Ordnern/Notizbüchern, auf-/zuklappbar, auswählbar). Bei „Aktuelles Dokument" die
@@ -3729,6 +3732,10 @@ final class ImportModalOverlayView: UIView {
     @objc private func insertTypeTapped(_ sender: UIControl) {
         // V208 (#7c): Typ-Auswahl „Als neue Seite einfügen"/„Als Bild einfügen" — Radio.
         guard sender !== insertAsImageButton || !hasMultipleShareItems else { return }
+        // V216 (G2): „beim erneuten Anklicken eines Typs der schon ausgewählt ist soll
+        // da nichts mehr scrollen" — nur bei echtem Wechsel reagieren.
+        let alreadySelected = (sender === insertAsPageButton && insertAsPageButton.isSelectedMode)
+            || (sender === insertAsImageButton && insertAsImageButton.isSelectedMode)
         insertAsPageButton.isSelectedMode = (sender === insertAsPageButton)
         insertAsImageButton.isSelectedMode = (sender === insertAsImageButton)
         // V211 (#3e): bei „Als neue Seite einfügen" Trennlinie + Schritt 3 „Welche
@@ -3739,9 +3746,10 @@ final class ImportModalOverlayView: UIView {
         positionLastButton.isSelectedMode = false
         setStep3Visible(sender === insertAsPageButton)
         updateImportSelectionChrome()
-        // V211 (#3c): „Genau das gleiche nochmal mit Als neue Seite einfügen" —
-        // sanft hochscrollen, bis der Schritt-2-Titel oben im Fenster sitzt.
-        scrollToStep2Title(animated: true)
+        // V211 (#3c): sanft hochscrollen — V216 (G2): nur bei echtem Wechsel.
+        if !alreadySelected {
+            scrollToStep2Title(animated: true)
+        }
         // V213 (#3e): bei „Als Bild einfügen" erscheint der Import-Button SOFORT fest
         // unten (kein Scroll-Rahmen), sonst erst nach Positionswahl/Dokumentwahl.
         updateImportButtonVisibility()
@@ -3754,9 +3762,10 @@ final class ImportModalOverlayView: UIView {
         positionBelowButton.isSelectedMode = (sender === positionBelowButton)
         positionLastButton.isSelectedMode = (sender === positionLastButton)
         updateImportSelectionChrome()
-        // V213 (#3d): nach der Schritt-3-Wahl taucht der grüne Import-Button darunter auf
-        // — und es wird zu ihm hin gescrollt.
-        updateImportButtonVisibility(scrollToButton: true)
+        // V213 (#3d): nach der Schritt-3-Wahl taucht der grüne Import-Button darunter auf.
+        // V216 (G2): NICHT mehr zu ihm hin scrollen („Beim anklicken von Sachen bei
+        // welcher Seite scrollt es fixe das").
+        updateImportButtonVisibility()
     }
 
     /// V211 (#3g): erscheinende/verschwindende Inhalte schön überblenden statt hart
@@ -3834,15 +3843,19 @@ final class ImportModalOverlayView: UIView {
             // Layout der Zeilen.
             if selPick {
                 DispatchQueue.main.async {
+                    // V216 (G2): „beim ersten Mal anklicken der Typen rutscht das neue
+                    // darunter komisch" — KEINE animierte Layout-Verschiebung mehr, nur
+                    // ein sauberer Einblend-Fade des Baums.
                     UIView.performWithoutAnimation {
                         self.buildDocTreeIfNeeded()
                         self.rebuildTreeRows()
-                    }
-                    self.setNeedsLayout()
-                    UIView.animate(withDuration: 0.24, delay: 0,
-                                   options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
                         self.setNeedsLayout()
                         self.layoutIfNeeded()
+                    }
+                    self.docTreeScroll.alpha = 0
+                    UIView.animate(withDuration: 0.2, delay: 0,
+                                   options: [.beginFromCurrentState, .allowUserInteraction]) {
+                        self.docTreeScroll.alpha = 1
                     }
                 }
             }
@@ -4160,6 +4173,44 @@ final class ImportModalOverlayView: UIView {
         }
     }
 
+    /// V216 (#1): Apple-Spinner dreht > 3 s → Lade-Fenster wie beim Export (mit Kreuz).
+    private func noteImportSpinnerStarted(title: String) {
+        importLoadingWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.activitySpinner.isAnimating else { return }
+            let win = LoadingStatusWindowView(frame: self.bounds, title: title,
+                                              showsCloseButton: true)
+            win.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            win.alpha = 0
+            win.onClose = { [weak self] in
+                // Import abbrechen: Fenster schließen + verwerfen.
+                self?.importLoadingWork?.cancel()
+                if let w = self?.importLoadingWindow {
+                    self?.importLoadingWindow = nil
+                    w.dismissView()
+                }
+                self?.finishImport(success: false)
+                self?.onDismiss?()
+            }
+            self.addSubview(win)
+            self.bringSubviewToFront(win)
+            win.beginSweeping()
+            UIView.animate(withDuration: 0.2) { win.alpha = 1 }
+            self.importLoadingWindow = win
+        }
+        importLoadingWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+    }
+
+    private func noteImportSpinnerStopped() {
+        importLoadingWork?.cancel()
+        importLoadingWork = nil
+        if let win = importLoadingWindow {
+            importLoadingWindow = nil
+            win.dismissView()
+        }
+    }
+
     @objc private func importTapped() {
         guard !importInFlight, let url = shareURL else { return }
         HomePencilHaptics.confirmImpact(in: importButton)
@@ -4180,6 +4231,7 @@ final class ImportModalOverlayView: UIView {
         // läuft mittig über dem Fenster, bis die Ausführung fertig ist.
         activitySpinner.startAnimating()
         panelClip.bringSubviewToFront(activitySpinner)
+        noteImportSpinnerStarted(title: "Wird importiert…")
         onImportRequest?(url, pickMode ? selectedDocID : nil, imageMode, position)
     }
 
@@ -4189,6 +4241,7 @@ final class ImportModalOverlayView: UIView {
         importButton.isEnabled = true
         importButton.alpha = 1
         activitySpinner.stopAnimating()
+        noteImportSpinnerStopped()
         if success {
             onDismiss?()
         } else {
@@ -4220,12 +4273,14 @@ final class ImportModalOverlayView: UIView {
         currentDocButton.isHidden = true
         pickDocButton.isHidden = true
         activitySpinner.startAnimating()
+        noteImportSpinnerStarted(title: "Inhalt wird analysiert…")
         setNeedsLayout()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let itemCount = Self.analyzeSharedContent(at: shareURL)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.activitySpinner.stopAnimating()
+                self.noteImportSpinnerStopped()
                 if let itemCount {
                     self.hasMultipleShareItems = itemCount > 1
                     // V213 (#3b): Baum-Zeilen SOFORT vorbereiten — spätere Taps ändern

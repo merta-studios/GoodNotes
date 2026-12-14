@@ -3966,6 +3966,145 @@ final class SharePopoverViewController: UIViewController, BubbleHostedPanel {
 
 /// Full-screen dim + centered black card shown while the export runs.
 /// The export window stays visible underneath, but darkened.
+/// V216 (#1): Generisches Lade-Fenster — EXAKT das Export-Fenster (Karte, Titel,
+/// Statuszeile, Ladebalken), das erscheint, sobald ein Apple-Spinner mit abgedunkeltem
+/// Hintergrund länger als 3 Sekunden läuft („überall wo dieser Apple Spin mit
+/// abgedunkelten Hintergrund dreht"). Ohne Kreuz-Button — außer bei Sachen wie dem
+/// Import (dort bricht der Knopf den Import ab).
+final class LoadingStatusWindowView: UIView {
+    var onClose: (() -> Void)?
+
+    private let dimView = UIView()
+    private let card = UIView()
+    private let closeButton = UIButton(type: .system)
+    private let titleLabel = UILabel()
+    private let statusLabel = UILabel()
+    private let track = UIView()
+    private let fill = UIView()
+    private let showsClose: Bool
+    private var sweepLink: CADisplayLink?
+    private var sweepStart: CFTimeInterval = 0
+
+    init(frame: CGRect, title: String, showsCloseButton: Bool) {
+        self.showsClose = showsCloseButton
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isMultipleTouchEnabled = true
+
+        dimView.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        dimView.isUserInteractionEnabled = true
+        addSubview(dimView)
+
+        card.backgroundColor = UIColor(white: 0.08, alpha: 0.97)
+        card.layer.cornerRadius = 22
+        card.layer.cornerCurve = .continuous
+        card.layer.shadowColor = UIColor.black.cgColor
+        card.layer.shadowOpacity = 0.5
+        card.layer.shadowRadius = 30
+        card.layer.shadowOffset = CGSize(width: 0, height: 12)
+        addSubview(card)
+
+        if showsCloseButton {
+            let xCfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)
+            closeButton.setImage(UIImage(systemName: "xmark", withConfiguration: xCfg), for: .normal)
+            closeButton.tintColor = .white
+            closeButton.backgroundColor = .systemRed
+            closeButton.layer.cornerCurve = .continuous
+            closeButton.accessibilityLabel = "Abbrechen"
+            closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+            card.addSubview(closeButton)
+        }
+
+        titleLabel.text = title
+        titleLabel.font = AppTheme.futuraDemi(19)
+        titleLabel.textColor = .white
+        titleLabel.textAlignment = .center
+        card.addSubview(titleLabel)
+
+        statusLabel.text = "Einen Moment bitte…"
+        statusLabel.font = AppTheme.futuraMedium(13.5)
+        statusLabel.textColor = UIColor.white.withAlphaComponent(0.72)
+        statusLabel.textAlignment = .center
+        card.addSubview(statusLabel)
+
+        track.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+        track.layer.cornerCurve = .continuous
+        track.clipsToBounds = true
+        card.addSubview(track)
+
+        fill.backgroundColor = .systemGreen
+        fill.layer.cornerCurve = .continuous
+        track.addSubview(fill)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:title:showsCloseButton:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        dimView.frame = bounds
+        let cardW: CGFloat = 330
+        let cardH: CGFloat = 184
+        card.frame = CGRect(x: round((bounds.width - cardW) * 0.5),
+                            y: round((bounds.height - cardH) * 0.5),
+                            width: cardW, height: cardH)
+        card.layer.cornerRadius = 22
+        let btnSide: CGFloat = 32
+        closeButton.frame = CGRect(x: cardW - 12 - btnSide, y: 12, width: btnSide, height: btnSide)
+        closeButton.layer.cornerRadius = btnSide * 0.5
+        titleLabel.frame = CGRect(x: 20, y: 26, width: cardW - 40, height: 30)
+        statusLabel.frame = CGRect(x: 20, y: 60, width: cardW - 40, height: 22)
+        let trackH: CGFloat = 8
+        let trackY: CGFloat = cardH - 34
+        track.frame = CGRect(x: 26, y: trackY, width: cardW - 52, height: trackH)
+        track.layer.cornerRadius = trackH * 0.5
+        let sweepW = max(24, track.bounds.width * 0.32)
+        fill.frame = CGRect(x: sweepX(width: track.bounds.width, sweepW: sweepW),
+                            y: 0, width: sweepW, height: trackH)
+        fill.layer.cornerRadius = trackH * 0.5
+    }
+
+    private func sweepX(width: CGFloat, sweepW: CGFloat) -> CGFloat {
+        guard width > sweepW else { return 0 }
+        let t = Date().timeIntervalSinceReferenceDate
+        let phase = (t.truncatingRemainder(dividingBy: 1.6)) / 1.6 // 0…1
+        let eased = 0.5 - 0.5 * cos(phase * .pi * 2) // sanft hin und her
+        return eased * (width - sweepW)
+    }
+
+    /// Statuszeile live aktualisieren (z. B. „Seite 7 von 24…").
+    func setStatus(_ text: String) {
+        statusLabel.text = text
+    }
+
+    func beginSweeping() {
+        guard sweepLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(sweepTick))
+        link.add(to: .main, forMode: .common)
+        sweepLink = link
+    }
+
+    @objc private func sweepTick() {
+        guard track.bounds.width > 1 else { return }
+        let sweepW = max(24, track.bounds.width * 0.32)
+        fill.frame.origin.x = sweepX(width: track.bounds.width, sweepW: sweepW)
+    }
+
+    @objc private func closeTapped() {
+        onClose?()
+    }
+
+    func dismissView() {
+        sweepLink?.invalidate()
+        sweepLink = nil
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseIn]) {
+            self.alpha = 0
+        } completion: { _ in
+            self.removeFromSuperview()
+        }
+    }
+}
+
 final class ExportProgressOverlayView: UIView {
     var onCancel: (() -> Void)?
 

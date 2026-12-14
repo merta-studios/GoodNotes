@@ -144,6 +144,8 @@ struct PersistedBar1Tab: Codable, Equatable {
     var sidebarVisible: Bool
     /// V215 (#10): Zustand der zweiten Seitenleiste („Dokument durchsuchen").
     var searchSidebarVisible: Bool
+    /// V216 (G7): Such-Query der „Dokument durchsuchen"-Seitenleiste pro Tab.
+    var searchSidebarQuery: String
     var rulerVisible: Bool
     var rulerCenterNormX: CGFloat
     var rulerCenterNormY: CGFloat
@@ -161,6 +163,7 @@ struct PersistedBar1Tab: Codable, Equatable {
          hasCustomViewport: Bool = false,
          sidebarVisible: Bool = false,
          searchSidebarVisible: Bool = false,
+         searchSidebarQuery: String = "",
          rulerVisible: Bool = false,
          rulerCenterNormX: CGFloat = 0.5,
          rulerCenterNormY: CGFloat = 0.5,
@@ -177,6 +180,7 @@ struct PersistedBar1Tab: Codable, Equatable {
         self.hasCustomViewport = hasCustomViewport
         self.sidebarVisible = sidebarVisible
         self.searchSidebarVisible = searchSidebarVisible
+        self.searchSidebarQuery = searchSidebarQuery
         self.rulerVisible = rulerVisible
         self.rulerCenterNormX = rulerCenterNormX
         self.rulerCenterNormY = rulerCenterNormY
@@ -189,7 +193,7 @@ struct PersistedBar1Tab: Codable, Equatable {
     /// `searchSidebarVisible` noch nicht (Default: false).
     private enum CodingKeys: String, CodingKey {
         case id, documentID, title, activePageIndex, zoomScale, contentOffsetX,
-             contentOffsetY, hasCustomViewport, sidebarVisible, searchSidebarVisible,
+             contentOffsetY, hasCustomViewport, sidebarVisible, searchSidebarVisible, searchSidebarQuery,
              rulerVisible, rulerCenterNormX, rulerCenterNormY, rulerAngle,
              zoomViewActive, zoomRectDoc
     }
@@ -207,6 +211,7 @@ struct PersistedBar1Tab: Codable, Equatable {
             hasCustomViewport: try c.decodeIfPresent(Bool.self, forKey: .hasCustomViewport) ?? false,
             sidebarVisible: try c.decodeIfPresent(Bool.self, forKey: .sidebarVisible) ?? false,
             searchSidebarVisible: try c.decodeIfPresent(Bool.self, forKey: .searchSidebarVisible) ?? false,
+            searchSidebarQuery: try c.decodeIfPresent(String.self, forKey: .searchSidebarQuery) ?? "",
             rulerVisible: try c.decodeIfPresent(Bool.self, forKey: .rulerVisible) ?? false,
             rulerCenterNormX: try c.decodeIfPresent(CGFloat.self, forKey: .rulerCenterNormX) ?? 0.5,
             rulerCenterNormY: try c.decodeIfPresent(CGFloat.self, forKey: .rulerCenterNormY) ?? 0.5,
@@ -1670,9 +1675,11 @@ final class DocumentLibraryStore: @unchecked Sendable {
             if hasAlpha, let pngData = image.pngData() {
                 let url = assetsDirURL.appendingPathComponent("\(id.uuidString).png")
                 try? pngData.write(to: url, options: .atomic)
-            } else if let jpgData = image.jpegData(compressionQuality: 1.0) {
+            } else if let jpgData = image.jpegData(compressionQuality: 0.95) {
                 // V197 (#4): ORIGINAL quality — 0.90 visibly softened imported page
                 // backgrounds and photos ("nicht runter schlechte Qualität machen").
+                // V216 (#1): 0.95 statt 1.0 — bei 3400 px optisch identisch, aber viel
+                // schneller zu enkodieren („die ladete nach dem Import ewig").
                 let url = assetsDirURL.appendingPathComponent("\(id.uuidString).jpg")
                 try? jpgData.write(to: url, options: .atomic)
             } else if let pngData = image.pngData() {

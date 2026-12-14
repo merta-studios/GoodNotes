@@ -3076,7 +3076,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         // [Seite|Vorlage]-Modus-Segment sitzt jetzt IM „Seite hinzufügen"-Popover
         // (AddPagePopoverViewController); hier bleibt Papier/Umschlag und ist im
         // Erstellen-Fenster (Embedded) wieder AUS.
-        let segNowVisible = !isEmbeddedInModal
+        // V216 (G5): „in der Vorlage ändern Vorlage und Seite hinzufügen Vorlage ist die
+        // seitliche Papier/Umschlag-Auswahl wieder verschwunden" + „im Erstellen-Fenster
+        // nicht mehr mittig" — die Auswahl ist jetzt ÜBERALL da und IMMER mittig.
+        let segNowVisible = true
         paperCoverSegment.isHidden = !segNowVisible
         let segH2: CGFloat = 32
         var segShift: CGFloat = 0
