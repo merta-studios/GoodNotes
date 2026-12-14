@@ -1602,6 +1602,15 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
 
     private func rebuildColorPaletteTray(forSlot slot: Int) {
         for sub in colorPaletteTray.subviews { sub.removeFromSuperview() }
+        // V218 (#16): „kein Sprechblasen Fenster" — die Palette ist jetzt eine echte
+        // Sprechblase (weiße Karte mit Pfeil zur Farbzeile, App-Fenster-Look).
+        colorPaletteTray.backgroundColor = AppTheme.surface
+        colorPaletteTray.layer.cornerRadius = 16
+        colorPaletteTray.layer.cornerCurve = .continuous
+        colorPaletteTray.layer.shadowColor = UIColor.black.cgColor
+        colorPaletteTray.layer.shadowOpacity = 0.18
+        colorPaletteTray.layer.shadowRadius = 16
+        colorPaletteTray.layer.shadowOffset = CGSize(width: 0, height: 8)
         colorSwatchButtons.removeAll()
         let activeHex = selectedCover.colorHex(at: slot).uppercased()
         let isStandard = PenPalette.standard.contains(activeHex)
@@ -1617,10 +1626,11 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
             btn.layer.borderColor = isSel ? AppTheme.penSelection.cgColor : UIColor.systemGray3.cgColor
             btn.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
+                // V218 (#16): „wenn man da eine Farbe antippt springt alles komplett
+                // neu" — der Neuaufbau (`rebuildSettingsRows`) war die Ursache. JETZT
+                // IN PLACE: Punkt, Ring-Status, Vorschau — ohne jedes Neu-Layout.
                 self.selectedCover.setColorHex(hex, at: slot)
-                self.rebuildSettingsRows()
-                self.refreshPreview()
-                self.refreshActiveCardPreview()
+                self.applyColorSelectionInPlace(hex, slot: slot)
                 UISelectionFeedbackGenerator().selectionChanged()
             }, for: .touchUpInside)
             colorPaletteTray.addSubview(btn)
@@ -1664,7 +1674,34 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         guard let slot = activeColorPickerSlot else { return }
         let hex = Self.hexString(from: viewController.selectedColor)
         selectedCover.setColorHex(hex, at: slot)
-        rebuildSettingsRows()
+        // V218 (#16): auch hier KEIN Neuaufbau — nur die sichtbaren Zustände ziehen nach.
+        applyColorSelectionInPlace(hex, slot: slot)
+    }
+
+    /// V218 (#16): Farb-Auswahl SOFORT sichtbar machen — Punkt der Zeile, Ring der
+    /// Swatches, Regenbogen-Ring + Vorschau. KEIN `rebuildSettingsRows` (das war das
+    /// „alles springt komplett neu" + die hässlichen Animationen).
+    private func applyColorSelectionInPlace(_ hex: String, slot: Int) {
+        if let row = settingRows.first(where: { $0.tag == 200 + slot }),
+           let dot = row.viewWithTag(4) as? UIView {
+            dot.backgroundColor = PenPalette.color(hex)
+        }
+        let activeHex = hex.uppercased()
+        let isStandard = PenPalette.standard.contains(activeHex)
+        for b in colorSwatchButtons {
+            guard let lbl = b.accessibilityLabel else { continue }
+            if lbl.count == 6 {
+                let isSel = (lbl.uppercased() == activeHex)
+                b.layer.borderWidth = isSel ? 2.6 : 1.0
+                b.layer.borderColor = isSel
+                    ? AppTheme.penSelection.cgColor : UIColor.systemGray3.cgColor
+            } else {
+                // Regenbogen-Swatch: nur bei NICHT-Standard-Farbe markiert.
+                b.layer.borderWidth = isStandard ? 1.0 : 2.6
+                b.layer.borderColor = isStandard
+                    ? UIColor.systemGray3.cgColor : AppTheme.penSelection.cgColor
+            }
+        }
         refreshPreview()
         refreshActiveCardPreview()
     }

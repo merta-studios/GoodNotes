@@ -3076,10 +3076,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         // [Seite|Vorlage]-Modus-Segment sitzt jetzt IM „Seite hinzufügen"-Popover
         // (AddPagePopoverViewController); hier bleibt Papier/Umschlag und ist im
         // Erstellen-Fenster (Embedded) wieder AUS.
-        // V216 (G5): „in der Vorlage ändern Vorlage und Seite hinzufügen Vorlage ist die
-        // seitliche Papier/Umschlag-Auswahl wieder verschwunden" + „im Erstellen-Fenster
-        // nicht mehr mittig" — die Auswahl ist jetzt ÜBERALL da und IMMER mittig.
-        let segNowVisible = true
+        // V216 (G5): Auswahl überall sichtbar. V218 (#14/#15): IM ERSTELLEN-FENSTER
+        // DARF ES KEINE seitliche Auswahl geben („bei dem Fenster wo es um das
+        // erstellen geht soll es die auswahl nicht geben"), überall sonst MUSS sie da
+        // sein („Seite hinzufügen/Vorlage ändern … fehlt auch noch").
+        let segNowVisible = !isEmbeddedInModal
         paperCoverSegment.isHidden = !segNowVisible
         let segH2: CGFloat = 32
         var segShift: CGFloat = 0
@@ -3121,19 +3122,22 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 // V110 (#6): Constant gray hero height — never jumps when settings appear/disappear!
                 // V215 (#7): …aber WACHSEND, falls die Einstellungen nicht in die feste
                 // Höhe passen („Papier Einstellungen nicht mehr auf der richtigen Höhe").
+                // V218 (#15): „Papier nicht mehr mittig von der Höhe her" — die
+                // Einstellungen sind UNTEN verankert, der Vorschau-Block (Caption +
+                // Vorschau + Typzeile) wird VERTIKAL MITTIG dazwischen gesetzt.
                 let topCapY: CGFloat = 16 + segShift
-                heroTopCaptionLabel.frame = CGRect(x: sidePad, y: topCapY, width: panelW - sidePad * 2, height: 18)
-                let previewArea = CGRect(x: (panelW - 150) * 0.5, y: topCapY + 24, width: 150, height: 162)
+                let segReserve: CGFloat = segNowVisible ? (segH2 + 14) : 0
+                let settingsBlockH = isCustomItem ? 0 : (22 + rowsTotalH)
+                let settingsBandH = max(120, settingsBlockH + 24)
+                let grayH: CGFloat = max(564, topCapY + 18 + 8 + 162 + 8 + 18 + 10 + settingsBandH + segReserve)
+                let settingsBandTop = grayH - segReserve - settingsBandH
+                let blockH: CGFloat = 18 + 8 + 162 + 8 + 18
+                let blockY = topCapY + max(0, round((settingsBandTop - 10 - topCapY - blockH) * 0.5))
+                heroTopCaptionLabel.frame = CGRect(x: sidePad, y: blockY, width: panelW - sidePad * 2, height: 18)
+                let previewArea = CGRect(x: (panelW - 150) * 0.5, y: blockY + 26, width: 150, height: 162)
                 layoutFittedPreview(heroPreviewImageView, shadowWrap: heroPreviewShadowWrap, in: previewArea)
                 heroBottomTypeLabel.frame = CGRect(x: sidePad, y: previewArea.maxY + 8, width: panelW - sidePad * 2, height: 18)
-
-                let settingsBandTop = heroBottomTypeLabel.frame.maxY + 10
-                // V207 (#6d): unten Platz für das Segment (am unteren Rahmen).
-                let segReserve: CGFloat = segNowVisible ? (segH2 + 14) : 0
-                let grayH: CGFloat = max(564, settingsBandTop + 22 + rowsTotalH + 24 + segReserve)
                 heroGraySection.frame = CGRect(x: 0, y: heroShift, width: panelW, height: grayH)
-                let settingsBandH = max(120, grayH - settingsBandTop - 12 - segReserve)
-                let settingsBlockH = isCustomItem ? 0 : (22 + rowsTotalH)
                 let setY = round(settingsBandTop + (settingsBandH - settingsBlockH) * 0.5)
                 noSettingsLabel.frame = CGRect(x: sidePad,
                                                y: round(settingsBandTop + (settingsBandH - 28) * 0.5),

@@ -1034,6 +1034,24 @@ final class DocumentLibraryStore: @unchecked Sendable {
             guard let mData = try? Data(contentsOf: mURL),
                   let manifest = try? dec.decode(DocumentPageManifest.self, from: mData),
                   !manifest.pageIDs.isEmpty else {
+                // V218 (#1): „Dokument komplett leer" — wenn das Manifest fehlt/leer/
+                // unlesbar war, ersetzte der Fallback das GANZE Dokument durch EINE leere
+                // Seite (die dann auch noch gespeichert werden konnte). JETZT: die
+                // vorhandenen Seiten-DATEIEN rekonstruieren (besser unsortiert als weg),
+                // den Latch ÖFFNEN (damit der nächste Struktur-Save das Manifest heilt)
+                // und nur wenn WIRKLICH nichts da ist, den Platzhalter zeigen.
+                if let recovered = self.readPersistedPages(for: documentID), !recovered.isEmpty {
+                    // Latch ÖFFNEN — der nächste Struktur-Save schreibt ein neues, korrektes
+                    // Manifest (Selbstheilung statt dauerhaft leeres Dokument).
+                    self.markDocumentPagesLoaded(documentID)
+                    NSLog("[DocumentLibraryStore] Skeleton fallback recovered %ld page(s) for %@.",
+                          recovered.count, documentID.uuidString)
+                    DispatchQueue.main.async {
+                        completion(LazyDocumentLoadResult(pages: recovered, unloadedPageIDs: []))
+                    }
+                    return
+                }
+                self.markDocumentPagesNotLoaded(documentID)
                 let fallback = [NotebookPage(strokes: [], template: .defaultBlankA5)]
                 DispatchQueue.main.async {
                     completion(LazyDocumentLoadResult(pages: fallback, unloadedPageIDs: []))
@@ -1610,12 +1628,21 @@ final class DocumentLibraryStore: @unchecked Sendable {
               var manifest = try? dec.decode(DocumentPageManifest.self, from: mData) else {
             return
         }
-        // Only patch pages that already belong to the document — never add or reorder.
+        // V218 (#1): „Tab gewechselt — Dokument leer" — wenn Struktur-Saves wegen
+        // geschlossenem Latch auf Per-Page heruntergestuft wurden, kannte das Manifest
+        // importierte Seiten NICHT und der Loader ersetzte sie durch EINE leere Seite
+        // („komplett leer"). Bekannte Seiten werden weiterhin nie umsortiert — aber
+        // SEITEN, DIE GESCHRIEBEN WURDEN, HÄNGEN WIR IMMER AN (Reihenfolge der
+        // In-Memory-Liste). Verloren geht nichts mehr.
         let knownIDs = Set(manifest.pageIDs)
+        let missing = dims.map { $0.id }.filter { !knownIDs.contains($0) }
         let patch = dims.filter { knownIDs.contains($0.id) }
-        guard !patch.isEmpty else { return }
+        if patch.isEmpty && missing.isEmpty { return }
+        if !missing.isEmpty {
+            manifest.pageIDs.append(contentsOf: missing)
+        }
         var byID: [UUID: PersistedPageDimension] = [:]
-        for d in patch { byID[d.id] = d }
+        for d in dims { byID[d.id] = d }
         var dims2 = manifest.pageDimensions ?? []
         var seen = Set<UUID>()
         for i in dims2.indices {
@@ -1624,7 +1651,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
                 seen.insert(dims2[i].id)
             }
         }
-        for d in patch where !seen.contains(d.id) {
+        for d in dims where !seen.contains(d.id) {
             dims2.append(d)
         }
         manifest.pageDimensions = dims2

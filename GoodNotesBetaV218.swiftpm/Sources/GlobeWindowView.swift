@@ -79,6 +79,13 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private let chatSidebarView = UIView()
     private let chatSidebarTitle = UILabel()
     private var chatSidebarVisible = false
+    // V218 (#9): Sidebar-Dim (rechts abgedunkelt + nicht benutzbar, nur Resize + ✕).
+    private let chatSidebarDim = UIView()
+    // V218 (#9): Web — Link-Zeile ausblendbar (Pfeil hoch) + Pfeil runter mittig oben.
+    private var browserBarHidden = false
+    private let browserHideBarButton = UIButton(type: .system)
+    private let browserShowBarButton = UIButton(type: .system)
+    private static let browserLastURLKey = "goodnotes.globe.lastBrowserURL"
     private var chatChipViews: [UIImageView] = []
     private var chatChipCloseButtons: [UIButton] = []
     private var chatAttachments: [UIImage] = []
@@ -204,6 +211,30 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)), for: .normal)
         browserForwardButton.setImage(UIImage(systemName: "chevron.right",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)), for: .normal)
+        // V218 (#9): „Go-Button weg → stattdessen Pfeil-nach-oben (blendet Link-Zeile
+        // aus, mehr Platz) + Pfeil-nach-unten-Button mittig oben zum Einblenden."
+        browserHideBarButton.setImage(UIImage(systemName: "chevron.up",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)),
+            for: .normal)
+        browserHideBarButton.tintColor = UIColor.white.withAlphaComponent(0.75)
+        browserHideBarButton.backgroundColor = .clear
+        browserHideBarButton.layer.borderWidth = 1
+        browserHideBarButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        browserHideBarButton.addTarget(self, action: #selector(browserHideBarTapped), for: .touchUpInside)
+        browserHideBarButton.isHidden = true
+        detailView.addSubview(browserHideBarButton)
+
+        browserShowBarButton.setImage(UIImage(systemName: "chevron.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)),
+            for: .normal)
+        browserShowBarButton.tintColor = UIColor.white.withAlphaComponent(0.75)
+        browserShowBarButton.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+        browserShowBarButton.layer.borderWidth = 1
+        browserShowBarButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        browserShowBarButton.addTarget(self, action: #selector(browserShowBarTapped), for: .touchUpInside)
+        browserShowBarButton.isHidden = true
+        detailView.addSubview(browserShowBarButton)
+
         browserGoButton.setImage(UIImage(systemName: "arrow.right",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)), for: .normal)
         browserReloadButton.setImage(UIImage(systemName: "arrow.clockwise",
@@ -258,16 +289,25 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
         // V216 (G3): KI-Chat-Bausteine — Design EXAKT wie Zurück/Kreuz/Resize
         // (klar, eckig, 1-pt-Rand weiß 0,22); nur „Absenden" bleibt grün.
-        chatMenuButton.setImage(UIImage(systemName: "line.3.horizontal",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)),
-            for: .normal)
-        chatMenuButton.tintColor = UIColor.white.withAlphaComponent(0.85)
+        // V218 (#9): „Der Menü Button soll weg. Die Chats sollen unter den Zurück
+        // Button." — der alte Menü-Knopf wird zum „Chats"-Button (klar beschriftet,
+        // EXAKT im Zurück-/Kreuz-Design), der die Chats-Seitenleiste öffnet.
+        chatMenuButton.setTitle("Chats", for: .normal)
+        chatMenuButton.titleLabel?.font = AppTheme.futuraDemi(12)
+        chatMenuButton.setTitleColor(UIColor.white.withAlphaComponent(0.85), for: .normal)
         chatMenuButton.backgroundColor = .clear
         chatMenuButton.layer.cornerRadius = 0
         chatMenuButton.layer.borderWidth = 1
         chatMenuButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         chatMenuButton.addTarget(self, action: #selector(chatMenuTapped), for: .touchUpInside)
         detailView.addSubview(chatMenuButton)
+
+        // V218 (#9): Dim rechts neben der Sidebar + Tap = schließen.
+        chatSidebarDim.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        chatSidebarDim.isHidden = true
+        chatSidebarDim.addGestureRecognizer(UITapGestureRecognizer(
+            target: self, action: #selector(chatSidebarDimTapped)))
+        detailView.addSubview(chatSidebarDim)
 
         chatPlusButton.setImage(UIImage(systemName: "plus",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)),
@@ -470,6 +510,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         playButton.frame = CGRect(x: round((w - 132) * 0.5), y: blockY + 96, width: 132, height: 36)
         // V217 (Web): Mini-Browser-Layout — Adresszeile oben, WebView darunter.
         if !browserWebView.isHidden {
+            // V218 (#9): Go-Button WEG — rechts neben Reload sitzt jetzt der Pfeil-
+            // nach-oben (blendet die Link-Zeile aus = mehr Platz); mittig oben ein
+            // kleiner Pfeil-nach-unten zum Wiedereinblenden.
             let rowY: CGFloat = 52
             let btnSide: CGFloat = 30
             var bx: CGFloat = 16
@@ -477,13 +520,21 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             bx += btnSide + 6
             browserForwardButton.frame = CGRect(x: bx, y: rowY, width: btnSide, height: btnSide)
             bx += btnSide + 6
-            browserGoButton.frame = CGRect(x: w - 16 - btnSide, y: rowY, width: btnSide, height: btnSide)
+            browserHideBarButton.frame = CGRect(x: w - 16 - btnSide, y: rowY,
+                                                width: btnSide, height: btnSide)
             browserReloadButton.frame = CGRect(x: w - 16 - btnSide * 2 - 6, y: rowY,
                                                width: btnSide, height: btnSide)
             browserAddressField.frame = CGRect(x: bx, y: rowY,
                                                width: max(60, browserReloadButton.frame.minX - 6 - bx),
                                                height: btnSide)
-            let barY = rowY + btnSide + 8
+            browserShowBarButton.frame = CGRect(x: round((w - 30) * 0.5), y: 8, width: 30, height: 22)
+            let rowH = btnSide + 8
+            let barY: CGFloat = browserBarHidden ? 52 - rowH : (rowY + btnSide + 8)
+            for v in [browserBackButton as UIView, browserForwardButton, browserReloadButton,
+                      browserAddressField, browserHideBarButton] {
+                v.isHidden = browserBarHidden
+            }
+            browserShowBarButton.isHidden = !browserBarHidden
             browserProgress.frame = CGRect(x: 16, y: barY - 3, width: w - 32, height: 3)
             browserWebView.frame = CGRect(x: 0, y: barY, width: w, height: max(40, h - barY))
         }
@@ -491,8 +542,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // Resize-Greifer, „Wie kann ich dir helfen?" zentral, „Chats:"-Seite von links.
         if !chatInputTextView.isHidden {
             let backSideL: CGFloat = 30
-            chatMenuButton.frame = CGRect(x: 8, y: 8 + backSideL + 8, width: 30, height: 30)
-            // Zentrale Hilfe-Zeile (die Box hat KEINEN Platzhalter).
+            // V218 (#9): „Chats"-Button direkt unter dem Zurück-Button.
+            chatMenuButton.frame = CGRect(x: 8, y: 8 + backSideL + 8, width: 58, height: 30)
+            // V218 (#9): „Wie kann ich dir helfen?" NUR beim KI-Assistenten.
             chatHelpLabel.frame = CGRect(x: 0, y: round(h * 0.5) - 20, width: w, height: 40)
             chatHelpLabel.isHidden = !chatAttachments.isEmpty
             // Bottom-Row: [Plus 30][Textbox][Absenden 30][Greifer 26]
@@ -523,11 +575,21 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 }
             }
             // „Chats:"-Seitenleiste: heller Bereich von links (halbe Fensterbreite).
+            // V218 (#9): „Chats unter den Zurück Button" — die Liste beginnt UNTER
+            // dem Zurück-Button; rechts alles abgedunkelt + nicht benutzbar (nur
+            // Resize + ✕ des Fensters bleiben aktiv — sie liegen AUSSERHALB detailView).
             let sbW = max(150, floor(w * 0.5))
             chatSidebarView.frame = CGRect(x: 0, y: 0,
                                            width: chatSidebarVisible ? sbW : 0, height: h)
             chatSidebarView.isHidden = !chatSidebarVisible
-            chatSidebarTitle.frame = CGRect(x: 14, y: 14, width: sbW - 28, height: 24)
+            chatSidebarTitle.frame = CGRect(x: 14, y: 8 + 30 + 12, width: sbW - 28, height: 24)
+            chatSidebarDim.frame = CGRect(x: sbW, y: 0,
+                                          width: max(0, w - sbW), height: h)
+            chatSidebarDim.isHidden = !chatSidebarVisible
+            if chatSidebarVisible {
+                detailView.bringSubviewToFront(chatSidebarDim)
+                detailView.bringSubviewToFront(chatSidebarView)
+            }
         }
         if playerView.isHidden {
             playerView.frame = CGRect(x: pad, y: topY + 144, width: w - pad * 2,
@@ -611,6 +673,12 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         return nil
     }
 
+    // V218 (#9): „Klick ins Adressfeld markiert gesamten Text."
+    func textFieldDidBeginEditing(_ textField: UITextField) {
+        guard textField === browserAddressField else { return }
+        DispatchQueue.main.async { textField.selectAll(nil) }
+    }
+
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         textField.resignFirstResponder()
         // V217 (Web): Return in der Adressleiste lädt die Seite.
@@ -629,6 +697,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             text = "https://" + text
         }
         guard let url = URL(string: text) else { return }
+        // V218 (#9): „zuletzt gesuchte Seite" merken.
+        UserDefaults.standard.set(text, forKey: Self.browserLastURLKey)
         browserWebView.load(URLRequest(url: url))
     }
 
@@ -661,6 +731,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === browserWebView else { return }
         browserAddressField.text = webView.url?.absoluteString
+        if let s = webView.url?.absoluteString {
+            UserDefaults.standard.set(s, forKey: Self.browserLastURLKey)
+        }
         browserProgress.isHidden = true
         browserBackButton.isEnabled = webView.canGoBack
         browserForwardButton.isEnabled = webView.canGoForward
@@ -829,6 +902,39 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         }
     }
 
+    @objc private func chatSidebarDimTapped() {
+        // V218 (#9): „man kann die Seite leider nicht schließen das muss auch gehen"
+        // — Tap auf die Abdunklung schließt die Chats-Seite.
+        guard chatSidebarVisible else { return }
+        chatSidebarVisible = false
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+        }
+    }
+
+    @objc private func browserHideBarTapped() {
+        // V218 (#9): Pfeil-nach-oben blendet die Link-Zeile aus (mehr Platz).
+        browserBarHidden = true
+        browserAddressField.resignFirstResponder()
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+        }
+    }
+
+    @objc private func browserShowBarTapped() {
+        // V218 (#9): Pfeil-nach-unten mittig oben blendet die Link-Zeile wieder ein.
+        browserBarHidden = false
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+        }
+    }
+
     @objc private func chatMenuTapped() {
         // V216 (G3): „Chats:"-Seitenleiste links ein-/ausblenden; Zurück schließt sie.
         chatSidebarVisible.toggle()
@@ -854,15 +960,25 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         browserBackButton.isHidden = !isWeb
         browserForwardButton.isHidden = !isWeb
         browserAddressField.isHidden = !isWeb
-        browserGoButton.isHidden = !isWeb
+        browserGoButton.isHidden = true // V218 (#9): Go-Button WEG.
+        browserHideBarButton.isHidden = !isWeb || browserBarHidden
         browserReloadButton.isHidden = !isWeb
         browserWebView.isHidden = !isWeb
         browserProgress.isHidden = true
         if isWeb, browserWebView.url == nil {
-            browserWebView.loadHTMLString(browserStartHTML, baseURL: nil)
+            // V218 (#9): „zuletzt gesuchte Seite öffnen" — kein Startscreen mehr.
+            if let last = UserDefaults.standard.string(forKey: Self.browserLastURLKey),
+               let url = URL(string: last) {
+                browserAddressField.text = last
+                browserWebView.load(URLRequest(url: url))
+            } else {
+                browserWebView.loadHTMLString(browserStartHTML, baseURL: nil)
+            }
         }
         // V215 (#3): „KI-Assistent" bekommt unten die Chat-TextBox wie bei YouTube.
         let isChat = (title == "KI-Assistent")
+        // V218 (#9): „Wie kann ich dir helfen?" NUR beim KI-Assistenten — sonst nie.
+        chatHelpLabel.isHidden = !isChat || !chatAttachments.isEmpty
         chatMenuButton.isHidden = !isChat
         chatPlusButton.isHidden = !isChat
         chatInputTextView.isHidden = !isChat

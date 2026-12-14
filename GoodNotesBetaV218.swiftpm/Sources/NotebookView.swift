@@ -153,32 +153,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let localBubble = penBubble.convert(point, from: self)
             return penBubble.hitTest(localBubble, with: event) ?? penBubble
         }
-        // V99 (#7): While a large modal overlay is open, route ALL hit-tests exclusively
-        // inside that modal so ZERO background bars, tools, or canvas can respond.
-        // V216 (#6): Modal-Fenster (Mehr-Fenster, Screenshot-Fenster) gewinnen jetzt
-        // VOR der Weltkugel-Weiterleitung — vorher stahl die Weltkugel die Treffer
-        // „egal was gerade darüber/darunter liegt" („Mehr Fenster über Weltkugel Fenster
-        // kann ich darin NICHTS klicken"; „Lasso Bar ist über Screenshot Fenster").
-        if let modal = activeModalOverlay {
-            let local = modal.convert(point, from: self)
-            return modal.hitTest(local, with: event) ?? modal
-        }
-        // V212 (#5): Weltkugel — DETERMINISTISCHE Treffer-Weiterleitung: solange das
-        // Fenster offen ist, bekommen alle Treffer innerhalb seiner Fläche das Fenster —
-        // AUSSERHALB des Fensters bleibt ALLES bedienbar (keine Modalität).
-        if let globe = globeWindow, globe.superview != nil, !globe.isHidden, globe.alpha > 0.01 {
-            for over in [selectionBar as UIView, squeezeRing] {
-                if over.superview === self, !over.isHidden, over.alpha > 0.01,
-                   over.frame.contains(point) {
-                    let localOver = over.convert(point, from: self)
-                    return over.hitTest(localOver, with: event) ?? over
-                }
-            }
-            let local = globe.convert(point, from: self)
-            if globe.bounds.contains(local) {
-                return globe.hitTest(local, with: event) ?? globe
-            }
-        }
+        // V218 (#6/#12): KEIN Spezial-Routing mehr — die feste Z-Schichtenordnung
+        // (`enforceCanvasOverlayZOrder`) macht den TOPMOST view zum Gewinner, der
+        // natürliche UIKit-hitTest liefert das von selbst. Die alten Blöcke töteten
+        // die Lasso-Bar (modal-exklusiv) und ließen die Weltkugel Modal-Fenster
+        // stehlen („Mehr-Fenster über Weltkugel — darin nichts klickbar"). Nur echte
+        // Blocker bleiben (Scrollbar-Griff, Export, Tab-Wechsel).
         // V103 (#12/#13): While a bottom slide-in sheet is open, dim everything outside
         // and block ALL background interaction until closed (tapping backdrop dismisses).
         if let sheet = activeBottomSheetView {
@@ -523,6 +503,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// (position + zoom width). Never persisted to disk/UserDefaults; switching pages uses default.
     private var lastZoomViewPageID: UUID?
     private var lastZoomViewRectDoc: CGRect?
+    /// V218 (#1): Arbeits-Seiten sind der synthetische Ein-Platzhalter aus
+    /// `applyBar1TabState` (noch keine echten Seiten geladen) — Tab-Saves daraus
+    /// markieren `hasLoadedPages` nie wahr.
+    private var pagesAreSyntheticPlaceholder = false
     private var hasZoomViewBeenActivated = false
     /// V152 (P2 #4): Width (doc-normalized) of the page the return lines currently
     /// belong to. Same width on navigation -> the lines stay; different width -> reset.
@@ -1579,16 +1563,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var pinchStartScale: CGFloat = 1
     private var pinchStartDistance: CGFloat = 0
 
-    // At maximum zoom only 30 % of the sheet width remains visible. Derive it
+    // At maximum zoom only 10 % of the sheet width remains visible. Derive it
     // from the real viewport instead of assuming the page fills the canvas.
     private var effectiveMaximumZoom: CGFloat {
-        guard canvasRect.width > 0 else { return 1 / 0.30 }
-        // V216 (#3): „überall soll das maximale Ran-Zoom-Limit gleich sein!!!!" — die
-        // Formel hing an der TATSÄCHLICHEN Seitengröße: A4/Querformat-Seiten (breiter)
-        // bekamen spürbar weniger Zoom als A5 („bei Arbeitsblättern so wenig ranzoomen").
-        // Referenz ist jetzt IMMER die A5-Basisbreite (148 mm).
+        // V218 (#2): „mehr reinzoomen möglich" + „Max Zoom der Zoom-Ansicht und
+        // normaler Zoom gleich groß" — 0.30 (30 % sichtbar, Deckel ~6×) war zu
+        // früh am Anschlag. Jetzt 0.10 = 10 % der Blattbreite sichtbar (≙ 10×,
+        // EXAKT das Limit der Zoom-Ansicht `ZoomViewState.minBoxWidthNorm`).
+        guard canvasRect.width > 0 else { return 1 / 0.10 }
+        // V216 (#3): Referenz ist IMMER die A5-Basisbreite (148 mm) — gleiche
+        // Zoom-Tiefe für A5 wie für Arbeitsblätter/A4.
         let referenceWidth = basePageWidth > 1 ? basePageWidth : 560
-        return max(1 / 0.30, canvasRect.width / (referenceWidth * 0.30))
+        return max(1 / 0.10, canvasRect.width / (referenceWidth * 0.10))
     }
 
     private func visibleFitMinimumZoom(forZoom z: CGFloat? = nil, offsetY: CGFloat? = nil) -> CGFloat {
@@ -13444,17 +13430,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// V190 (#12/#13): Thread-safe PDF multi-page rasterizer shared by editor page import
     /// and Home document import. Persists every rendered page asset lazily to disk.
-    static func renderAllPDFPages(fromData data: Data) -> [NotebookPage] {
+    static func renderAllPDFPages(fromData data: Data,
+                                  progress: ((Float, String) -> Void)? = nil,
+                                  isCancelled: (() -> Bool)? = nil) -> [NotebookPage] {
         guard let provider = CGDataProvider(data: data as CFData),
               let doc = CGPDFDocument(provider), doc.numberOfPages > 0 else { return [] }
-        return renderPDFDocumentPages(doc)
+        return renderPDFDocumentPages(doc, progress: progress, isCancelled: isCancelled)
     }
 
-    static func renderPDFDocumentPages(_ doc: CGPDFDocument) -> [NotebookPage] {
+    static func renderPDFDocumentPages(_ doc: CGPDFDocument,
+                                       progress: ((Float, String) -> Void)? = nil,
+                                       isCancelled: (() -> Bool)? = nil) -> [NotebookPage] {
         var result: [NotebookPage] = []
         let pageTotal = doc.numberOfPages
         result.reserveCapacity(pageTotal)
         for p in 1...pageTotal {
+            // V218 (#4): „der rote Kreuz Button muss klappen" — echter Abbruch +
+            // echter Fortschritt („Seite x von n").
+            if isCancelled?() == true { return [] }
+            progress?(Float(p) / Float(pageTotal), "Seite \(p) von \(pageTotal)…")
             autoreleasepool {
                 guard let pdfPage = doc.page(at: p) else { return }
                 var box = pdfPage.getBoxRect(.mediaBox)
@@ -19115,8 +19109,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                (penPanel != nil && penBubble.frame.contains(location)) {
                 return
             }
-            // First tap outside in `.textEdit`: commit text & transition smoothly to `.textBoxEdit`!
-            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+            // V218 (#5): „klick außerhalb … geht in den normalen Text bearbeiten Modus.
+            // Das soll nicht so sein" — ein Tap außerhalb beendet die Eingabe SAUBER
+            // (Commit) und bleibt im Text-Tool — KEIN Wechsel in den Box-Bearbeiten-Modus.
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
             return
         }
         if preparedTool == .table {
@@ -19722,7 +19718,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// (`renderAllPDFPages`), Bilder/Ordner → `.importedImage`-Seiten (wie der Clipboard-
     /// und File-Import). „Beachte dass das importieren wie die bisherigen Systeme auch
     /// funktionieren muss" — hier wird NICHTS neu erfunden.
-    static func shareImportPages(from url: URL) -> [NotebookPage] {
+    static func shareImportPages(from url: URL,
+                                 progress: ((Float, String) -> Void)? = nil,
+                                 isCancelled: (() -> Bool)? = nil) -> [NotebookPage] {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return [] }
@@ -19730,8 +19728,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let urls = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
             let exts = ["jpg", "jpeg", "png", "heic", "webp", "bmp", "tiff"]
             var pages: [NotebookPage] = []
-            for u in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
-            where exts.contains(u.pathExtension.lowercased()) {
+            let sorted = urls.filter { exts.contains($0.pathExtension.lowercased()) }
+                .sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+            for (i, u) in sorted.enumerated() {
+                if isCancelled?() == true { return [] }
+                progress?(Float(i + 1) / Float(max(1, sorted.count)),
+                          "Bild \(i + 1) von \(sorted.count)…")
                 if let img = UIImage(contentsOfFile: u.path) {
                     pages.append(NotebookPage(strokes: [], template: .importedImage(from: img)))
                 }
@@ -19740,7 +19742,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if url.pathExtension.lowercased() == "pdf" {
             guard let data = try? Data(contentsOf: url), !data.isEmpty else { return [] }
-            return renderAllPDFPages(fromData: data)
+            return renderAllPDFPages(fromData: data, progress: progress, isCancelled: isCancelled)
         }
         guard let img = UIImage(contentsOfFile: url.path) else { return [] }
         return [NotebookPage(strokes: [], template: .importedImage(from: img))]
@@ -19768,20 +19770,39 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     ///   Seite"), dann öffnet sich das Dokument und springt zur ersten importierten Seite.
     func performShareImport(shareURL: URL, targetDocumentID: UUID?, asImage: Bool,
                             position: PageInsertPosition,
+                            progress: ((Float, String) -> Void)? = nil,
+                            isCancelled: (() -> Bool)? = nil,
                             completion: @escaping (Bool) -> Void) {
         let url = shareURL
+        // V218 (#3): „Während dem importieren kann man andere Sachen in der App
+        // machen. Fixen." — der gesamte Import läuft unter der globalen Sperre.
+        beginGlobalLoadingOverlay()
+        var didFinish = false
+        let finish: (Bool) -> Void = { ok in
+            if didFinish { return }
+            didFinish = true
+            self.endGlobalLoadingOverlay()
+            completion(ok)
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let pages = Self.shareImportPages(from: url)
+            let pages = Self.shareImportPages(from: url, progress: { f, t in
+                DispatchQueue.main.async { progress?(f, t) }
+            }, isCancelled: isCancelled)
             let image = asImage ? Self.shareImportImage(from: url) : nil
             DispatchQueue.main.async {
-                guard let self else { completion(false); return }
-                if asImage {
-                    guard let image else { completion(false); return }
-                    self.insertCanvasImage(image, atScreenPoint: self.imageInsertionAnchorScreenPoint())
-                    completion(true)
+                guard let self else { finish(false); return }
+                // V218 (#4): Abbruch = WIRKLICH abbrechen (keine Seiten einfügen).
+                if isCancelled?() == true {
+                    finish(false)
                     return
                 }
-                guard !pages.isEmpty else { completion(false); return }
+                if asImage {
+                    guard let image else { finish(false); return }
+                    self.insertCanvasImage(image, atScreenPoint: self.imageInsertionAnchorScreenPoint())
+                    finish(true)
+                    return
+                }
+                guard !pages.isEmpty else { finish(false); return }
                 if let target = targetDocumentID, target != self.activeDocumentID {
                     DocumentLibraryStore.shared.appendPages(
                         pages, toDocumentID: target, sourceWindowID: UUID()
@@ -19790,12 +19811,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                             if let firstIdx, self.pages.indices.contains(firstIdx) {
                                 self.switchActivePage(to: firstIdx, scrollToVisible: true)
                             }
-                            completion(true)
+                            finish(true)
                         }
                     }
                 } else {
                     self.insertNewPages(pages, at: position)
-                    completion(true)
+                    finish(true)
                 }
             }
         }
@@ -19848,6 +19869,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         remapHistoryForPageInsertion(at: insertIndex, count: count)
 
         pages.insert(contentsOf: newPages, at: insertIndex)
+        pagesAreSyntheticPlaceholder = false
         pageRevisions.insert(contentsOf: Array(repeating: 0, count: count), at: insertIndex)
         lastDocumentPageCount = pages.count
         documentTemplateVersion &+= 1
@@ -21373,6 +21395,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var customIndicatorPan: UIPanGestureRecognizer?
     private var customIndicatorPressed = false
     private var customIndicatorDragStartOffsetY: CGFloat = 0
+    private var customIndicatorDragStartThumbH: CGFloat = 0
 
     /// V200 (#2): the old code called `flashScrollIndicators()` on EVERY drag delta — dozens of
     /// times per second. Each call restarts Apple's fade timer, so the indicator stuttered and
@@ -21438,7 +21461,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // den opaken Bars war er unsichtbar). V213 (#1): „geht nicht bis zum Sichtbereich
         // Rand" — trackInset = 0, der Track spannt die VOLLE sichtbare Höhe ein.
         let trackTopInScroll = insetTop
-        let trackH = max(40, visibleH)
+        // V218 (#7): Track = echte Scrollbar-Höhe (kein künstliches max(40,…)).
+        let trackH = max(1, visibleH)
         let thumbH = max(32, floor(trackH * visibleH / contentH))
         let maxOffset = contentH - visibleH
         let offsetProgress = max(0, min(1,
@@ -21473,9 +21497,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V216 (G1): „man kann überall am rechten Rand ziehen es sollte aber nur auf
         // der scroll bar möglich sein" — Griff-Zone = NUR die Scrollbar-Spur (18 pt
         // um die Thumb-Lane), nicht mehr das ganze 28-pt-Randband.
-        customIndicatorHitStrip.frame = CGRect(x: scroll.frame.maxX - 22,
-                                               y: scroll.frame.minY + trackTopInScroll,
-                                               width: 18, height: trackH)
+        // V218 (#7): „man kann überall am rechten Rand ziehen es sollte aber nur auf
+        // der scrollbar möglich sein" — die Griff-Zone ist jetzt der THUMB SELBST
+        // (+8 pt Fettung), nicht die ganze Spur über die volle Höhe.
+        let grabW: CGFloat = 24
+        let grabX = scroll.frame.maxX - grabW - 0
+        let grabY = scroll.frame.minY + targetYInScroll - 8
+        customIndicatorHitStrip.frame = CGRect(x: grabX,
+                                               y: max(scroll.frame.minY + trackTopInScroll, grabY),
+                                               width: grabW,
+                                               height: min(trackH, thumbH + 16))
     }
 
     /// V213 (#1): Display-Link — Thumb JEDS Frame nachführen (auch während eigener
@@ -21535,6 +21566,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .began:
             customIndicatorPressed = true
             customIndicatorDragStartOffsetY = fingerScrollView.contentOffset.y
+            customIndicatorDragStartThumbH = customScrollIndicator.frame.height
             // V213 (#1): Seite/Thumb laufen IMMER synchron — Display-Link an.
             ensureIndicatorDisplayLink()
             UIView.animate(withDuration: 0.18) {
@@ -21545,10 +21577,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let scroll = fingerScrollView
             let contentH = scroll.contentSize.height
             let visibleH = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
-            // V213 (#1): Track-Höhe EXAKT wie in layoutCustomScrollIndicator (volle
-            // Sichtbereich-Höhe) — sonst wandert der Thumb beim Ziehen aus der Spur.
-            let trackH = max(40, visibleH)
-            let thumbH = customScrollIndicator.frame.height
+            // V218 (#7): „das zieh limit ist immer noch zu groß nimm die echte
+            // scrollbar höhe" — Track = die ECHTE sichtbare Höhe (kein max(40,…)-aufge-
+            // blähter Track mehr) und die Thumb-Höhe des DRAG-STARTS (eingefroren),
+            // damit die Übersetzung 1:1 zum sichtbaren Thumb bleibt.
+            let trackH = max(1, visibleH)
+            let thumbH = max(32, customIndicatorDragStartThumbH)
             let travel = max(1, trackH - thumbH)
             let deltaThumb = g.translation(in: self).y
             let maxOffset = max(1, contentH - visibleH)
@@ -28210,9 +28244,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         (!selectionBar.isHidden && selectionBar.frame.contains(location)) ||
                         (penPanel != nil && penBubble.frame.contains(location))
                     if !onControls {
-                        // V92 Two-Step Tap-Outside: first tap outside `.textEdit` commits
-                        // and transitions smoothly into `.textBoxEdit`!
-                        commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+                        // V218 (#5): Tap außerhalb = sauber beenden, KEIN Box-Bearbeiten-Modus.
+                        commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
                         continue
                     }
                 }
@@ -34059,29 +34092,32 @@ extension NotebookView: UITextViewDelegate {
         if selectionBar.superview === self && zoomViewPanel.superview === self {
             insertSubview(selectionBar, aboveSubview: zoomViewPanel)
         }
-        let canvasTopAnchor: UIView = (selectionBar.superview === self) ? selectionBar : zoomViewPanel
-        if previewOverlay.superview === self {
-            insertSubview(previewOverlay, aboveSubview: canvasTopAnchor)
-        }
-        var upperChromeAnchor: UIView = (previewOverlay.superview === self) ? previewOverlay : canvasTopAnchor
-        let chromeViews: [UIView] = [
-            floatingBar,
-            compactStickyBar3,
-            timerBar,
+        // V218 (#6/#12): Z-ORDNUNGS-SYSTEM — ALLES hat eine feste Schicht, von hinten
+        // nach vorn. Vorher war die Ordnung ein Flickenteppich (Doppel-Blöcke,
+        // „weggedrückte" Fenster: GlobeWindow/LoadingStatusWindow fehlten komplett in
+        // der Kette und sanken unter die Seitenleiste = „darin nichts klickbar"; die
+        // Seitenleiste lag über der Lasso-Bar = „weggedrückt"). Schichten:
+        //   1 Canvas → 2 Vorschau → 3 untere Bars → 4 Seitenleiste (P9: über den
+        //   unteren Sachen) → 5 Lasso/Selection + Seiten-Chrome + ALLE schwebenden
+        //   Fenster (P12: über der Seitenleiste) → 6 Floating-Panels → 7 Modale →
+        //   8 Notizen → 9 Blocker/Thumb.
+        var layerAnchor: UIView = zoomViewPanel
+        let layered: [UIView?] = [
+            previewOverlay,
+            // (3) Untere Werkzeugleisten (Bar 2/3):
+            floatingBar, compactStickyBar3, timerBar, historyBar, barContainer,
+            revealTopBarButton,
+            // (4) Seitenleiste ÜBER den unteren Sachen (P9):
             pagesSidebar,
-            // V206 (#4): historyBar (Undo/Redo-Schiene = Teil von Bar 3) gehörte bisher
-            // ÜBER barContainer — genau das war der „Bar 3 geht über Bar 2"-Bug: die Ecke
-            // der Schiene lagerte sichtbar über Bar 2s Schulter-Fuß. Jetzt liegt ALLES von
-            // Bar 3 unter barContainer (wie Bar 2 unter Bar 1: die Füße von Bar 2 clippen
-            // Bar 3s Ecken).
-            historyBar,
-            barContainer,
-            revealTopBarButton
+            // (5) Lasso-Auswahlleiste + ALLE schwebenden Fenster ÜBER der
+            //     Seitenleiste (P6/P12: „weggedrückt"-Bug):
+            selectionBar, globeWindow, loadingStatusWindow,
         ]
-        for view in chromeViews where view.superview === self {
-            insertSubview(view, aboveSubview: upperChromeAnchor)
-            upperChromeAnchor = view
+        for case let view? in layered where view.superview === self {
+            insertSubview(view, aboveSubview: layerAnchor)
+            layerAnchor = view
         }
+        // (6) Floating-Panels (Blasen/Prepared-UI):
         let floatingPanels: [UIView] = [
             sheetBackdropView,
             penBubble,
@@ -34096,62 +34132,37 @@ extension NotebookView: UITextViewDelegate {
         if let arrowBar = arrowheadBarPopover, arrowBar.superview === self {
             bringSubviewToFront(arrowBar)
         }
+        // (7) Modale (Mehr-Vorlagen & Co.) über allem außer Blockern:
         if let modal = activeModalOverlay, modal.superview === self {
             bringSubviewToFront(modal)
         }
         if squeezeRing.superview === self {
             bringSubviewToFront(squeezeRing)
         }
+        // (8) Notizen:
         if copyNotice.superview === self {
             bringSubviewToFront(copyNotice)
         }
         if tableOverflowBanner.superview === self {
             bringSubviewToFront(tableOverflowBanner)
         }
+        // (9) Blocker + Thumb ganz oben:
         if hoverOverlay.superview === self {
             bringSubviewToFront(hoverOverlay)
         }
-        // V211 (#5): Weltkugel-Fenster über Bar 3 & Co., harte Ausnahme DARÜBER nur:
-        // Lasso-Bar + Apple-Pencil-Squeeze-Bar (V206-Spezifikation) + der Scroll-Thumb.
-        // V216 (#6): danach gewinnen Floating-Panels + Modalfenster (Mehr/Screenshot)
-        // wieder den Gipfel — vorher riss der Weltkugel-Block sie nach unten
-        // („Lasso Bar ist über Screenshot Fenster").
-        if let globe = globeWindow, globe.superview === self {
-            bringSubviewToFront(globe)
-            if customScrollIndicator.superview === self {
-                bringSubviewToFront(customScrollIndicator)
-            }
-            if selectionBar.superview === self {
-                bringSubviewToFront(selectionBar)
-            }
-            if squeezeRing.superview === self {
-                bringSubviewToFront(squeezeRing)
-            }
+        if customScrollIndicator.superview === self {
+            bringSubviewToFront(customScrollIndicator)
         }
-        for panel in floatingPanels where panel.superview === self {
-            bringSubviewToFront(panel)
+        if customIndicatorHitStrip.superview === self {
+            bringSubviewToFront(customIndicatorHitStrip)
         }
-        if let arrowBar = arrowheadBarPopover, arrowBar.superview === self {
-            bringSubviewToFront(arrowBar)
-        }
-        if let modal = activeModalOverlay, modal.superview === self {
-            bringSubviewToFront(modal)
-        }
-        if squeezeRing.superview === self {
-            bringSubviewToFront(squeezeRing)
-        }
-        if copyNotice.superview === self {
-            bringSubviewToFront(copyNotice)
-        }
-        if tableOverflowBanner.superview === self {
-            bringSubviewToFront(tableOverflowBanner)
-        }
-        if hoverOverlay.superview === self {
-            bringSubviewToFront(hoverOverlay)
+        if let blocker = tabSwitchBlockerView, blocker.superview === self, !blocker.isHidden {
+            bringSubviewToFront(blocker)
         }
         // V207 (#4): Biss-Clips nach jeder Z-Order-Heilung erneuern.
         updateBar3CornerClips()
     }
+
 
     private func setTimerBarVisible(_ visible: Bool, animated: Bool) {
         guard isTimerBarVisible != visible else { return }
@@ -37338,9 +37349,9 @@ extension NotebookView: UITextViewDelegate {
             settleFingerScrollViewInsets(animated: true)
         }
         if wasEditingText && notification.name == UIResponder.keyboardWillHideNotification {
-            // Closing the keyboard during Lasso text editing automatically switches to
-            // `.textBoxEdit` (Textfeld-verändern-Modus).
-            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+            // V218 (#5): auch beim Wegblenden der Tastatur kein erzwungener
+            // Box-Bearbeiten-Modus — sauberer Commit.
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
             return
         }
         if !selectedIDs.isEmpty { layoutSelectionControls() }
@@ -37700,6 +37711,7 @@ extension NotebookView: UITextViewDelegate {
                 self.bar1Tabs[curIdx].pages = self.mergeUserStrokes(from: self.bar1Tabs[curIdx].pages,
                                                                    into: loaded)
                 self.bar1Tabs[curIdx].hasLoadedPages = true
+            self.pagesAreSyntheticPlaceholder = false
                 // V193 (#15): pages are now real -> auto-save is allowed again for this document.
                 DocumentLibraryStore.shared.markDocumentPagesLoaded(docID)
                 self.bar1Tabs[curIdx].contentRevision = docRev
@@ -37980,6 +37992,7 @@ extension NotebookView: UITextViewDelegate {
                 self.bar1Tabs[curIdx].pages = self.mergeUserStrokes(from: self.bar1Tabs[curIdx].pages,
                                                                    into: loadedPages)
                 self.bar1Tabs[curIdx].hasLoadedPages = true
+            self.pagesAreSyntheticPlaceholder = false
                 DocumentLibraryStore.shared.markDocumentPagesLoaded(targetDocID)
                 self.bar1Tabs[curIdx].title = docMeta.name
                 self.bar1Tabs[curIdx].contentRevision = docMeta.contentRevision
@@ -37995,6 +38008,9 @@ extension NotebookView: UITextViewDelegate {
                     self.isApplyingTabRestore = false
                     self.setNeedsLayout()
                     self.layoutIfNeeded()
+                    // V218 (#11): „Bildschirm grau bis man schiebt" — passive Seiten SOFORT rendern.
+                    self.updateVisiblePassivePages(forceRefresh: true)
+                    self.scheduleStubFillRetries()
                     if let av = self.bar1TabViews.first(where: { $0.itemID == snap.id }) {
                         self.bar1TabsScrollView.scrollRectToVisible(av.frame.insetBy(dx: -16, dy: 0), animated: false)
                     }
@@ -38073,6 +38089,7 @@ extension NotebookView: UITextViewDelegate {
             self.bar1Tabs[curIdx].pages = self.mergeUserStrokes(from: self.bar1Tabs[curIdx].pages,
                                                                into: loadedPages)
             self.bar1Tabs[curIdx].hasLoadedPages = true
+            self.pagesAreSyntheticPlaceholder = false
             DocumentLibraryStore.shared.markDocumentPagesLoaded(documentID)
             self.bar1Tabs[curIdx].activePageIndex = max(0, min(loadedPages.count - 1, startPage))
             let snap = self.bar1Tabs[curIdx]
@@ -38092,6 +38109,9 @@ extension NotebookView: UITextViewDelegate {
                 }
                 self.setNeedsLayout()
                 self.layoutIfNeeded()
+                // V218 (#11): sofort rendern — kein grauer Bildschirm bis zum ersten Schieben.
+                self.updateVisiblePassivePages(forceRefresh: true)
+                self.scheduleStubFillRetries()
                 if let av = self.bar1TabViews.first(where: { $0.itemID == newTabID }) {
                     self.bar1TabsScrollView.scrollRectToVisible(av.frame.insetBy(dx: -16, dy: 0), animated: false)
                 }
@@ -38586,19 +38606,18 @@ extension NotebookView: UITextViewDelegate {
         // disk. This function used to copy the working array into the tab and set
         // `hasLoadedPages = true` unconditionally, so `openDocument`'s fast path then returned a
         // tab holding the single placeholder A5 sheet instead of loading the notebook.
-        let docIDForState = bar1Tabs[idx].documentID
-        let pagesAreReal = DocumentLibraryStore.shared.arePagesFullyLoaded(docIDForState)
-        guard pagesAreReal else {
-            // V195 (#15): This tab was never loaded into the editor (its pages are still only on
-            // disk). `pages`, `pan`, `zoom`, `activePageIndex` etc. therefore describe a DIFFERENT
-            // document — usually the placeholder sheet — and writing them here would destroy the
-            // tab's saved viewport. The old code did exactly that while going to Home or into the
-            // background, which is why the exact per-tab state was never restored.
-            bar1Tabs[idx].hasLoadedPages = false
-            return
-        }
+        // V218 (#1): KRITISCHER DATENVERLUST (3. Runde, unverändert): „Tab gewechselt,
+        // zurück — komplette Dokument leer". Der alte Wächter (`arePagesFullyLoaded` =
+        // Prozess-Flag, das `insertNewPages` nach Importen NIE setzt) VERWEIGERTE den
+        // Tab-Content-Save NACHDEM `flushAutoSaveNow` die Arbeits-Seiten schon in
+        // `bar1Tabs[idx].pages` gerettet hatte — und setzte obendrein
+        // `hasLoadedPages = false`, sodass der Rückweg neu von Disk lud (stale/Platzhalter).
+        // Die Arbeits-`pages` sind die IN-MEMORY-Wahrheit und werden JEDENFALLS in den
+        // Tab übernommen. Das V195-Szenario (Tab trägt den Restore-Platzhalter) erkennt
+        // `pagesAreSyntheticPlaceholder` präzise — das Manifest/Dateien sichert ohnehin
+        // `flushAutoSaveNow` (V217).
         bar1Tabs[idx].pages = pages
-        bar1Tabs[idx].hasLoadedPages = !pages.isEmpty
+        bar1Tabs[idx].hasLoadedPages = !pagesAreSyntheticPlaceholder && !pages.isEmpty
         bar1Tabs[idx].unloadedPageIDs = unloadedPageIDs // V197 (#5): lazy-load bookkeeping
         bar1Tabs[idx].activePageIndex = activePageIndex
         bar1Tabs[idx].undoStack = undoStack
@@ -38625,7 +38644,7 @@ extension NotebookView: UITextViewDelegate {
         DocumentLibraryStore.shared.updateOpenTabState(makePersistedTab(from: bar1Tabs[idx]))
     }
 
-    /// V181 (#10) / V185 (#10): Snap sidebar instantaneously to the target tab's saved state (zero animation).
+
     private func restoreBar1TabSidebarState(_ visible: Bool, search: Bool = false) {
         stopSidebarTransition()
         // V215 (#10): Modus der Seitenleiste (Seiten vs. „Dokument durchsuchen")
@@ -38639,7 +38658,6 @@ extension NotebookView: UITextViewDelegate {
         }
     }
 
-    /// V185 (#10): Snap Zoom View and Ruler states instantaneously to the target tab's saved states.
     private func restoreBar1TabToolOverlays(from item: Bar1TabItem) {
         // Restore Zoom View fields BEFORE showing/hiding so geometry matches saved rect & return lines.
         zoomViewState = item.zoomViewState
@@ -38790,10 +38808,14 @@ extension NotebookView: UITextViewDelegate {
             // `saveActiveBar1TabState()` refuse to treat this array as the document, and
             // `ensureActiveRestoredTabLoaded()` replaces it with the real pages.
             pages = [NotebookPage(strokes: [])]
+            pagesAreSyntheticPlaceholder = true
             if restoredWithoutPages {
                 NSLog("[NotebookView] Placeholder sheet shown for %@ — waiting for the real pages.",
                       item.documentID.uuidString)
             }
+        } else {
+            // V218 (#1): echte Seiten im Arbeits-Array — Tab-Saves dürfen sie retten.
+            pagesAreSyntheticPlaceholder = restoredWithoutPages
         }
         activePageIndex = max(0, min(pages.count - 1, item.activePageIndex))
         pageRevisions = Array(repeating: 1, count: pages.count)
@@ -38894,6 +38916,7 @@ extension NotebookView: UITextViewDelegate {
             self.bar1Tabs[curIdx].pages = self.mergeUserStrokes(from: self.bar1Tabs[curIdx].pages,
                                                                into: loadedPages)
             self.bar1Tabs[curIdx].hasLoadedPages = true
+            self.pagesAreSyntheticPlaceholder = false
             DocumentLibraryStore.shared.markDocumentPagesLoaded(targetDocID)
             if let meta = DocumentLibraryStore.shared.document(withID: targetDocID) {
                 self.bar1Tabs[curIdx].title = meta.name
@@ -39048,6 +39071,7 @@ extension NotebookView: UITextViewDelegate {
                         self.bar1Tabs[ci].pages = self.mergeUserStrokes(from: self.bar1Tabs[ci].pages,
                                                                         into: loaded)
                         self.bar1Tabs[ci].hasLoadedPages = true
+                            self.pagesAreSyntheticPlaceholder = false
                         DocumentLibraryStore.shared.markDocumentPagesLoaded(dID)
                         let snap = self.bar1Tabs[ci]
                         if self.activeBar1TabID == tID {

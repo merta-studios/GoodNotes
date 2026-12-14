@@ -3984,6 +3984,8 @@ final class LoadingStatusWindowView: UIView {
     private let showsClose: Bool
     private var sweepLink: CADisplayLink?
     private var sweepStart: CFTimeInterval = 0
+    /// V218 (#4): ECHTER Fortschritt (0…1) — nil = unbekannt (KEIN Fake-Sweep mehr).
+    private var realProgress: CGFloat?
 
     init(frame: CGRect, title: String, showsCloseButton: Bool) {
         self.showsClose = showsCloseButton
@@ -4057,9 +4059,13 @@ final class LoadingStatusWindowView: UIView {
         let trackY: CGFloat = cardH - 34
         track.frame = CGRect(x: 26, y: trackY, width: cardW - 52, height: trackH)
         track.layer.cornerRadius = trackH * 0.5
-        let sweepW = max(24, track.bounds.width * 0.32)
-        fill.frame = CGRect(x: sweepX(width: track.bounds.width, sweepW: sweepW),
-                            y: 0, width: sweepW, height: trackH)
+        // V218 (#4): „sollte auch wirklich Fortschritt zeigen und nicht nur eine Fake
+        // Lade Animation" — die Bar zeigt NUR echte Fortschrittsbreite; ohne echte
+        // Werte bleibt sie unsichtbar (kein Sweep mehr).
+        let frac = realProgress
+        track.isHidden = (frac == nil)
+        let w = max(0, (frac ?? 0) * track.bounds.width)
+        fill.frame = CGRect(x: 0, y: 0, width: w, height: trackH)
         fill.layer.cornerRadius = trackH * 0.5
     }
 
@@ -4076,17 +4082,26 @@ final class LoadingStatusWindowView: UIView {
         statusLabel.text = text
     }
 
+    /// V218 (#4): ECHTER Fortschritt (0…1) + Status. `nil` = unbekannt → Bar aus.
+    func setProgress(_ fraction: CGFloat?, status: String?) {
+        realProgress = fraction.map { max(0, min(1, $0)) }
+        if let status { statusLabel.text = status }
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+
+    /// V218 (#4): KEIN Fake-Sweep mehr — bleibt als Kompatibilitäts-Stub (ruft nur
+    /// das Layout); echten Fortschritt meldet der Auftrag über `setProgress`.
     func beginSweeping() {
-        guard sweepLink == nil else { return }
-        let link = CADisplayLink(target: self, selector: #selector(sweepTick))
-        link.add(to: .main, forMode: .common)
-        sweepLink = link
+        sweepLink?.invalidate()
+        sweepLink = nil
+        if realProgress == nil {
+            track.isHidden = true
+        }
     }
 
     @objc private func sweepTick() {
-        guard track.bounds.width > 1 else { return }
-        let sweepW = max(24, track.bounds.width * 0.32)
-        fill.frame.origin.x = sweepX(width: track.bounds.width, sweepW: sweepW)
+        setNeedsLayout()
     }
 
     @objc private func closeTapped() {

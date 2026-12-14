@@ -195,25 +195,32 @@ final class TrashWindowView: UIView {
         if img == nil, let name = imageName, let sys = UIImage(systemName: name) {
             img = sys
         }
+        // V218 (#13): „das hässliche 3-zeilige Textsystem weg" — kompakter, EINZEILIGER
+        // Titel (kleiner Font + enge Insets), damit alle Slots gleich breit bleiben.
+        let compact: (inout UIButton.Configuration) -> Void = { cfg in
+            cfg.title = title
+            cfg.image = img
+            cfg.imagePadding = 6
+            cfg.cornerStyle = .capsule
+            cfg.baseForegroundColor = foreground
+            cfg.titleTextAttributesTransformer = .init { incoming in
+                var out = incoming
+                out.font = AppTheme.futuraMedium(11.5)
+                return out
+            }
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8)
+        }
         #if compiler(>=6.0)
         if #available(iOS 26.0, *) {
             var glass = UIButton.Configuration.glass()
-            glass.title = title
-            glass.image = img
-            glass.imagePadding = 6
-            glass.cornerStyle = .capsule
-            glass.baseForegroundColor = foreground
+            compact(&glass)
             button.configuration = glass
             return
         }
         #endif
         var style = UIButton.Configuration.filled()
-        style.title = title
-        style.image = img
-        style.imagePadding = 6
-        style.cornerStyle = .capsule
+        compact(&style)
         style.baseBackgroundColor = AppTheme.surface
-        style.baseForegroundColor = foreground
         button.configuration = style
     }
 
@@ -248,20 +255,17 @@ final class TrashWindowView: UIView {
 
     @objc private func selectTapped() {
         if !selectionMode {
-            // V216 (G4): KRITISCHER BUG — „ich habe das Notizbuch angekreuzt … es wurde
-            // alles AUSSER der Auswahl gelöscht": der Auswahlstart setzte ALLE Einträge
-            // auf angehakt, das gewünschte wurde per Tap ABGEWÄHLT und „Endgültig
-            // löschen" löschte genau die falsche Menge. Start ist jetzt IMMER LEER.
+            // V216 (G4): Auswahlstart ist IMMER LEER. V218 (#13): „Massenlösch-Bug
+            // noch da" — die zweite Funktion der Kapsel („alle auswählen"-Toggle) war
+            // die Ursache: zweiter Tap = ALLE ausgewählt, der gewünschte Klick
+            // DESELEKTIERT ihn → „Endgültig löschen" löschte ALLES AUSSER der Auswahl.
+            // JETZT: die Kapsel betritt NUR den Auswahlmodus; die Karte tippen =
+            // ankreuzen/abwählen (wie in der App), die grüne Häkchen-Karte = fertig.
             selectionMode = true
             selectedIDs = []
+            HomePencilHaptics.tap(in: selectButton)
         } else {
-            // Kapsel-Tap: alle auswählen / abwählen umschalten.
-            let all = Set(entryOrder) // (Menge für den Vergleich)
-            if selectedIDs.count == all.count {
-                selectedIDs = []
-            } else {
-                selectedIDs = all
-            }
+            doneTapped()
         }
         refreshSelectionChrome()
     }
@@ -279,17 +283,17 @@ final class TrashWindowView: UIView {
     }
 
     private func refreshSelectionChrome() {
-        // V216 (G4): „Auswählen" rechts + schmal → verformt sich beim Tap zu einer
-        // Liquid-Glass-Kapsel mit grünem Hacken-Button (wie im Home-Bildschirm).
+        // V218 (#13): „der Auswählen-Button … viel zu breit … soll sich zu einer
+        // Flüssigglas-Karte morphen wie bei Home mit einem grünen Häkchen … links
+        // daneben Alle abwählen/Wiederherstellen/Bewegen/Endgültig löschen, alle
+        // gleich breit … kein 3-zeiliges Textsystem … keine zweite Trennlinie." —
+        // Die Zeile morpht mit Feder-Animation um.
         doneButton.isHidden = true
-        selectButton.setTitle(!selectionMode
-                              ? "Auswählen"
-                              : "Auswahl \(selectedIDs.count)",
-                              for: .normal)
+        selectButton.setTitle("Auswählen", for: .normal)
         selectButton.isHidden = false
         selectCheckButton.isHidden = !selectionMode
         deselectAllButton.isHidden = !selectionMode
-        deselectAllButton.setTitle("Alle abwählen", for: .normal)
+        deselectAllButton.setTitle("Abwählen", for: .normal)
         deselectAllButton.isEnabled = !selectedIDs.isEmpty
         deselectAllButton.alpha = selectedIDs.isEmpty ? 0.45 : 1
         // Optionen nur im Auswahl-Modus; KEINE zweite Trennlinie darunter (G4).
@@ -304,7 +308,30 @@ final class TrashWindowView: UIView {
         for (id, card) in itemCards {
             card.setSelectionVisible(selectionMode, selected: selectedIDs.contains(id))
         }
+        // V218 (#13): „überall Animationen (Rutschen)" — die Options-Buttons gleiten
+        // beim Öffnen des Auswahlmodus weich ein, die Karte morpht (Feder).
         setNeedsLayout()
+        if selectionMode {
+            let optionButtons = [deselectAllButton as UIView, restoreButton, moveButton, purgeButton]
+            for v in optionButtons {
+                v.transform = CGAffineTransform(translationX: -18, y: 0)
+                v.alpha = 0
+            }
+            UIView.animate(withDuration: 0.34, delay: 0,
+                           usingSpringWithDamping: 0.82, initialSpringVelocity: 0.6,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                for v in optionButtons {
+                    v.transform = .identity
+                    v.alpha = v === self.deselectAllButton && self.selectedIDs.isEmpty ? 0.45 : 1
+                }
+            }
+            selectCheckButton.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
+            UIView.animate(withDuration: 0.30, delay: 0,
+                           usingSpringWithDamping: 0.75, initialSpringVelocity: 0.8,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.selectCheckButton.transform = .identity
+            }
+        }
     }
 
     private func itemTapped(_ card: TrashItemCard) {
@@ -497,31 +524,27 @@ final class TrashWindowView: UIView {
                                      height: 1.0 / max(1, traitCollection.displayScale))
         let rowY: CGFloat = 13
         let barH: CGFloat = 40
-        // V216 (G4): Ganz RECHTS „Auswählen" (schmal) — Tap → Liquid-Glass-Kapsel +
-        // grüner Hacken-Button daneben (wie im Home-Bildschirm). LINKS daneben, ganz
-        // links: „Alle abwählen", „Wiederherstellen", „Bewegen", „Endgültig löschen"
-        // — alle GLEICH breit, schön verteilt (vorher 3 zu dünn, Text 3-zeilig).
-        let rightW: CGFloat = selectionMode ? 176 : 118
-        let rightX = panelW - 52 - 8 - rightW
-        if selectionMode {
-            selectButton.frame = CGRect(x: rightX, y: rowY, width: rightW - 44, height: barH)
-            selectCheckButton.frame = CGRect(x: rightX + rightW - 36,
-                                             y: rowY + (barH - 36) * 0.5,
-                                             width: 36, height: 36)
-        } else {
-            selectButton.frame = CGRect(x: rightX, y: rowY, width: rightW, height: barH)
-        }
+        // V218 (#13): EINE Options-Zeile — [Abwählen][Wiederherstellen][Bewegen]
+        // [Endgültig löschen] … [Auswählen/Häkchen-Karte]. ALLE Felder GLEICH breit,
+        // einzeiliger Text mit Icon, KEINE zweite Trennlinie, „Auswählen" rechts aber
+        // NICHT zu breit (fester, kompakter Slot).
+        let selectSlotW: CGFloat = 128
+        let selectX = panelW - 20 - selectSlotW
+        selectButton.frame = CGRect(x: selectX, y: rowY, width: selectSlotW - 44, height: barH)
+        selectCheckButton.frame = CGRect(x: selectX + selectSlotW - 38,
+                                         y: rowY + (barH - 38) * 0.5,
+                                         width: 38, height: 38)
         doneButton.frame = .zero
-        deselectAllButton.frame = CGRect(x: 8, y: rowY, width: 108, height: barH)
-        let optX: CGFloat = selectionMode ? 8 + 108 + 8 : 8
-        let barW = max(60, rightX - 10 - optX)
-        selectionBar.frame = CGRect(x: optX, y: rowY, width: barW, height: barH)
-        // 3 Options-Buttons + „Alle abwählen" → 4 Felder: Alle abwählen | Wiederherstellen
-        // | Bewegen | Endgültig löschen (gleiche Breiten).
-        let btnW = selectionBar.bounds.width / 3
-        restoreButton.frame = CGRect(x: 0, y: 0, width: btnW, height: barH)
-        moveButton.frame = CGRect(x: btnW, y: 0, width: btnW, height: barH)
-        purgeButton.frame = CGRect(x: btnW * 2, y: 0, width: btnW, height: barH)
+        // Gleich breite Slots: Abwählen | Wiederherstellen | Bewegen | Endgültig löschen.
+        let optX: CGFloat = 20
+        let optW = max(60, selectX - 12 - optX)
+        let slotW = floor(optW / 4)
+        deselectAllButton.frame = CGRect(x: optX, y: rowY, width: slotW, height: barH)
+        selectionBar.frame = CGRect(x: optX + slotW, y: rowY,
+                                    width: slotW * 3, height: barH)
+        restoreButton.frame = CGRect(x: 0, y: 0, width: slotW, height: barH)
+        moveButton.frame = CGRect(x: slotW, y: 0, width: slotW, height: barH)
+        purgeButton.frame = CGRect(x: slotW * 2, y: 0, width: slotW, height: barH)
         let gridY = headerH + 12
         gridScroll.frame = CGRect(x: 0, y: gridY, width: panelW,
                                   height: max(60, panelH - gridY))
@@ -591,17 +614,23 @@ final class TrashItemCard: UIControl {
         }
     }
 
+    /// V218 (#13): grau-transparenter Hover/Klick-Overlay (normale Zustand = unsichtbar).
+    private let highlightOverlay = UIView()
+
     private func commonCardSetup() {
-        // V214 (#4e): „gelöschte Notizbücher und Seiten Karten sehen falsch aus …
-        // falsches Verhältnis, keinen Hintergrund, keinen Schatten" — echte weiße
-        // Karte mit Schatten, die Vorschau im richtigen Seitenverhältnis (A5-Porträt).
-        backgroundColor = AppTheme.surface
+        // V218 (#13): „kein weißer Hintergrund … kein Schatten wie momentan … grau
+        // transparenter Hintergrund bei Hover/Klick OHNE Schatten" — die Karte liegt
+        // FLACH im Fenster (transparent), Highlight = grau-transparentes Overlay.
+        backgroundColor = .clear
         layer.cornerRadius = 12
         layer.cornerCurve = .continuous
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.18
-        layer.shadowRadius = 14
-        layer.shadowOffset = CGSize(width: 0, height: 6)
+        layer.shadowOpacity = 0
+        highlightOverlay.backgroundColor = UIColor.systemGray.withAlphaComponent(0.22)
+        highlightOverlay.layer.cornerRadius = 12
+        highlightOverlay.layer.cornerCurve = .continuous
+        highlightOverlay.alpha = 0
+        highlightOverlay.isUserInteractionEnabled = false
+        addSubview(highlightOverlay)
         previewBox.backgroundColor = UIColor.black.withAlphaComponent(0.04)
         previewBox.layer.cornerRadius = 8
         previewBox.layer.cornerCurve = .continuous
@@ -615,6 +644,7 @@ final class TrashItemCard: UIControl {
         nameLabel.textColor = AppTheme.ink
         nameLabel.textAlignment = .center
         nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.numberOfLines = 1
         addSubview(nameLabel)
         checkCircle.isHidden = true
         // V211 (#6): Badge/Label fangen KEINE Touches ab („kann man nicht anklicken").
@@ -637,19 +667,19 @@ final class TrashItemCard: UIControl {
 
     override var isHighlighted: Bool {
         didSet {
-            // V216 (G4): „KEIN weißer Hintergrund (transparent grau) — Hintergrund nur
-            // bei Hover/Klick sichtbar".
-            UIView.animate(withDuration: 0.12) {
-                self.previewBox.backgroundColor = self.isHighlighted
-                    ? UIColor.black.withAlphaComponent(0.11)
-                    : .clear
+            // V218 (#13): grau-transparenter Hover/Klick-Background OHNE Schatten,
+            // im Normalzustand unsichtbar.
+            UIView.animate(withDuration: 0.14, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.highlightOverlay.alpha = self.isHighlighted ? 1 : 0
             }
         }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 12).cgPath
+        highlightOverlay.frame = bounds
+        checkCircle.frame = CGRect(x: bounds.width - 30, y: 8, width: 24, height: 24)
         // A5-Porträt-Verhältnis (0,72) — Vorschau mittig über dem Namen.
         // V215 (#5): Box HÖHEN-getrieben (füllt die Zellhöhe, A5-Porträt 0,72) —
         // vorher breiten-getrieben = „zusammengequetscht".
@@ -660,7 +690,6 @@ final class TrashItemCard: UIControl {
         previewImage.frame = previewBox.bounds
         nameLabel.frame = CGRect(x: 4, y: 8 + boxH + 6,
                                  width: bounds.width - 8, height: bounds.height - (14 + boxH))
-        checkCircle.frame = CGRect(x: bounds.width - 28, y: 8, width: 22, height: 22)
     }
 }
 

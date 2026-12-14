@@ -9,7 +9,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV217App: App {
+struct GoodNotesBetaV218App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
@@ -489,8 +489,18 @@ private final class NotebookHostViewController: UIViewController {
                 modal?.finishImport(success: false)
                 return
             }
-            self.notebookView.performShareImport(shareURL: url, targetDocumentID: targetDocID,
-                                                 asImage: asImage, position: position) { success in
+            // V218 (#3/#4): echter Fortschritt ins Lade-Fenster + echter Abbruch
+            // über das rote Kreuz (`importCancelled`).
+            self.notebookView.performShareImport(
+                shareURL: url, targetDocumentID: targetDocID,
+                asImage: asImage, position: position,
+                progress: { frac, text in
+                    modal?.updateImportProgress(frac, status: text)
+                },
+                isCancelled: {
+                    modal?.importCancelled ?? false
+                }
+            ) { success in
                 modal?.finishImport(success: success)
             }
         }
