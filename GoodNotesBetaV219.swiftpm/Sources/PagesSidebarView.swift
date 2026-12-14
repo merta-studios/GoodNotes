@@ -127,7 +127,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             // Kartenraster, keine Gliederung) — deutlich unterscheidbar von „Seiten".
             gridScrollView.isHidden = showingSearchPlaceholder
             searchResultsScroll.isHidden = !showingSearchPlaceholder
-            controlsRow.isHidden = showingSearchPlaceholder
+            // V219 (#12): „Darstellung-Knopf bleibt … keine Suchbox-Ersatzlösung" —
+            // die Dreier-Reihe „Alle Seiten/Darstellung/Auswählen" bleibt IMMER da,
+            // das Suchfeld ist eine ZUSÄTZLICHE Zeile darüber.
+            controlsRow.isHidden = false
             searchInputField.isHidden = !showingSearchPlaceholder
             if showingSearchPlaceholder {
                 searchInputField.text = searchQuery
@@ -1715,9 +1718,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let controlsY: CGFloat = selecting ? 0 : 8
         let visibleControlsH: CGFloat = selecting ? 0 : controlsH
         applyRestingRect(controlsRow, CGRect(x: pad, y: controlsY, width: normalRowW, height: controlsH))
-        // V216 (G7): Suchleiste nimmt im Such-Modus GENAU den Platz der
-        // „Alle Seiten"/„Auswählen"-Reihe ein („der Punkt soll halt nicht leer sein").
-        applyRestingRect(searchInputField, CGRect(x: pad, y: controlsY,
+        // V219 (#12): „manchmal sogar übereinander geblendet" — die Suchleiste war
+        // EXAKT auf die Dreier-Reihe gestapelt (V216-G7). Jetzt: ZUSÄTZLICHE Zeile
+        // UNTER der Reihe („Darstellung-Knopf bleibt", „keine Ersatzlösung").
+        let searchExtraH: CGFloat = showingSearchPlaceholder ? (controlsH + 6) : 0
+        applyRestingRect(searchInputField, CGRect(x: pad, y: controlsY + visibleControlsH + searchExtraH - (showingSearchPlaceholder ? controlsH : 0),
                                                   width: normalRowW, height: controlsH))
         let gap: CGFloat = 7
         let buttons = [filterButton, displayButton, selectButton]
@@ -1737,7 +1742,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             bx += bw + gap
         }
 
-        let gridTop: CGFloat = selecting ? 0 : (controlsY + visibleControlsH + 4)
+        let gridTop: CGFloat = selecting ? 0 : (controlsY + visibleControlsH + 4 + searchExtraH)
         gridScrollView.frame = CGRect(x: 0, y: gridTop, width: localBody.width, height: max(1, localBody.height - gridTop))
         // V218 (#17): Ergebnisliste nimmt im Such-Modus den Body-Bereich ein.
         searchResultsScroll.frame = gridScrollView.frame

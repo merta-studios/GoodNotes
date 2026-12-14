@@ -1299,7 +1299,10 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         sideSegment.addTarget(self, action: #selector(sideSegmentChanged(_:)), for: .valueChanged)
         // V214 (#5): nicht im „Notizbuch erstellen"-Kontext (isModal) — dort gehört
         // keine Seiten-/Vorlage-Auswahl hin.
-        sideSegment.isHidden = false // V216 (G5): Auswahl IMMER da (mittig).
+        // V219 (#9): „das Segment im Umschlag-Menü ist da wo es nicht sein soll …
+        // erstellt-Flow OHNE Seitenauswahl" — im Erstellen-Flow ist das
+        // Papier/Umschlag-Segment WEG, überall sonst bleibt es (V216 G5).
+        sideSegment.isHidden = isEmbeddedInModal
         bodyScroll.addSubview(sideSegment)
 
         sectionHeaderLabel.text = "Umschlag-Vorlagen"
@@ -2324,7 +2327,8 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
 
         let sidePad: CGFloat = 22
         // V213 (#6): Segment „Seite"/"Vorlage" wie im Papierfenster (y 14, 32 pt).
-        sideSegment.isHidden = false // V216 (G5): Auswahl IMMER da (mittig).
+        // V219 (#9): Segment nur außerhalb des Erstellen-Flows.
+        sideSegment.isHidden = isEmbeddedInModal
         var segShift: CGFloat = 0
         let segW2: CGFloat = min(300, panelW - sidePad * 2)
         sideSegment.frame = CGRect(x: round((panelW - segW2) * 0.5), y: 14,
@@ -2385,7 +2389,11 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
                 previewImageView.frame = previewShadowWrap.bounds
                 let capY = grayY + 22 + heroBoxH + 30
                 bottomTypeLabel.frame = CGRect(x: sidePad, y: capY, width: heroW, height: 20)
-                let settingsBandTop = grayY + 22 + heroBoxH + 46
+                // V219 (#9/#10): „Optionen nicht höhenmittig" — Band mittig im Restbereich.
+                let bandBlockH = (selectedCover.hasEditableSettings ? rowsH : 54) + 22 + 10
+                let restTop = grayY + 22 + heroBoxH + 46
+                let settingsBandTop = restTop
+                    + max(0, round((grayY + grayH - restTop - bandBlockH) * 0.5))
                 settingsTopLabel.frame = CGRect(x: sidePad, y: settingsBandTop - 22,
                                                 width: panelW - sidePad * 2, height: 18)
                 if selectedCover.hasEditableSettings {
@@ -2419,10 +2427,13 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
                 previewImageView.frame = previewShadowWrap.bounds
                 let capY = grayY + 22 + heroBoxH + 30
                 bottomTypeLabel.frame = CGRect(x: sidePad, y: capY, width: leftW, height: 20)
-                settingsTopLabel.frame = CGRect(x: rightX, y: grayY + 4,
+                // V219 (#9/#10): Optionen-Spalte VERTIKAL MITTIG (vorher oben auf grayY).
+                let settingsBlockH2 = rowsTotalH > 0 ? (22 + rowsTotalH) : (22 + 54)
+                let rightTopY2 = grayY + round((grayH - settingsBlockH2) * 0.5)
+                settingsTopLabel.frame = CGRect(x: rightX, y: rightTopY2,
                                                 width: rightW, height: 18)
                 if selectedCover.hasEditableSettings {
-                    settingsCard.frame = CGRect(x: rightX, y: grayY + 22,
+                    settingsCard.frame = CGRect(x: rightX, y: rightTopY2 + 22,
                                                 width: rightW, height: rowsH)
                     layoutSettingsCardRows(rowH: rowH)
                     if trayH > 0 {
@@ -2433,7 +2444,8 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
                                             side: swatchSide, gap: swatchGap)
                     }
                 } else {
-                    lockedNoticeLabel.frame = CGRect(x: rightX, y: grayY + 22,
+                    // V219 (#9/#10): auch der Hinweis sitzt höhenmittig.
+                    lockedNoticeLabel.frame = CGRect(x: rightX, y: rightTopY2 + 22,
                                                      width: rightW, height: 54)
                 }
             }

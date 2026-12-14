@@ -632,7 +632,8 @@ private final class NotebookChoiceCard: UIControl {
         // versinkt nicht mehr unten).
         let rawArea = CGRect(x: 6, y: previewTop, width: max(24, w - 12),
                              height: max(30, h - previewTop - subH - 8))
-        let capH = min(rawArea.height, 152)
+        // V219 (#9): „Umschlag zu riesig IMMER NOCH" — Deckel nochmals kleiner (116).
+        let capH = min(rawArea.height, 116)
         let area = CGRect(x: rawArea.minX, y: round(rawArea.midY - capH * 0.5),
                           width: rawArea.width, height: capH)
         if let sz = previewImage.image?.size, sz.width > 0, sz.height > 0 {

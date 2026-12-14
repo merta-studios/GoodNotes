@@ -9,7 +9,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV218App: App {
+struct GoodNotesBetaV219App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
@@ -219,14 +219,25 @@ private final class NotebookHostViewController: UIViewController {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.07, execute: spinnerWork)
         rootView.isUserInteractionEnabled = false
-
-        notebookView.openDocument(id: id, preloadedPages: nil) { [weak self] in
+        // V219 (#6/#8): „gar nichts geht mehr … App neu starten" — die Freigabe hing
+        // an EINEM Callback. Jetzt: finishOnce + Timeout-Failsafe, damit die
+        // Oberfläche GARANTIERT wieder bedienbar wird („1000x zuverlässiger").
+        var unlockOnce: (() -> Void)!
+        unlockOnce = { [weak self] in
+            guard let self, !finished else { return }
             finished = true
             spinnerWork.cancel()
-            guard let self else { return }
             self.hideHomeLoadingSpinner()
             self.rootView.isUserInteractionEnabled = true
-            self.transitionHomeToEditor(from: sourceView)
+        }
+        // Failsafe: nach 8 s wird die Oberfläche FREIGEGEBEN (falls der Lade-Callback
+        // hängen bleibt) — das echte Öffnen passiert zusätzlich IMMER, wenn er kommt.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { unlockOnce() }
+
+        notebookView.openDocument(id: id, preloadedPages: nil) { [weak self] in
+            self?.rootView.isUserInteractionEnabled = true
+            unlockOnce()
+            self?.transitionHomeToEditor(from: sourceView)
         }
     }
 
