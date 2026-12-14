@@ -79,6 +79,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private let chatSidebarView = UIView()
     private let chatSidebarTitle = UILabel()
     private var chatSidebarVisible = false
+    /// V219 (#5): ✕ in der Seitenleiste (garantierter Close-Weg).
+    private let chatSidebarCloseButton = UIButton(type: .system)
     // V218 (#9): Sidebar-Dim (rechts abgedunkelt + nicht benutzbar, nur Resize + ✕).
     private let chatSidebarDim = UIView()
     // V218 (#9): Web — Link-Zeile ausblendbar (Pfeil hoch) + Pfeil runter mittig oben.
@@ -224,13 +226,15 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         browserHideBarButton.isHidden = true
         detailView.addSubview(browserHideBarButton)
 
+        // V219 (#5): „Pfeil-nach-unten nicht gut sichtbar" — größerer Pfeil, hellerer
+        // Rand + deutlicheres Glyph (vorher 11pt/0,75/0,22 fast unsichtbar).
         browserShowBarButton.setImage(UIImage(systemName: "chevron.down",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)),
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)),
             for: .normal)
-        browserShowBarButton.tintColor = UIColor.white.withAlphaComponent(0.75)
-        browserShowBarButton.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+        browserShowBarButton.tintColor = UIColor.white.withAlphaComponent(0.95)
+        browserShowBarButton.backgroundColor = UIColor.black.withAlphaComponent(0.55)
         browserShowBarButton.layer.borderWidth = 1
-        browserShowBarButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        browserShowBarButton.layer.borderColor = UIColor.white.withAlphaComponent(0.45).cgColor
         browserShowBarButton.addTarget(self, action: #selector(browserShowBarTapped), for: .touchUpInside)
         browserShowBarButton.isHidden = true
         detailView.addSubview(browserShowBarButton)
@@ -289,18 +293,28 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
         // V216 (G3): KI-Chat-Bausteine — Design EXAKT wie Zurück/Kreuz/Resize
         // (klar, eckig, 1-pt-Rand weiß 0,22); nur „Absenden" bleibt grün.
-        // V218 (#9): „Der Menü Button soll weg. Die Chats sollen unter den Zurück
-        // Button." — der alte Menü-Knopf wird zum „Chats"-Button (klar beschriftet,
-        // EXAKT im Zurück-/Kreuz-Design), der die Chats-Seitenleiste öffnet.
-        chatMenuButton.setTitle("Chats", for: .normal)
-        chatMenuButton.titleLabel?.font = AppTheme.futuraDemi(12)
-        chatMenuButton.setTitleColor(UIColor.white.withAlphaComponent(0.85), for: .normal)
+        // V219 (#5): „Menü Knopf WEG … quadratischer Knopf mit 3 Strichen, KEIN Text" —
+        // quadratischer Hamburger-Knopf EXAKT im Zurück-/Kreuz-Design.
+        chatMenuButton.setTitle(nil, for: .normal)
+        chatMenuButton.setImage(UIImage(systemName: "line.3.horizontal",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
+            for: .normal)
+        chatMenuButton.tintColor = UIColor.white.withAlphaComponent(0.85)
         chatMenuButton.backgroundColor = .clear
         chatMenuButton.layer.cornerRadius = 0
         chatMenuButton.layer.borderWidth = 1
         chatMenuButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         chatMenuButton.addTarget(self, action: #selector(chatMenuTapped), for: .touchUpInside)
         detailView.addSubview(chatMenuButton)
+        // V219 (#5): ✕ in der Seitenleiste selbst (vierter, GARANTIERter Close-Weg).
+        chatSidebarCloseButton.setTitle("✕", for: .normal)
+        chatSidebarCloseButton.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+        chatSidebarCloseButton.setTitleColor(UIColor.white.withAlphaComponent(0.85), for: .normal)
+        chatSidebarCloseButton.backgroundColor = .clear
+        chatSidebarCloseButton.layer.borderWidth = 1
+        chatSidebarCloseButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        chatSidebarCloseButton.addTarget(self, action: #selector(chatSidebarCloseTapped), for: .touchUpInside)
+        chatSidebarView.addSubview(chatSidebarCloseButton)
 
         // V218 (#9): Dim rechts neben der Sidebar + Tap = schließen.
         chatSidebarDim.backgroundColor = UIColor.black.withAlphaComponent(0.45)
@@ -373,13 +387,15 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         addSubview(closeButton)
 
-        // Greifer unten rechts — quadratisch, weiß-transparenter Klick-Hintergrund.
-        resizeGrabber.backgroundColor = .clear
+        // V219 (#5): „Resize-Griff unten rechts nicht sichtbar" — höherer Kontrast
+        // (dezent dunkler Klick-Hintergrund, Rand 0,5, helles Glyph) + wird in
+        // `layoutSubviews` garantiert nach vorn geholt.
+        resizeGrabber.backgroundColor = UIColor.black.withAlphaComponent(0.28)
         resizeGrabber.layer.borderWidth = 1
-        resizeGrabber.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        resizeGrabber.layer.borderColor = UIColor.white.withAlphaComponent(0.5).cgColor
         addSubview(resizeGrabber)
         grabberGlyph.image = UIImage(systemName: "arrow.down.right.and.arrow.up.left")
-        grabberGlyph.tintColor = UIColor.white.withAlphaComponent(0.55)
+        grabberGlyph.tintColor = UIColor.white.withAlphaComponent(0.92)
         grabberGlyph.contentMode = .scaleAspectFit
         grabberGlyph.isUserInteractionEnabled = false
         resizeGrabber.addSubview(grabberGlyph)
@@ -527,7 +543,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             browserAddressField.frame = CGRect(x: bx, y: rowY,
                                                width: max(60, browserReloadButton.frame.minX - 6 - bx),
                                                height: btnSide)
-            browserShowBarButton.frame = CGRect(x: round((w - 30) * 0.5), y: 8, width: 30, height: 22)
+            // V219 (#5): „Pfeil-nach-unten nicht gut sichtbar" — größer (46×32).
+            browserShowBarButton.frame = CGRect(x: round((w - 46) * 0.5), y: 8, width: 46, height: 32)
             let rowH = btnSide + 8
             let barY: CGFloat = browserBarHidden ? 52 - rowH : (rowY + btnSide + 8)
             for v in [browserBackButton as UIView, browserForwardButton, browserReloadButton,
@@ -574,22 +591,16 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                                                            width: 22, height: 22)
                 }
             }
-            // „Chats:"-Seitenleiste: heller Bereich von links (halbe Fensterbreite).
-            // V218 (#9): „Chats unter den Zurück Button" — die Liste beginnt UNTER
-            // dem Zurück-Button; rechts alles abgedunkelt + nicht benutzbar (nur
-            // Resize + ✕ des Fensters bleiben aktiv — sie liegen AUSSERHALB detailView).
+            // V219 (#5): Sidebar = Slide + Fade (Alpha/Transform steuert
+            // `applyChatSidebarState`, das Layout setzt NUR Frames — nie isHidden-Pops).
             let sbW = max(150, floor(w * 0.5))
-            chatSidebarView.frame = CGRect(x: 0, y: 0,
-                                           width: chatSidebarVisible ? sbW : 0, height: h)
-            chatSidebarView.isHidden = !chatSidebarVisible
-            chatSidebarTitle.frame = CGRect(x: 14, y: 8 + 30 + 12, width: sbW - 28, height: 24)
+            chatSidebarView.frame = CGRect(x: 0, y: 0, width: sbW, height: h)
+            chatSidebarTitle.frame = CGRect(x: 14, y: 8 + 30 + 12, width: sbW - 28 - 34, height: 24)
+            chatSidebarCloseButton.frame = CGRect(x: sbW - 12 - 30, y: 8 + 30 + 9, width: 30, height: 30)
             chatSidebarDim.frame = CGRect(x: sbW, y: 0,
                                           width: max(0, w - sbW), height: h)
-            chatSidebarDim.isHidden = !chatSidebarVisible
-            if chatSidebarVisible {
-                detailView.bringSubviewToFront(chatSidebarDim)
-                detailView.bringSubviewToFront(chatSidebarView)
-            }
+            detailView.bringSubviewToFront(chatSidebarDim)
+            detailView.bringSubviewToFront(chatSidebarView)
         }
         if playerView.isHidden {
             playerView.frame = CGRect(x: pad, y: topY + 144, width: w - pad * 2,
@@ -600,6 +611,49 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             playButton.isHidden = true
             playerView.frame = CGRect(x: pad, y: topY, width: w - pad * 2,
                                       height: max(0, h - topY - pad))
+        }
+        // V219 (#5): ✕ und Resize-Greifer liegen GARANTIERT obenauf (Greifer sonst
+        // unter WebView-Inhalt = „nicht sichtbar"-Eindruck).
+        bringSubviewToFront(closeButton)
+        bringSubviewToFront(resizeGrabber)
+    }
+
+    // MARK: - V219 (#5): Tastatur-Vermeidung
+    // „Öffnet man das Fenster beim Schreiben … rutscht das Fenster nicht hoch wenn
+    // die Tastatur da ist." — das Fenster weicht der Tastatur selbstständig aus.
+    private var keyboardShiftY: CGFloat = 0
+    private var observersInstalled = false
+    func installKeyboardObserversIfNeeded() {
+        guard !observersInstalled else { return }
+        observersInstalled = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(globeKeyboardWillChange(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(globeKeyboardWillHide(_:)),
+            name: UIResponder.keyboardWillHideNotification, object: nil)
+    }
+
+    @objc private func globeKeyboardWillHide(_ note: Notification) {
+        applyKeyboardShift(0, note: note)
+    }
+
+    @objc private func globeKeyboardWillChange(_ note: Notification) {
+        guard let frameEnd = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        guard superview != nil else { return }
+        let screenFrame = superview!.convert(frameEnd, from: nil)
+        let overlap = max(0, frame.maxY - screenFrame.minY)
+        applyKeyboardShift(overlap > 0 ? (overlap + 10) : 0, note: note)
+    }
+
+    private func applyKeyboardShift(_ shift: CGFloat, note: Notification) {
+        guard shift != keyboardShiftY else { return }
+        let delta = shift - keyboardShiftY
+        keyboardShiftY = shift
+        let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+        UIView.animate(withDuration: max(0.05, duration), delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+            self.frame.origin.y -= delta
         }
     }
 
@@ -903,15 +957,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func chatSidebarDimTapped() {
-        // V218 (#9): „man kann die Seite leider nicht schließen das muss auch gehen"
-        // — Tap auf die Abdunklung schließt die Chats-Seite.
-        guard chatSidebarVisible else { return }
-        chatSidebarVisible = false
-        UIView.animate(withDuration: 0.22, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.setNeedsLayout()
-            self.layoutIfNeeded()
-        }
+        // V219 (#5): Dim-Tap = Close-Weg 2.
+        closeChatSidebar(animated: true)
     }
 
     @objc private func browserHideBarTapped() {
@@ -936,16 +983,58 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func chatMenuTapped() {
-        // V216 (G3): „Chats:"-Seitenleiste links ein-/ausblenden; Zurück schließt sie.
         chatSidebarVisible.toggle()
-        UIView.animate(withDuration: 0.26, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-            self.setNeedsLayout()
-            self.layoutIfNeeded()
+        applyChatSidebarState(animated: true)
+    }
+
+    @objc private func chatSidebarCloseTapped() {
+        closeChatSidebar(animated: true)
+    }
+
+    // V219 (#5): „Sidebar weiter nicht schließbar … hässliche Einblendung" — die
+    // Seitenleiste fährt jetzt WEICH von links ein/aus (Slide + Fade) und hat VIER
+    // Close-Wege: ✕ in der Sidebar, Dim-Tap rechts, Zurück-Knopf, Hamburger-Toggle.
+    func closeChatSidebar(animated: Bool) {
+        guard chatSidebarVisible else { return }
+        chatSidebarVisible = false
+        applyChatSidebarState(animated: animated)
+    }
+
+    private func applyChatSidebarState(animated: Bool) {
+        let visible = chatSidebarVisible
+        let apply = {
+            self.chatSidebarView.alpha = visible ? 1 : 0
+            self.chatSidebarView.transform = visible
+                ? .identity : CGAffineTransform(translationX: -28, y: 0)
+            self.chatSidebarDim.alpha = visible ? 1 : 0
+        }
+        let finish = {
+            self.chatSidebarView.isUserInteractionEnabled = visible
+            self.chatSidebarDim.isUserInteractionEnabled = visible
+        }
+        if animated {
+            chatSidebarView.isHidden = false
+            chatSidebarDim.isHidden = false
+            UIView.animate(withDuration: 0.28, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+                apply()
+            } completion: { _ in
+                if !self.chatSidebarVisible {
+                    self.chatSidebarView.isHidden = true
+                    self.chatSidebarDim.isHidden = true
+                }
+                finish()
+            }
+        } else {
+            apply()
+            chatSidebarView.isHidden = !visible
+            chatSidebarDim.isHidden = !visible
+            finish()
         }
     }
 
     private func showDetail(title: String) {
+        installKeyboardObserversIfNeeded()
         guard !detailVisible else { return }
         detailVisible = true
         detailView.isHidden = false
@@ -1003,18 +1092,15 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // V216 (G3): „mit dem Zurück Button oben links macht man die Seitenleiste wieder
         // weg" — solange die „Chats:"-Seite offen ist, schließt NUR sie.
         if chatSidebarVisible {
-            chatSidebarVisible = false
-            UIView.animate(withDuration: 0.2, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.setNeedsLayout()
-                self.layoutIfNeeded()
-            }
+            // V219 (#5): Zurück = Close-Weg 3.
+            closeChatSidebar(animated: true)
             return
         }
         // V215 (#3): KI-Chat beim Verlassen zurücksetzen.
         chatInputTextView.text = ""
         chatInputH = 30
         chatSidebarVisible = false
+        applyChatSidebarState(animated: false)
         chatAttachments.removeAll()
         refreshChatAttachments()
         chatInputTextView.resignFirstResponder()

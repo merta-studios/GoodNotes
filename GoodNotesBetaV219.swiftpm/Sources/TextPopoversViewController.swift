@@ -4059,13 +4059,18 @@ final class LoadingStatusWindowView: UIView {
         let trackY: CGFloat = cardH - 34
         track.frame = CGRect(x: 26, y: trackY, width: cardW - 52, height: trackH)
         track.layer.cornerRadius = trackH * 0.5
-        // V218 (#4): „sollte auch wirklich Fortschritt zeigen und nicht nur eine Fake
-        // Lade Animation" — die Bar zeigt NUR echte Fortschrittsbreite; ohne echte
-        // Werte bleibt sie unsichtbar (kein Sweep mehr).
-        let frac = realProgress
-        track.isHidden = (frac == nil)
-        let w = max(0, (frac ?? 0) * track.bounds.width)
-        fill.frame = CGRect(x: 0, y: 0, width: w, height: trackH)
+        // V219 (#1): „Das menschliche Gehirn muss Bewegung sehen, einen Ladebalken
+        // und 'nen Text" — die Bar ist IMMER sichtbar: MIT echten Werten = echte
+        // Fortschrittsbreite, OHNE Werte = sanft animierter Lauf-Balken (Sweep).
+        track.isHidden = false
+        if let frac = realProgress {
+            let w = max(0, min(1, frac)) * track.bounds.width
+            fill.frame = CGRect(x: 0, y: 0, width: w, height: trackH)
+        } else {
+            let sweepW = max(24, track.bounds.width * 0.32)
+            fill.frame = CGRect(x: sweepX(width: track.bounds.width, sweepW: sweepW),
+                                y: 0, width: sweepW, height: trackH)
+        }
         fill.layer.cornerRadius = trackH * 0.5
     }
 
@@ -4082,7 +4087,8 @@ final class LoadingStatusWindowView: UIView {
         statusLabel.text = text
     }
 
-    /// V218 (#4): ECHTER Fortschritt (0…1) + Status. `nil` = unbekannt → Bar aus.
+    /// ECHTER Fortschritt (0…1) + Status (z. B. „Seite 7 von 24"). `nil` = unbekannt
+    /// → animierter Lauf-Balken (Bewegung!) statt leerer Fläche.
     func setProgress(_ fraction: CGFloat?, status: String?) {
         realProgress = fraction.map { max(0, min(1, $0)) }
         if let status { statusLabel.text = status }
@@ -4090,14 +4096,14 @@ final class LoadingStatusWindowView: UIView {
         layoutIfNeeded()
     }
 
-    /// V218 (#4): KEIN Fake-Sweep mehr — bleibt als Kompatibilitäts-Stub (ruft nur
-    /// das Layout); echten Fortschritt meldet der Auftrag über `setProgress`.
+    /// V219 (#1): Bewegung! — der Display-Link treibt den Sweep, solange keine echten
+    /// Werte vorliegen; bei echten Werten bleibt die Bar stehen (echte Breite).
     func beginSweeping() {
         sweepLink?.invalidate()
         sweepLink = nil
-        if realProgress == nil {
-            track.isHidden = true
-        }
+        let link = CADisplayLink(target: self, selector: #selector(sweepTick))
+        link.add(to: .main, forMode: .common)
+        sweepLink = link
     }
 
     @objc private func sweepTick() {

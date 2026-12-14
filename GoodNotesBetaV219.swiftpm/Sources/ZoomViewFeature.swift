@@ -68,7 +68,7 @@ struct ZoomViewState {
         }
     }
 
-    static let minBoxWidthNorm: CGFloat = 0.10
+    static let minBoxWidthNorm: CGFloat = 0.125
     static let maxBoxWidthNorm: CGFloat = 0.92
     /// V105 (#10g) allowed 50%; V151 (#2) raised it so the green box can reach
     /// further past the page edge and the user can write beyond the paper edge.

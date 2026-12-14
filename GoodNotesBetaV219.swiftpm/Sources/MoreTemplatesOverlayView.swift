@@ -3126,12 +3126,17 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 // Einstellungen sind UNTEN verankert, der Vorschau-Block (Caption +
                 // Vorschau + Typzeile) wird VERTIKAL MITTIG dazwischen gesetzt.
                 let topCapY: CGFloat = 16 + segShift
-                let segReserve: CGFloat = segNowVisible ? (segH2 + 14) : 0
+                // V219 (#9/#10): `topCapY` trägt das Segment-SHIFT bereits — das
+                // zweite `segReserve` machte das Band ~46 pt zu hoch („Umschlag zu
+                // riesig", „Optionen nicht höhenmittig"). Reserve ist hier MITGEZÄHLT.
                 let settingsBlockH = isCustomItem ? 0 : (22 + rowsTotalH)
                 let settingsBandH = max(120, settingsBlockH + 24)
-                let grayH: CGFloat = max(564, topCapY + 18 + 8 + 162 + 8 + 18 + 10 + settingsBandH + segReserve)
-                let settingsBandTop = grayH - segReserve - settingsBandH
+                let grayH: CGFloat = max(564, topCapY + 18 + 8 + 162 + 8 + 18 + 10 + settingsBandH)
+                // V219 (#9/#10): „Optionen höhenmäßig NICHT mittig (oben)" — das
+                // Einstellungen-Band ist jetzt VERTIKAL MITTIG im Restbereich.
                 let blockH: CGFloat = 18 + 8 + 162 + 8 + 18
+                let settingsBandTop = topCapY + blockH
+                    + max(0, round((grayH - topCapY - blockH - settingsBandH) * 0.5))
                 let blockY = topCapY + max(0, round((settingsBandTop - 10 - topCapY - blockH) * 0.5))
                 heroTopCaptionLabel.frame = CGRect(x: sidePad, y: blockY, width: panelW - sidePad * 2, height: 18)
                 let previewArea = CGRect(x: (panelW - 150) * 0.5, y: blockY + 26, width: 150, height: 162)
@@ -3192,7 +3197,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 noSettingsLabel.frame = CGRect(x: rightX, y: round((grayH - 28) * 0.5), width: rightW, height: 28)
                 noSettingsLabel.alpha = isCustomItem ? 1 : 0
                 let settingsBlockH = isCustomItem ? 0 : (22 + rowsTotalH)
-                let rightTopY = capY
+                // V219 (#9/#10): „Optionen nicht höhenmäßig in der Mitte (oben)" — die
+                // rechte Optionen-Spalte ist jetzt EIGENSTÄNDIG vertikal mittig
+                // (vorher saß sie oben auf `capY` der linken Spalte).
+                let rightTopY = segShift + round((grayH - segShift - settingsBlockH) * 0.5)
                 settingsCaptionLabel.frame = CGRect(x: rightX, y: rightTopY,
                                                     width: rightW,
                                                     height: isCustomItem ? 0 : 18)

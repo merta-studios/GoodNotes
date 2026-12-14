@@ -3707,6 +3707,10 @@ final class ImportModalOverlayView: UIView {
         // Basis) ließ die Auswahl nie GRÜN werden („lassen sich immer noch keine Typen
         // auswählen die dann grün werden wie bei den Radierer Typen").
         let typeChanged = selectedImportOption !== sender
+        // V219 (#4): „beim erneuten Anklicken eines Typs der schon ausgewählt ist
+        // soll da nichts mehr scrollen" — Re-Tap = KEIN Rebuild, KEIN Layout, KEIN
+        // Offset-Clamp = gar nichts bewegt sich.
+        guard typeChanged else { return }
         selectedImportOption = sender
         currentDocButton.isSelectedMode = (sender === currentDocButton)
         pickDocButton.isSelectedMode = (sender === pickDocButton)
@@ -3733,10 +3737,12 @@ final class ImportModalOverlayView: UIView {
     @objc private func insertTypeTapped(_ sender: UIControl) {
         // V208 (#7c): Typ-Auswahl „Als neue Seite einfügen"/„Als Bild einfügen" — Radio.
         guard sender !== insertAsImageButton || !hasMultipleShareItems else { return }
-        // V216 (G2): „beim erneuten Anklicken eines Typs der schon ausgewählt ist soll
-        // da nichts mehr scrollen" — nur bei echtem Wechsel reagieren.
-        let alreadySelected = (sender === insertAsPageButton && insertAsPageButton.isSelectedMode)
+        // V219 (#4): Re-Tap auf den schon gewählten Typ = gar nichts („soll da nichts
+        // mehr scrollen" — der alte `alreadySelected`-Wert wurde berechnet, aber nie
+        // verwendet; jetzt wirkt der Guard wirklich).
+        let alreadySelected2 = (sender === insertAsPageButton && insertAsPageButton.isSelectedMode)
             || (sender === insertAsImageButton && insertAsImageButton.isSelectedMode)
+        if alreadySelected2 { return }
         insertAsPageButton.isSelectedMode = (sender === insertAsPageButton)
         insertAsImageButton.isSelectedMode = (sender === insertAsImageButton)
         // V211 (#3e): bei „Als neue Seite einfügen" Trennlinie + Schritt 3 „Welche
@@ -3861,17 +3867,17 @@ final class ImportModalOverlayView: UIView {
             let fadeViews: [UIView] = [self.step2Badge, self.step2QuestionLabel,
                                        self.insertAsPageButton, self.insertAsImageButton]
             if !wasStep2Visible && nowStep2Visible {
-                // V209 (#6c): Fade-in des zweiten Schritts statt hartem Auftauchen.
+                // V219 (#4): „beim ersten Mal anklicken der Typen rutscht das neue
+                // darunter komisch" — beim ERSTEN Erscheinen verschiebt sich NICHTS
+                // (kein animiertes Layout-Slide): alles steht sofort, nur weiches
+                // Einblenden. Erst spätere Wechsel animieren weich.
                 fadeViews.forEach { $0.alpha = 0 }
-            }
-            // V212 (#3f/g): Layout + Sichtbarkeit ÜBERBLENDET (kein Springen).
-            // V214 (#2): NUR EINE Layout-Pass (die animierte) — zwei Layouts pro
-            // Tap waren das verbliebene „leicht ruckelige".
-            UIView.animate(withDuration: 0.24, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-                self.setNeedsLayout()
-                self.layoutIfNeeded()
-                if !wasStep2Visible && nowStep2Visible {
+                UIView.performWithoutAnimation {
+                    self.setNeedsLayout()
+                    self.layoutIfNeeded()
+                }
+                UIView.animate(withDuration: 0.22, delay: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
                     fadeViews.forEach { v in
                         if v === self.insertAsImageButton { return }
                         v.alpha = 1
@@ -3881,6 +3887,13 @@ final class ImportModalOverlayView: UIView {
                     } else {
                         self.insertAsImageButton.alpha = 1
                     }
+                }
+            } else {
+                // V212 (#3f/g): Layout + Sichtbarkeit ÜBERBLENDET (kein Springen).
+                UIView.animate(withDuration: 0.24, delay: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+                    self.setNeedsLayout()
+                    self.layoutIfNeeded()
                 }
             }
             if scrollToTitle {
@@ -4083,6 +4096,9 @@ final class ImportModalOverlayView: UIView {
         let rowH: CGFloat = 46
         var ry: CGFloat = docTreeContentStartY + 8
         for row in docTreeRows {
+            // V219 (#4): verborgene Zeilen zählen NICHT (sie ließen sonst die
+            // Scroll-Höhe aufblasen = „unten geclipt"/leeres Scroll-Feld).
+            if row.isHidden { continue }
             if collapsed.contains(ObjectIdentifier(row)) {
                 row.frame = CGRect(x: 12, y: ry, width: max(80, w - 24), height: 0)
             } else {
@@ -4490,24 +4506,23 @@ final class ImportModalOverlayView: UIView {
                                         width: side - sidePad * 2, height: impH)
             panelClip.bringSubviewToFront(importButton)
         }
-        // V215 (#2): „man kann nicht immer scrollen wenn es nötig wäre" — der alte
-        // min()-Clamp verkleinerte die Content-Höhe (Rest unsichtbar) UND der
-        // Scroll-Rahmen ging hinter den Button. Jetzt: echte Content-Höhe + Rahmen
-        // endet über dem Button.
-        // V218 (#8): „welche seite dinge scrollen noch immer" — der Scroll-Rahmen
-        // SPRANG beim Erscheinen des Import-Buttons um impH+36 pt (der Inhalt
-        // »scrollte« sichtbar). Der Rahmen ist jetzt IMMER gleich hoch.
-        docTreeScroll.frame = CGRect(x: 0, y: 0, width: side,
-                                     height: max(120, side - impH - 36))
+        // V219 (#4): „UNTEN SIND DIE SACHEN JETZT GECLIPT" + „bei welcher Seite
+        // scrollt es" — BEIDE V218-Konsequenzen des verkürzten Scroll-Rahmens.
+        // Der Rahmen ist jetzt IMMER die volle Fläche (nie geclipt!), der Import-
+        // Button liegt darüber und die Content-Insets reservieren seinen Platz:
+        // der Rahmen SPRINGT nie mehr (kein sichtbares „Scrollen" bei Taps).
+        docTreeScroll.frame = CGRect(x: 0, y: 0, width: side, height: max(120, side))
+        let bottomReserve: CGFloat = importButtonShown ? (impH + 36) : 16
+        docTreeScroll.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: bottomReserve, right: 0)
         docTreeScroll.contentSize = CGSize(width: side, height: contentBottom + 16)
-        // V211 (#3f): „Inhalt geschrumpft … wird beim Scrollen zurückgegangen, das soll
-        // nicht sein" — der Offset wandert bei geschrumpfter Höhe weich nach oben.
-        // V218 (#8): Clamp gegen die ECHTE Rahmenhöhe (der Rahmen ist jetzt konstant;
-        // vorher rechnete `side` gegen eine kleinere Scroll-Höhe = sichtbares Nachziehen).
-        let visibleH = max(120, side - impH - 36)
-        let maxOffsetY = max(0, contentBottom + 16 - visibleH)
+        // Offset nur bei WIRKLICHEM Überlauf sanft begrenzen (kein harter Sprung).
+        let visibleH = max(120, side)
+        let maxOffsetY = max(0, contentBottom + 16 + bottomReserve - visibleH)
         if docTreeScroll.contentOffset.y > maxOffsetY + 1 {
-            docTreeScroll.contentOffset = CGPoint(x: 0, y: maxOffsetY)
+            UIView.animate(withDuration: 0.2, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+                self.docTreeScroll.contentOffset = CGPoint(x: 0, y: maxOffsetY)
+            }
         }
         // Opake Kopf-Maske: gescrollte Inhalte laufen sauber UNTER dem Titel durch.
         headerMaskView.frame = CGRect(x: 0, y: 0, width: side, height: headerH)

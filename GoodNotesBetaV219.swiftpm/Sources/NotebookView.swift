@@ -119,12 +119,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // machen?" — solange der Scrollbar-Thumb gezogen wird, geht JEDER Treffer nur
         // noch an die Griff-Zone (alles andere gesperrt).
         if customIndicatorPressed {
-            if customIndicatorHitStrip.superview === self,
-               customIndicatorHitStrip.frame.contains(point) {
-                let local = customIndicatorHitStrip.convert(point, from: self)
-                return customIndicatorHitStrip.hitTest(local, with: event) ?? customIndicatorHitStrip
+            // V219 (#8): Failsafe — klebt das Flag (Griff-Gesten-Ende verpasst,
+            // z. B. App in den Hintergrund mitten im Ziehen), würde `return nil`
+            // die GANZE App totstellen („gar nichts geht mehr, App neu starten").
+            // Nur bei WIRKLICH aktiver Geste wird gesperrt.
+            let panState = customIndicatorPan?.state ?? .possible
+            let reallyDragging = panState == .began || panState == .changed
+            if reallyDragging {
+                if customIndicatorHitStrip.superview === self,
+                   customIndicatorHitStrip.frame.contains(point) {
+                    let local = customIndicatorHitStrip.convert(point, from: self)
+                    return customIndicatorHitStrip.hitTest(local, with: event) ?? customIndicatorHitStrip
+                }
+                return nil
             }
-            return nil
+            customIndicatorPressed = false
         }
         // V190 (#7): Block ALL background interaction while an export is in progress.
         if let progress = exportProgressOverlay, !progress.isHidden {
@@ -152,6 +161,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
            activeModalOverlay != nil {
             let localBubble = penBubble.convert(point, from: self)
             return penBubble.hitTest(localBubble, with: event) ?? penBubble
+        }
+        // V219 (#8/#10): MODAL-ROUTING WIEDER DA (V218 entfernte es — und die alte
+        // V103-Zeile `hasActiveModalWindow -> nil` DARUNTER tötete dann JEDES
+        // Modal-Fenster komplett: „im Einstellungen-Fenster geht gar nichts mehr",
+        // „Mehr Vorlagen klappt nicht mehr — man kann gar nichts darin machen").
+        // Ein offenes Modal ist IMMER der Topmost-Gewinner (fester als die
+        // Z-Ordnung), Hintergrund bleibt gesperrt; Blasen darüber (penBubble)
+        // bleiben obenstehend exemt.
+        if let modal = activeModalOverlay, modal.superview === self {
+            let local = modal.convert(point, from: self)
+            return modal.hitTest(local, with: event) ?? modal
         }
         // V218 (#6/#12): KEIN Spezial-Routing mehr — die feste Z-Schichtenordnung
         // (`enforceCanvasOverlayZOrder`) macht den TOPMOST view zum Gewinner, der
@@ -394,6 +414,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// abgedunkeltem Hintergrund länger als 3 Sekunden läuft.
     private var loadingStatusWindow: LoadingStatusWindowView?
     private var loadingStatusWindowWork: DispatchWorkItem?
+    /// V219 (#3): gedämpfter Caret-Pan bei Pencil-Scribble (Stored Property im Class-Body!).
+    private var editingCaretEnsureWork: DispatchWorkItem?
     private var tabSwitchToken: UInt64 = 0
     /// V190 (#1): Blocks capacitive single-finger stylus drawing in `.otherStylus` mode once
     /// a 2-finger zoom/pan begins until EVERY `.direct` finger has lifted off the screen.
@@ -1566,15 +1588,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // At maximum zoom only 10 % of the sheet width remains visible. Derive it
     // from the real viewport instead of assuming the page fills the canvas.
     private var effectiveMaximumZoom: CGFloat {
-        // V218 (#2): „mehr reinzoomen möglich" + „Max Zoom der Zoom-Ansicht und
-        // normaler Zoom gleich groß" — 0.30 (30 % sichtbar, Deckel ~6×) war zu
-        // früh am Anschlag. Jetzt 0.10 = 10 % der Blattbreite sichtbar (≙ 10×,
-        // EXAKT das Limit der Zoom-Ansicht `ZoomViewState.minBoxWidthNorm`).
-        guard canvasRect.width > 0 else { return 1 / 0.10 }
+        // V219 (#2): „So stark soll das maximale Rein-Zoom-Limit aber jetzt auch
+        // nicht sein … ein bisschen kleiner, aber nicht wieder zu klein" — 10× war
+        // zu stark, 6× (0.30) zu klein. Jetzt 0.125 = 12,5 % der Blattbreite
+        // sichtbar (≙ 8×) — EXAKT das Limit der Zoom-Ansicht
+        // (`ZoomViewState.minBoxWidthNorm` = 0.125, gemeinsam geändert).
+        guard canvasRect.width > 0 else { return 1 / 0.125 }
         // V216 (#3): Referenz ist IMMER die A5-Basisbreite (148 mm) — gleiche
         // Zoom-Tiefe für A5 wie für Arbeitsblätter/A4.
         let referenceWidth = basePageWidth > 1 ? basePageWidth : 560
-        return max(1 / 0.10, canvasRect.width / (referenceWidth * 0.10))
+        return max(1 / 0.125, canvasRect.width / (referenceWidth * 0.125))
     }
 
     private func visibleFitMinimumZoom(forZoom z: CGFloat? = nil, offsetY: CGFloat? = nil) -> CGFloat {
@@ -3682,7 +3705,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             contentW = width
             below = anchor.maxY + height + 12 <= bounds.height - safeAreaInsets.bottom
-            let x = min(max(workspaceLeft + 12, anchor.midX - width / 2), bounds.width - width - 12)
+            let x = min(max(safeAreaInsets.left + 12, anchor.midX - width / 2), bounds.width - width - 12)
             let y = below ? anchor.maxY + 8 : max(12, anchor.minY - height - 8)
             preparedPanel.setAnchorSafeFrame(CGRect(x: x, y: y, width: width, height: height))
             preparedPanel.pointerEdge = below ? .top : .bottom
@@ -5415,15 +5438,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let pointer: AccessoryBubble.PointerEdge
             switch edge {
             case .left:
-                x = min(bounds.width - width - 12, max(workspaceLeft + 12, anchor.maxX + 8))
+                x = min(bounds.width - width - 12, max(safeAreaInsets.left + 12, anchor.maxX + 8))
                 y = min(max(12, anchor.midY - height / 2), bounds.height - height - 12)
                 pointer = .left
             case .right:
-                x = max(workspaceLeft + 12, anchor.minX - width - 8)
+                x = max(safeAreaInsets.left + 12, anchor.minX - width - 8)
                 y = min(max(12, anchor.midY - height / 2), bounds.height - height - 12)
                 pointer = .right
             case .top, .bottom:
-                x = min(max(workspaceLeft + 12, anchor.midX - width / 2), bounds.width - width - 12)
+                x = min(max(safeAreaInsets.left + 12, anchor.midX - width / 2), bounds.width - width - 12)
                 let below = edge == .top && anchor.maxY + height + 10 < bounds.maxY - safeAreaInsets.bottom
                 y = min(max(12, below ? anchor.maxY + 8 : anchor.minY - height - 8),
                         bounds.height - height - 12)
@@ -7724,7 +7747,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // in `.textEdit`) and clamp width so horizontal scrolling takes over cleanly.
         let safeTop = canvasRect.minY + (compactStickyActive ? barHeight : 0) + 8
         let safeBottom = bounds.height - max(safeAreaInsets.bottom, activeKeyboardHeight) - 8
-        let safeLeft = workspaceLeft + 8
+        // V219 (#7): „Lasso + Fenster von der Seitenleiste weggedrückt, obwohl sie
+        // darüber liegen könnten" — Floatings dürfen über die Seitenleiste liegen:
+        // Rand ist die Bildschirm-Safe-Area (wie Globe/Loading), NICHT workspaceLeft.
+        let safeLeft = safeAreaInsets.left + 12
         let safeRight = bounds.maxX - 8
         let safeWidth = max(120, safeRight - safeLeft)
         guard safeBottom - safeTop >= 44 else {
@@ -8177,6 +8203,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // accidental click in Lasso mode NEVER leaves a tiny ghost mini-selection on screen.
             lassoPoints.removeAll()
             updateSelectionOverlay()
+            // V219 (#3): „wenn man aktiv darin schreibt und dann irgendwo klickt außer
+            // die Lasso Bar und den Text … geht es in den normalen Text bearbeiten
+            // Modus. NICHT EINGEBAUT" — der FINGER-Pfad hatte den Guard, der
+            // STIFT-Pfad (hier) NICHT: jeder Pencil-Tap beim Schreiben sprang in den
+            // Box-Bearbeiten-Modus. Jetzt identisch: Eingabe sauber beenden, NICHT
+            // umschalten (Ausnahmen wie im Finger-Pfad: Editor, Lasso-Bar, Blase).
+            if editingTextStrokeID != nil {
+                if isPointInsideTextEditor(point) ||
+                   (!selectionBar.isHidden && selectionBar.frame.contains(point)) ||
+                   (penPanel != nil && penBubble.frame.contains(point)) {
+                    return
+                }
+                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+                return
+            }
             if !selectedIDs.isEmpty {
                 // V89: Second tap on an already-selected Text Box in Textfeld bearbeiten
                 // immediately switches to Text bearbeiten with cursor at the tap point!
@@ -13837,6 +13878,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
         isSidebarOpen = open
         updateBar2NavIcons()
+        // V219 (#12): „Seitenleisten-Knopf wird markiert statt der Lupe … manchmal
+        // ohne Farbe, beide markiert, übereinander" — die Kacheln richten sich
+        // IMMER nach dem echten Modus (Seitenleiste vs. Suche), NIE hartkodiert.
+        syncSidebarTiles()
         let asWindow = (pagesSidebar.displayMode == .window)
         let asSheet = !asWindow && isSidebarBottomSheet
         bar2Left[0].suppressHoverHalo = open
@@ -13881,12 +13926,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     UIView.animate(withDuration: 0.34, delay: 0,
                                    usingSpringWithDamping: 0.88, initialSpringVelocity: 0.14,
                                    options: [.beginFromCurrentState, .allowUserInteraction]) {
-                        self.sidebarSelectedTile.alpha = 1
+                        // V219 (#12): Modus-basiert (Suche = Lupe färbt, nicht Sidebar).
+                        self.sidebarSelectedTile.alpha = self.sidebarContentMode == .pages ? 1 : 0
+                        self.searchSelectedTile.alpha = self.sidebarContentMode == .search ? 1 : 0
                         self.sidebarSelectedTile.transform = .identity
                         self.sidebarSheetBubble.transform = .identity
                     }
                 } else {
-                    sidebarSelectedTile.alpha = 1
+                    // V219 (#12): Modus-basiert.
+                    sidebarSelectedTile.alpha = sidebarContentMode == .pages ? 1 : 0
+                    searchSelectedTile.alpha = sidebarContentMode == .search ? 1 : 0
                     sidebarSelectedTile.transform = .identity
                 }
                 updateFingerScrollViewTouchPolicy()
@@ -15289,14 +15338,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             height = min(desiredHeight, max(160, bottomLimit - minY))
             let maxY = max(minY, bottomLimit - height)
             pointer = .left
-            let minXBound = penPreferredEdge == .left ? 12 : (workspaceLeft + 12)
+            // V219 (#7): Blasen dürfen über der Seitenleiste liegen (Screen-Rand).
+            let minXBound = penPreferredEdge == .left ? 12 : (safeAreaInsets.left + 12)
             x = min(bounds.width - width - 12, max(minXBound, anchor.maxX + 10))
             y = min(maxY, max(minY, anchor.midY - height / 2))
         case .right:
             height = min(desiredHeight, max(160, bottomLimit - minY))
             let maxY = max(minY, bottomLimit - height)
             pointer = .right
-            let minXBound = penPreferredEdge == .right ? 12 : (workspaceLeft + 12)
+            // V219 (#7): siehe oben — Floatings über der Sidebar.
+            let minXBound = penPreferredEdge == .right ? 12 : (safeAreaInsets.left + 12)
             x = max(minXBound, anchor.minX - width - 10)
             y = min(maxY, max(minY, anchor.midY - height / 2))
         case .top, .bottom:
@@ -15337,7 +15388,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             height = min(desiredHeight, available)
             let maxY = max(minY, bottomLimit - height)
             pointer = below ? .top : .bottom
-            let minLeft = penBar2Anchor ? 12 : (workspaceLeft + 12)
+            // V219 (#7): siehe oben — Floatings über der Sidebar.
+            let minLeft = penBar2Anchor ? 12 : (safeAreaInsets.left + 12)
             x = min(bounds.width - width - 12, max(minLeft, anchor.midX - width / 2))
             y = min(maxY, max(minY, below ? anchor.maxY + 9 : anchor.minY - height - 9))
         }
@@ -17240,7 +17292,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let apply = {
             self.revealTopBarButton.alpha = hidden ? 1 : 0
             if closedDockedSidebar {
+                // V219 (#12): beide Kacheln leeren (keine „Mischung"-Reste).
                 self.sidebarSelectedTile.alpha = 0
+                self.searchSelectedTile.alpha = 0
                 self.sidebarSelectedTile.transform = .identity
             }
             if !self.compactStickyActive {
@@ -19786,7 +19840,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let pages = Self.shareImportPages(from: url, progress: { f, t in
-                DispatchQueue.main.async { progress?(f, t) }
+                DispatchQueue.main.async {
+                    progress?(f, t)
+                    // V219 (#1): auch das große Lade-Fenster zeigt echte Werte.
+                    self?.updateGlobalLoadingProgress(f, status: t)
+                }
             }, isCancelled: isCancelled)
             let image = asImage ? Self.shareImportImage(from: url) : nil
             DispatchQueue.main.async {
@@ -32007,7 +32065,10 @@ extension NotebookView: UITextViewDelegate {
         textEditorContainer.isHidden = true
         textEditorContainer.backgroundColor = .clear
         textEditorContainer.layer.cornerCurve = .continuous
-        textEditorContainer.clipsToBounds = false
+        // V219 (#3): „beim Schreiben mit dem Apple Pencil … oben eine weiße Leiste" —
+        // der Container clippt jetzt sauber auf die Box-Geometrie (keine
+        // Überlauf-Kanten des Hintergrunds mehr sichtbar).
+        textEditorContainer.clipsToBounds = true
 
         textEditorView.backgroundColor = .clear
         textEditorView.isScrollEnabled = false
@@ -33070,7 +33131,8 @@ extension NotebookView: UITextViewDelegate {
         arrowheadSheetBubble.isHidden = true
         let anchorView = arrowheadBarAnchor ?? selectionBar
         let anchorRect = anchorView.convert(anchorView.bounds, to: self)
-        let safeLeft = workspaceLeft + 10
+        // V219 (#7): siehe layoutSelectionControls — Floatings über der Sidebar erlaubt.
+        let safeLeft = safeAreaInsets.left + 12
         let safeRight = bounds.maxX - 10 - size.width
         let x = max(safeLeft, min(safeRight, anchorRect.midX - size.width * 0.5))
         let gap: CGFloat = 8
@@ -37155,6 +37217,12 @@ extension NotebookView: UITextViewDelegate {
             x: inset, y: inset,
             width: max(2, textEditorContainer.bounds.width - inset * 2),
             height: max(2, textEditorContainer.bounds.height - inset * 2))
+        // V219 (#3): bei Pencil-Scribble scrollt UITextView intern nach — der
+        // Innen-Versatz erzeugte die weiße Leiste am oberen Rand. Jedes Layout
+        // setzt die Innen-Position sauber zurück.
+        if textEditorView.contentOffset != .zero {
+            textEditorView.contentOffset = .zero
+        }
 
         // Refresh font scale (or single<->multi-line spacing mode) cleanly without
         // disturbing active IME/autocorrect composition (protects umlauts/Scribble!).
@@ -37511,7 +37579,18 @@ extension NotebookView: UITextViewDelegate {
         recomputeEditingTextBoxGeometry()
         layoutActiveTextEditor()
         selectionBar.setColors(selectedColorsForSelectionBar())
-        ensureEditingCaretVisible(animated: true)
+        // V219 (#3): bei Pencil-Scribble feuert dies pro erkanntem Wort — der
+        // Pan pro Wort ließ die Leiste „hüpfen". Gedämpft (Trailing 0,12 s).
+        scheduleEditingCaretEnsure()
+    }
+
+    private func scheduleEditingCaretEnsure() {
+        editingCaretEnsureWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.ensureEditingCaretVisible(animated: true)
+        }
+        editingCaretEnsureWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
@@ -37986,6 +38065,10 @@ extension NotebookView: UITextViewDelegate {
             let finishActivate = { [weak self] (loadedPages: [NotebookPage]) in
                 guard let self,
                       let curIdx = self.bar1Tabs.firstIndex(where: { $0.id == existingID }) else {
+                    // V219 (#8): „gar nichts geht mehr … App neu starten" — der
+                    // Early-Return ließ die globale Lade-Sperre für IMMER aktiv
+                    // (hitTest lieferte nur noch den Blocker = ganze App tot).
+                    self?.endGlobalLoadingOverlay()
                     onReady?()
                     return
                 }
@@ -38083,6 +38166,8 @@ extension NotebookView: UITextViewDelegate {
         let presentLoaded = { [weak self] (loadedPages: [NotebookPage]) in
             guard let self,
                   let curIdx = self.bar1Tabs.firstIndex(where: { $0.id == newTabID }) else {
+                // V219 (#8): siehe finishActivate — Sperre IMMER freigeben.
+                self?.endGlobalLoadingOverlay()
                 onReady?()
                 return
             }
@@ -38195,6 +38280,11 @@ extension NotebookView: UITextViewDelegate {
             loadingStatusWindowWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
         }
+    }
+
+    /// V219 (#1): echter Fortschritt + Text ins große Lade-Fenster („Seite x von n").
+    func updateGlobalLoadingProgress(_ fraction: Float, status: String?) {
+        loadingStatusWindow?.setProgress(CGFloat(fraction), status: status)
     }
 
     func endGlobalLoadingOverlay() {
@@ -38527,6 +38617,9 @@ extension NotebookView: UITextViewDelegate {
     }
 
     @objc private func handleAppWillResignActive() {
+        // V219 (#8): Scrollbar-Griff-Flag kann beim Hintergrundwechsel kleben —
+        // zurücksetzen, sonst sperrt hitTest die ganze App.
+        customIndicatorPressed = false
         captureBackgroundViewportSnapshot()
         if !bar1Tabs.isEmpty {
             saveActiveBar1TabState()
@@ -38589,14 +38682,16 @@ extension NotebookView: UITextViewDelegate {
 
     private func captureBackgroundViewportSnapshot() {
         guard bounds.width > 10, bounds.height > 10, !bar1Tabs.isEmpty else { return }
-        if savedBackgroundViewport == nil {
-            savedBackgroundViewport = SavedViewportSnapshot(
-                pan: pan,
-                zoom: zoom,
-                activePageIndex: activePageIndex,
-                boundsSize: bounds.size
-            )
-        }
+        // V219 (#6): „Position/Speicher 1000x zuverlässiger … Hintergrund/Reopen =
+        // total verrutscht" — der „nur 1×"-Guard beließ STALE Positionen aus der
+        // ersten Sitzung im Snapshot. Der Snapshot hält jetzt IMMER den AKTUELLSTEN
+        // Stand (Pan/Zoom/Seite) fest.
+        savedBackgroundViewport = SavedViewportSnapshot(
+            pan: pan,
+            zoom: zoom,
+            activePageIndex: activePageIndex,
+            boundsSize: bounds.size
+        )
     }
 
     private func saveActiveBar1TabState() {
@@ -38857,6 +38952,19 @@ extension NotebookView: UITextViewDelegate {
         flashDocumentScrollIndicators()
         // V197 (#5): start filling in visible stub pages ("in ihrem eigenen Tempo").
         ensureVisiblePagesLoaded()
+        // V219 (#6): Nach-Assert — spätere Layout-/Render-Läufe dürfen die wieder
+        // hergestellte Position NICHT überschreiben („total verrutscht"-Restfall).
+        let targetPan = item.pan
+        let targetZoom = item.zoom
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if abs(self.zoom - targetZoom) > 0.0005 { self.zoom = targetZoom }
+            if self.pan != targetPan {
+                self.pan = targetPan
+                self.gesturePan = targetPan
+            }
+            self.syncFingerScrollViewGeometry()
+        }
     }
 
     /// V185 (#10): Instant, ZERO-animation tab switching:
