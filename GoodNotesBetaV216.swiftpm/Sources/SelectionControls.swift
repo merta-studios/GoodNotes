@@ -5,7 +5,7 @@ enum SelectionAction: Equatable, Hashable {
          textFontSize, textFontFamily, textBoxStyle, textAlignment, textLineSpacing, textFormat,
          strokeSettings, lineStartArrow, lineEndArrow,
          pointsMode, duplicate, delete, resize, menu,
-         cut, front, back, copy, paste, screenshot, fold, unfold, cropImage,
+         cut, front, back, copy, paste, screenshot, aiAssistant, fold, unfold, cropImage,
          lockImages, unlockSelection, createObject,
          convertMenu, convertToText, convertToMath, convertToHandwriting, convertTableToLines
 }
@@ -38,7 +38,8 @@ enum SelectionGlyph {
             .copy: "B01Copy", .duplicate: "B01DuplicateGreen",
             .resize: "B01Resize", .cut: "B01Cut", .paste: "B01Paste",
             .delete: "B01Delete", .front: "B02Front", .back: "B02Back",
-            .screenshot: "B04Screenshot", .cropImage: "B06CropImage",
+            .screenshot: "B04Screenshot", .aiAssistant: "B06KiAssistentGreen",
+            .cropImage: "B06CropImage",
             .lockImages: "B01LockGreen",
             .unlockSelection: "B01UnlockGreen",
             .createObject: "G11CreateObjectGreen",

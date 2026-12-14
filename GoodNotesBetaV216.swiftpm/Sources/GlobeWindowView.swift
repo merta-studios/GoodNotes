@@ -39,16 +39,23 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // mittig, links ein Plus-Button → Foto-Galerie (max. 3 Bilder als Vorschau-Felder
     // ÜBER der Box, kleines ✕ zum Löschen), oben links unter „Zurück" ein Menü-Button
     // (ohne Funktion).
+    // V216 (G3): Plus/Menü/Textbox/Absenden EXAKT im Design der Zurück-/Kreuz-/Resize-
+    // Buttons (klar, eckig, dünner weißer Rand) — nur der Absenden bleibt GRÜN; zentral
+    // „Wie kann ich dir helfen?"; KEIN Platzhalter in der Box; Absenden links neben dem
+    // Resize-Greifer; Menü öffnet links die „Chats:"-Seitenleiste (Zurück schließt sie).
     private let chatMenuButton = UIButton(type: .system)
     private let chatPlusButton = UIButton(type: .system)
     private let chatInputTextView = UITextView()
-    private let chatPlaceholderLabel = UILabel()
+    private let chatHelpLabel = UILabel()
     private let chatSendButton = UIButton(type: .system)
     private let chatAttachmentsBar = UIView()
+    private let chatSidebarView = UIView()
+    private let chatSidebarTitle = UILabel()
+    private var chatSidebarVisible = false
     private var chatChipViews: [UIImageView] = []
     private var chatChipCloseButtons: [UIButton] = []
     private var chatAttachments: [UIImage] = []
-    private var chatInputH: CGFloat = 44
+    private var chatInputH: CGFloat = 30
     private let backButton = UIButton(type: .system)
     private var detailVisible = false
     private let closeButton = UIButton(type: .system)
@@ -156,51 +163,72 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         playerView.isHidden = true
         detailView.addSubview(playerView)
 
-        // V215 (#3): KI-Chat-Bausteine (im dunklen Detail-Design).
-        chatMenuButton.setImage(UIImage(systemName: "list.bullet",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)),
+        // V216 (G3): KI-Chat-Bausteine — Design EXAKT wie Zurück/Kreuz/Resize
+        // (klar, eckig, 1-pt-Rand weiß 0,22); nur „Absenden" bleibt grün.
+        chatMenuButton.setImage(UIImage(systemName: "line.3.horizontal",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)),
             for: .normal)
         chatMenuButton.tintColor = UIColor.white.withAlphaComponent(0.85)
-        chatMenuButton.backgroundColor = UIColor(white: 0.28, alpha: 1)
-        chatMenuButton.layer.cornerRadius = 6
+        chatMenuButton.backgroundColor = .clear
+        chatMenuButton.layer.cornerRadius = 0
         chatMenuButton.layer.borderWidth = 1
-        chatMenuButton.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        chatMenuButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        chatMenuButton.addTarget(self, action: #selector(chatMenuTapped), for: .touchUpInside)
         detailView.addSubview(chatMenuButton)
 
         chatPlusButton.setImage(UIImage(systemName: "plus",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)),
             for: .normal)
-        chatPlusButton.tintColor = UIColor(white: 0.22, alpha: 1)
-        chatPlusButton.backgroundColor = .white
-        chatPlusButton.layer.cornerRadius = 8
+        chatPlusButton.tintColor = UIColor.white.withAlphaComponent(0.85)
+        chatPlusButton.backgroundColor = .clear
+        chatPlusButton.layer.cornerRadius = 0
+        chatPlusButton.layer.borderWidth = 1
+        chatPlusButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         chatPlusButton.addTarget(self, action: #selector(chatPlusTapped), for: .touchUpInside)
         detailView.addSubview(chatPlusButton)
 
-        chatInputTextView.backgroundColor = .white
-        chatInputTextView.layer.cornerRadius = 8
+        chatInputTextView.backgroundColor = .clear
+        chatInputTextView.layer.cornerRadius = 0
+        chatInputTextView.layer.borderWidth = 1
+        chatInputTextView.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         chatInputTextView.font = UIFont.systemFont(ofSize: 13)
-        chatInputTextView.textContainerInset = UIEdgeInsets(top: 11, left: 8, bottom: 11, right: 8)
+        chatInputTextView.textColor = .white
+        chatInputTextView.keyboardAppearance = .dark
+        chatInputTextView.textContainerInset = UIEdgeInsets(top: 7, left: 8, bottom: 7, right: 8)
         chatInputTextView.textContainer.lineFragmentPadding = 4
         chatInputTextView.delegate = self
         chatInputTextView.isScrollEnabled = false
         detailView.addSubview(chatInputTextView)
 
-        chatPlaceholderLabel.text = "Welche Frage hast du?"
-        chatPlaceholderLabel.font = UIFont.systemFont(ofSize: 13)
-        chatPlaceholderLabel.textColor = UIColor(white: 0.62, alpha: 1)
-        chatPlaceholderLabel.textAlignment = .center
-        chatInputTextView.addSubview(chatPlaceholderLabel)
+        chatHelpLabel.text = "Wie kann ich dir helfen?"
+        chatHelpLabel.font = AppTheme.futuraDemi(17)
+        chatHelpLabel.textColor = UIColor.white.withAlphaComponent(0.85)
+        chatHelpLabel.textAlignment = .center
+        detailView.addSubview(chatHelpLabel)
 
         chatSendButton.setImage(UIImage(systemName: "arrow.up",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)),
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)),
             for: .normal)
         chatSendButton.tintColor = .white
         chatSendButton.backgroundColor = AppTheme.penSelection
-        chatSendButton.layer.cornerRadius = 8
+        chatSendButton.layer.cornerRadius = 0
+        chatSendButton.layer.borderWidth = 1
+        chatSendButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         detailView.addSubview(chatSendButton)
 
         chatAttachmentsBar.isHidden = true
         detailView.addSubview(chatAttachmentsBar)
+
+        // V216 (G3): „Chats:"-Seitenleiste (hellerer Bereich von links, erstmal leer).
+        chatSidebarView.backgroundColor = UIColor(white: 1, alpha: 0.08)
+        chatSidebarView.layer.borderWidth = 1
+        chatSidebarView.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        chatSidebarView.isHidden = true
+        detailView.addSubview(chatSidebarView)
+        chatSidebarTitle.text = "Chats:"
+        chatSidebarTitle.font = AppTheme.futuraDemi(15)
+        chatSidebarTitle.textColor = UIColor.white.withAlphaComponent(0.85)
+        chatSidebarView.addSubview(chatSidebarTitle)
 
         // ✕ oben rechts — quadratisch, weiß-transparenter Klick-Hintergrund, KEIN Glass.
         closeButton.setTitle("✕", for: .normal)
@@ -347,35 +375,47 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         videoPromptLabel.frame = CGRect(x: pad, y: blockY, width: w - pad * 2, height: 38)
         videoLinkField.frame = CGRect(x: pad, y: blockY + 48, width: w - pad * 2, height: 38)
         playButton.frame = CGRect(x: round((w - 132) * 0.5), y: blockY + 96, width: 132, height: 36)
-        // V215 (#3): KI-Chat-Layout — Box unten (wie die YouTube-Box), Plus links,
-        // quadratischer Absenden rechts, Bild-Vorschauen darüber, Menü unter „Zurück".
+        // V216 (G3): KI-Chat-Layout — Box unten, Plus links, Absenden links neben dem
+        // Resize-Greifer, „Wie kann ich dir helfen?" zentral, „Chats:"-Seite von links.
         if !chatInputTextView.isHidden {
-            chatMenuButton.frame = CGRect(x: 12, y: 8 + backSide + 10, width: 34, height: 34)
-            let sendSide: CGFloat = 38
-            let plusSide: CGFloat = 38
-            let maxChatH = max(44, floor(h * 0.5))
-            chatInputH = min(max(44, chatInputH), maxChatH)
+            let backSideL: CGFloat = 30
+            chatMenuButton.frame = CGRect(x: 8, y: 8 + backSideL + 8, width: 30, height: 30)
+            // Zentrale Hilfe-Zeile (die Box hat KEINEN Platzhalter).
+            chatHelpLabel.frame = CGRect(x: 0, y: round(h * 0.5) - 20, width: w, height: 40)
+            chatHelpLabel.isHidden = !chatAttachments.isEmpty
+            // Bottom-Row: [Plus 30][Textbox][Absenden 30][Greifer 26]
+            let sendSide: CGFloat = 30
+            let plusSide: CGFloat = 30
+            let grabberSide: CGFloat = 26
+            let maxChatH = max(30, floor(h * 0.5))
+            chatInputH = min(max(30, chatInputH), maxChatH)
             chatInputTextView.isScrollEnabled = chatInputH >= maxChatH - 0.5
-            let inputY = h - 12 - chatInputH
-            chatPlusButton.frame = CGRect(x: 12, y: inputY + (chatInputH - plusSide) * 0.5,
-                                          width: plusSide, height: plusSide)
-            chatSendButton.frame = CGRect(x: w - 12 - sendSide,
-                                          y: inputY + (chatInputH - sendSide) * 0.5,
-                                          width: sendSide, height: sendSide)
-            chatInputTextView.frame = CGRect(x: 12 + plusSide + 8, y: inputY,
-                                             width: w - (12 + plusSide + 8) * 2, height: chatInputH)
-            chatPlaceholderLabel.frame = chatInputTextView.bounds
-            let chipsH: CGFloat = chatAttachments.isEmpty ? 0 : (44 + 8)
-            chatAttachmentsBar.frame = CGRect(x: 12, y: inputY - chipsH,
-                                              width: w - 24, height: chipsH)
+            let bottomY = h - 38
+            let inputY = bottomY - (chatInputH - 30)
+            chatPlusButton.frame = CGRect(x: 8, y: bottomY, width: plusSide, height: plusSide)
+            // Absenden LINKS neben dem Resize-Greifer.
+            let sendX = w - grabberSide - 10 - 8 - sendSide
+            chatSendButton.frame = CGRect(x: sendX, y: bottomY, width: sendSide, height: sendSide)
+            chatInputTextView.frame = CGRect(x: 8 + plusSide + 8, y: inputY,
+                                             width: max(60, sendX - 8 - (8 + plusSide + 8)),
+                                             height: chatInputH)
+            let chipsH: CGFloat = chatAttachments.isEmpty ? 0 : (48 + 8)
+            chatAttachmentsBar.frame = CGRect(x: 8, y: inputY - chipsH,
+                                              width: w - 16, height: chipsH)
             chatAttachmentsBar.isHidden = chatAttachments.isEmpty
             for (i, chip) in chatChipViews.enumerated() {
-                chip.frame = CGRect(x: CGFloat(i) * 54, y: 0, width: 44, height: 44)
+                chip.frame = CGRect(x: CGFloat(i) * 58, y: 4, width: 44, height: 44)
                 if i < chatChipCloseButtons.count {
-                    chatChipCloseButtons[i].frame = CGRect(x: CGFloat(i) * 54 + 30, y: -4,
-                                                           width: 20, height: 20)
+                    chatChipCloseButtons[i].frame = CGRect(x: CGFloat(i) * 58 + 30, y: -2,
+                                                           width: 22, height: 22)
                 }
             }
+            // „Chats:"-Seitenleiste: heller Bereich von links (halbe Fensterbreite).
+            let sbW = max(150, floor(w * 0.5))
+            chatSidebarView.frame = CGRect(x: 0, y: 0,
+                                           width: chatSidebarVisible ? sbW : 0, height: h)
+            chatSidebarView.isHidden = !chatSidebarVisible
+            chatSidebarTitle.frame = CGRect(x: 14, y: 14, width: sbW - 28, height: 24)
         }
         if playerView.isHidden {
             playerView.frame = CGRect(x: pad, y: topY + 144, width: w - pad * 2,
@@ -517,25 +557,61 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             chatAttachmentsBar.addSubview(chip)
             chatChipViews.append(chip)
             let close = UIButton(type: .system)
-            close.setImage(UIImage(systemName: "xmark.circle.fill",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)),
+            // V216 (G3): Abschluss-Badge — „Rotes Kreuz, weiße Füllung, roter
+            // Hintergrund": weißer Kreis + rotes Kreuz auf rotem Ring/Platte.
+            close.setImage(UIImage(systemName: "xmark",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)),
                 for: .normal)
-            close.tintColor = UIColor.white
-            close.layer.shadowColor = UIColor.black.cgColor
-            close.layer.shadowOpacity = 0.45
-            close.layer.shadowRadius = 2
-            close.layer.shadowOffset = CGSize(width: 0, height: 1)
+            close.tintColor = UIColor.systemRed
+            close.backgroundColor = UIColor.white
+            close.layer.cornerRadius = 11
+            close.layer.borderWidth = 1
+            close.layer.borderColor = UIColor.systemRed.cgColor
+            close.layer.shadowColor = UIColor.systemRed.cgColor
+            close.layer.shadowOpacity = 0.9
+            close.layer.shadowRadius = 3
+            close.layer.shadowOffset = CGSize(width: 0, height: 0)
             close.tag = index
             close.addTarget(self, action: #selector(chatChipCloseTapped(_:)), for: .touchUpInside)
             chatAttachmentsBar.addSubview(close)
             chatChipCloseButtons.append(close)
+            // V216 (G3): Größen-Animation beim Erscheinen.
+            chip.transform = CGAffineTransform(scaleX: 0.2, y: 0.2)
+            close.transform = CGAffineTransform(scaleX: 0.2, y: 0.2)
+            chip.alpha = 0
+            close.alpha = 0
+            UIView.animate(withDuration: 0.32, delay: 0,
+                           usingSpringWithDamping: 0.62, initialSpringVelocity: 0.8) {
+                chip.transform = .identity
+                close.transform = .identity
+                chip.alpha = 1
+                close.alpha = 1
+            }
         }
+        setNeedsLayout()
     }
 
     @objc private func chatChipCloseTapped(_ sender: UIButton) {
         // Kleines ✕ am Vorschau-Feld löscht genau dieses Bild.
         let index = sender.tag
         guard index >= 0 && index < chatAttachments.count else { return }
+        // V216 (G3): Größen-Animation beim Verschwinden.
+        if index < chatChipViews.count {
+            let chip = chatChipViews[index]
+            let badge = index < chatChipCloseButtons.count ? chatChipCloseButtons[index] : nil
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState]) {
+                chip.transform = CGAffineTransform(scaleX: 0.2, y: 0.2)
+                chip.alpha = 0
+                badge?.transform = CGAffineTransform(scaleX: 0.2, y: 0.2)
+                badge?.alpha = 0
+            } completion: { [weak self] _ in
+                guard let self else { return }
+                self.chatAttachments.remove(at: index)
+                self.refreshChatAttachments()
+                self.setNeedsLayout()
+            }
+            return
+        }
         chatAttachments.remove(at: index)
         refreshChatAttachments()
         setNeedsLayout()
@@ -543,17 +619,48 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     func textViewDidChange(_ textView: UITextView) {
         guard textView === chatInputTextView else { return }
-        chatPlaceholderLabel.isHidden = !textView.text.isEmpty
-        // V215 (#3): Box wächst mit den Zeilen bis zur halben Fensterhöhe, darüber
-        // scrollt sie intern.
-        let maxChatH = max(44, floor(detailView.bounds.height * 0.5))
+        // V216 (G3): Box wächst mit den Zeilen bis zur halben Fensterhöhe, darüber
+        // scrollt sie intern; kein Platzhalter mehr (zentrale Hilfe-Zeile stattdessen).
+        let maxChatH = max(30, floor(detailView.bounds.height * 0.5))
         let fitW = textView.bounds.width > 1 ? textView.bounds.width : 200
         let fitting = ceil(textView.sizeThatFits(
             CGSize(width: fitW, height: .greatestFiniteMagnitude)).height)
-        let target = min(max(44, fitting), maxChatH)
+        let target = min(max(30, fitting), maxChatH)
         if abs(target - chatInputH) > 0.5 {
             chatInputH = target
             setNeedsLayout()
+        }
+    }
+
+    // V216 (G3): öffentliche API für die Lasso-„KI-Assistent"-Aktion.
+
+    /// Zeigt den KI-Assistenten (Detail + Chat-Box).
+    func showAIAssistant() {
+        showDetail(title: "KI-Assistent")
+    }
+
+    /// Hängt ein Bild an den KI-Chat an (Größen-Animation + Abschluss-Badge).
+    func attachChatImage(_ image: UIImage) {
+        if !detailVisible {
+            showDetail(title: "KI-Assistent")
+        }
+        // kurze Verzögerung, damit der Detail-Screen steht
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.chatAttachments.append(image)
+            self.refreshChatAttachments()
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+        }
+    }
+
+    @objc private func chatMenuTapped() {
+        // V216 (G3): „Chats:"-Seitenleiste links ein-/ausblenden; Zurück schließt sie.
+        chatSidebarVisible.toggle()
+        UIView.animate(withDuration: 0.26, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
         }
     }
 
@@ -590,10 +697,21 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func backTapped() {
         guard detailVisible else { return }
+        // V216 (G3): „mit dem Zurück Button oben links macht man die Seitenleiste wieder
+        // weg" — solange die „Chats:"-Seite offen ist, schließt NUR sie.
+        if chatSidebarVisible {
+            chatSidebarVisible = false
+            UIView.animate(withDuration: 0.2, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.setNeedsLayout()
+                self.layoutIfNeeded()
+            }
+            return
+        }
         // V215 (#3): KI-Chat beim Verlassen zurücksetzen.
         chatInputTextView.text = ""
-        chatPlaceholderLabel.isHidden = false
-        chatInputH = 44
+        chatInputH = 30
+        chatSidebarVisible = false
         chatAttachments.removeAll()
         refreshChatAttachments()
         chatInputTextView.resignFirstResponder()

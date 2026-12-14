@@ -2039,11 +2039,10 @@ final class PageTemplateBackgroundView: UIView {
         }
         let scale = window?.screen.scale ?? UIScreen.main.scale
         let viewPixel = max(bounds.width, bounds.height) * scale
-        // V202 (#1): demand grows with the live zoom (×1.5 per zoom unit, floor ×2.0 for
-        // general oversampling, cap 6144) — sharp at pinch-zoom without decoding for
-        // every intermediate zoom step (`noteZoomDemand` throttles the refresh).
+        // V202 (#1): demand grows with the live zoom … V216 (#1): Cap 3400 (Deckung mit
+        // dem Import-Cap) — Decodes über 3400 px waren die Jetsam-Spitzen nach Importen.
         let zoomFactor = max(2.0, zoomPixelDemand * 1.5)
-        let targetPixel = max(512, min(6144, viewPixel * zoomFactor))
+        let targetPixel = max(512, min(3400, viewPixel * zoomFactor))
         cache.bestImage(for: assetID, maxPixel: targetPixel) { [weak self] img in
             guard let self, self.template.importedImageID == assetID else { return }
             guard let img else {

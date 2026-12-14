@@ -122,7 +122,15 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         didSet {
             guard showingSearchPlaceholder != oldValue else { return }
             titleLabel.text = showingSearchPlaceholder ? "Dokument durchsuchen" : "Seiten"
-            gridScrollView.isHidden = showingSearchPlaceholder
+            // V216 (G7): im Such-Modus zeigt die Leiste die TREFFER (Grid sichtbar,
+            // gefiltert) und OBEN eine echte Suchleiste statt „Alle Seiten"/„Auswählen".
+            gridScrollView.isHidden = false
+            controlsRow.isHidden = showingSearchPlaceholder
+            searchInputField.isHidden = !showingSearchPlaceholder
+            if showingSearchPlaceholder {
+                searchInputField.text = searchQuery
+            }
+            applySearchFilter()
             sectionSegmented.isHidden = showingSearchPlaceholder
             setNeedsLayout()
         }
@@ -167,6 +175,13 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     private var pageSummaries: [PageSummary] = []
     private var unloadedPageIDs: Set<UUID> = []
     private var displayedModelIndices: [Int] = []
+    // V216 (G7): echte Dokument-Suche — Suchfeld in der Such-Seitenleiste („der Punkt
+    // soll halt nicht leer sein") + Filter über den Seiteninhalt.
+    private let searchInputField = UITextField()
+    var searchQuery: String = "" {
+        didSet { if searchQuery != oldValue { applySearchFilter() } }
+    }
+    var onSearchQueryChange: ((String) -> Void)?
     private var unbookmarkedWhileFiltered: Set<UUID> = []
     private var activePageIndex: Int = 0
     private var filterMode: FilterMode = .allPages
@@ -321,6 +336,26 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         controlsRow.addSubview(displayButton)
 
         selectButton.addTarget(self, action: #selector(enterMultiSelectTapped), for: .touchUpInside)
+        // V216 (G7): Suchleiste für „Dokument durchsuchen" (App-Design: grau, rund).
+        searchInputField.placeholder = "Suche …"
+        searchInputField.font = AppTheme.futuraMedium(13.5)
+        searchInputField.backgroundColor = UIColor.black.withAlphaComponent(0.055)
+        searchInputField.layer.cornerRadius = 8
+        searchInputField.layer.borderWidth = 1
+        searchInputField.layer.borderColor = AppTheme.border.cgColor
+        searchInputField.leftViewMode = .always
+        let magWrap = UIView(frame: CGRect(x: 0, y: 0, width: 30, height: 28))
+        let mag = UIImageView(image: UIImage(systemName: "magnifyingglass"))
+        mag.tintColor = AppTheme.muted
+        mag.frame = CGRect(x: 8, y: 5, width: 18, height: 18)
+        mag.isUserInteractionEnabled = false
+        magWrap.addSubview(mag)
+        searchInputField.leftView = magWrap
+        searchInputField.returnKeyType = .search
+        searchInputField.autocorrectionType = .no
+        searchInputField.addTarget(self, action: #selector(searchFieldChanged(_:)), for: .editingChanged)
+        searchInputField.isHidden = true
+        pagesBodyContainer.addSubview(searchInputField)
         controlsRow.addSubview(selectButton)
 
         // Multi-Select Header Chrome (hidden initially)
@@ -561,14 +596,41 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     }
 
     private func computeDisplayedModelIndices() -> [Int] {
+        let base: [Int]
         switch filterMode {
         case .allPages:
-            return Array(pageSummaries.indices)
+            base = Array(pageSummaries.indices)
         case .bookmarksOnly:
-            return pageSummaries.indices.filter {
+            base = pageSummaries.indices.filter {
                 pageSummaries[$0].isBookmarked || unbookmarkedWhileFiltered.contains(pageSummaries[$0].id)
             }
         }
+        // V216 (G7): Dokument-Suche — Seiten nach sichtbarem Textinhalt filtern.
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard showingSearchPlaceholder, !q.isEmpty else { return base }
+        return base.filter { idx in
+            let s = pageSummaries[idx]
+            if s.strokes.contains(where: {
+                ($0.textData?.text ?? "").localizedCaseInsensitiveContains(q)
+            }) { return true }
+            if ("Seite \(idx + 1)").localizedCaseInsensitiveContains(q) { return true }
+            return false
+        }
+    }
+
+    /// V216 (G7): Suchfilter anwenden (Tiles neu aufbauen).
+    private func applySearchFilter() {
+        let nextVisible = computeDisplayedModelIndices()
+        if nextVisible != displayedModelIndices {
+            displayedModelIndices = nextVisible
+            rebuildCards()
+        }
+        setNeedsLayout()
+    }
+
+    @objc private func searchFieldChanged(_ sender: UITextField) {
+        searchQuery = sender.text ?? ""
+        onSearchQueryChange?(searchQuery)
     }
 
     /// V201 (#1): eagerly render + cache EVERY page thumbnail in the background
@@ -1562,6 +1624,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let controlsY: CGFloat = selecting ? 0 : 8
         let visibleControlsH: CGFloat = selecting ? 0 : controlsH
         applyRestingRect(controlsRow, CGRect(x: pad, y: controlsY, width: normalRowW, height: controlsH))
+        // V216 (G7): Suchleiste nimmt im Such-Modus GENAU den Platz der
+        // „Alle Seiten"/„Auswählen"-Reihe ein („der Punkt soll halt nicht leer sein").
+        applyRestingRect(searchInputField, CGRect(x: pad, y: controlsY,
+                                                  width: normalRowW, height: controlsH))
         let gap: CGFloat = 7
         let buttons = [filterButton, displayButton, selectButton]
         let intrinsicWidths = buttons.map { ceil($0.sizeThatFits(CGSize(width: 400, height: controlsH)).width) }

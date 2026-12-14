@@ -1299,7 +1299,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         sideSegment.addTarget(self, action: #selector(sideSegmentChanged(_:)), for: .valueChanged)
         // V214 (#5): nicht im „Notizbuch erstellen"-Kontext (isModal) — dort gehört
         // keine Seiten-/Vorlage-Auswahl hin.
-        sideSegment.isHidden = isEmbeddedInModal
+        sideSegment.isHidden = false // V216 (G5): Auswahl IMMER da (mittig).
         bodyScroll.addSubview(sideSegment)
 
         sectionHeaderLabel.text = "Umschlag-Vorlagen"
@@ -1911,17 +1911,73 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
     }
 
     @objc private func colorRowTapped(_ sender: UIControl) {
+        // V216 (G6): „wenn man auf eine Farbe klickt muss sich ein eigenes Fenster
+        // öffnen wie ALLE anderen Farbpaletten der App auch … alles springt neu und
+        // rutscht auf einmal" — jetzt das Sprechblasen-Popover (Pfeil am Reiter),
+        // EXAKT wie die Papierfenster-Palette; KEIN Layout-Sprung mehr.
         let slot = sender.tag - 200
-        if colorPaletteExpandedSlot == slot {
-            colorPaletteExpandedSlot = nil
-        } else {
-            colorPaletteExpandedSlot = slot
+        guard let host = hostViewController ?? window?.rootViewController else { return }
+        let pop = UIViewController()
+        pop.preferredContentSize = CGSize(width: 264, height: 168)
+        let card = UIView(frame: CGRect(x: 0, y: 0, width: 264, height: 168))
+        card.backgroundColor = .clear
+        pop.view.addSubview(card)
+        let activeHex = selectedCover.colorHex(at: slot).uppercased()
+        let cols = 6
+        let side: CGFloat = 32
+        let gap: CGFloat = 12
+        let startX: CGFloat = 14
+        let startY: CGFloat = 16
+        for (i, hex) in PenPalette.standard.enumerated() {
+            let btn = UIControl(frame: CGRect(
+                x: startX + CGFloat(i % cols) * (side + gap),
+                y: startY + CGFloat(i / cols) * (side + gap),
+                width: side, height: side))
+            btn.layer.cornerRadius = side * 0.5
+            btn.backgroundColor = PenPalette.color(hex)
+            let isSel = (hex.uppercased() == activeHex)
+            btn.layer.borderWidth = isSel ? 2.6 : 1.0
+            btn.layer.borderColor = isSel ? AppTheme.penSelection.cgColor : UIColor.systemGray3.cgColor
+            btn.addAction(UIAction { [weak self, weak pop] _ in
+                guard let self else { return }
+                self.selectedCover.setColorHex(hex, at: slot)
+                self.rebuildSettingsRows()
+                self.refreshPreview()
+                self.refreshActiveCardPreview()
+                UISelectionFeedbackGenerator().selectionChanged()
+                pop?.dismiss(animated: true)
+            }, for: .touchUpInside)
+            card.addSubview(btn)
         }
-        rebuildSettingsRows()
-        UIView.animate(withDuration: 0.24, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-            self.layoutIfNeeded()
+        // Regenbogen-Kreis wie überall (eigene Farbe).
+        let rainbow = UIControl(frame: CGRect(x: startX + CGFloat(cols) * (side + gap),
+                                             y: startY, width: side, height: side))
+        let iv = UIImageView(image: SharedRainbowCircleRenderer.makeImage(
+            diameter: side, scale: max(2, traitCollection.displayScale)))
+        iv.frame = rainbow.bounds
+        iv.isUserInteractionEnabled = false
+        rainbow.addSubview(iv)
+        if PenPalette.standard.firstIndex(where: { $0.uppercased() == activeHex }) == nil {
+            rainbow.layer.borderWidth = 2.6
+            rainbow.layer.borderColor = AppTheme.penSelection.cgColor
+            rainbow.layer.cornerRadius = side * 0.5
         }
+        rainbow.addAction(UIAction { [weak self, weak pop] _ in
+            pop?.dismiss(animated: true) {
+                self?.presentSystemColorPicker(forSlot: slot)
+            }
+        }, for: .touchUpInside)
+        card.addSubview(rainbow)
+
+        pop.modalPresentationStyle = .popover
+        if let p = pop.popoverPresentationController {
+            p.sourceView = sender
+            p.sourceRect = sender.bounds
+            p.permittedArrowDirections = [.left, .right]
+        }
+        var top: UIViewController = host
+        while let presented = top.presentedViewController { top = presented }
+        top.present(pop, animated: true)
     }
 
     private func presentOptionSheet(title: String, options: [(String, () -> Void)]) {
@@ -2231,7 +2287,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
 
         let sidePad: CGFloat = 22
         // V213 (#6): Segment „Seite"/"Vorlage" wie im Papierfenster (y 14, 32 pt).
-        sideSegment.isHidden = isEmbeddedInModal
+        sideSegment.isHidden = false // V216 (G5): Auswahl IMMER da (mittig).
         var segShift: CGFloat = 0
         let segW2: CGFloat = min(300, panelW - sidePad * 2)
         sideSegment.frame = CGRect(x: round((panelW - segW2) * 0.5), y: 14,

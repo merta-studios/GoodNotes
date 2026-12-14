@@ -153,15 +153,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let localBubble = penBubble.convert(point, from: self)
             return penBubble.hitTest(localBubble, with: event) ?? penBubble
         }
-        // V211 (#5): KEINE Sonder-Routings fürs Weltkugel-Fenster mehr — die Z-Ordnung
-        // (Fenster über Bar 3 & Co., nur Lasso-Bar + Squeeze-Bar darüber) regelt die
-        // Treffer natürlicher UIKit-Ordnung: nichts dahinter reagiert, außerhalb bleibt
-        // ALLES bedienbar.
+        // V99 (#7): While a large modal overlay is open, route ALL hit-tests exclusively
+        // inside that modal so ZERO background bars, tools, or canvas can respond.
+        // V216 (#6): Modal-Fenster (Mehr-Fenster, Screenshot-Fenster) gewinnen jetzt
+        // VOR der Weltkugel-Weiterleitung — vorher stahl die Weltkugel die Treffer
+        // „egal was gerade darüber/darunter liegt" („Mehr Fenster über Weltkugel Fenster
+        // kann ich darin NICHTS klicken"; „Lasso Bar ist über Screenshot Fenster").
+        if let modal = activeModalOverlay {
+            let local = modal.convert(point, from: self)
+            return modal.hitTest(local, with: event) ?? modal
+        }
         // V212 (#5): Weltkugel — DETERMINISTISCHE Treffer-Weiterleitung: solange das
         // Fenster offen ist, bekommen alle Treffer innerhalb seiner Fläche das Fenster —
-        // egal was gerade darüber/darunter liegt („manchmal interagiert es mit Sachen
-        // dahinter wie zum Beispiel Bar 3" = Z-Order-Rennen nach Bar-Slides). AUSSERHALB
-        // des Fensters bleibt ALLES bedienbar (keine Modalität).
+        // AUSSERHALB des Fensters bleibt ALLES bedienbar (keine Modalität).
         if let globe = globeWindow, globe.superview != nil, !globe.isHidden, globe.alpha > 0.01 {
             for over in [selectionBar as UIView, squeezeRing] {
                 if over.superview === self, !over.isHidden, over.alpha > 0.01,
@@ -174,12 +178,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if globe.bounds.contains(local) {
                 return globe.hitTest(local, with: event) ?? globe
             }
-        }
-        // V99 (#7): While a large modal overlay is open, route ALL hit-tests exclusively
-        // inside that modal so ZERO background bars, tools, or canvas can respond.
-        if let modal = activeModalOverlay {
-            let local = modal.convert(point, from: self)
-            return modal.hitTest(local, with: event) ?? modal
         }
         // V103 (#12/#13): While a bottom slide-in sheet is open, dim everything outside
         // and block ALL background interaction until closed (tapping backdrop dismisses).
@@ -389,6 +387,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var sidebarVisible: Bool = false
         /// V215 (#10): Zustand der ZWEITEN Seitenleiste („Dokument durchsuchen") pro Dokument.
         var searchSidebarVisible: Bool = false
+        /// V216 (G7): Such-Query mitgespeichert („Lupe-Zustand wird nicht gespeichert").
+        var searchSidebarQuery: String = ""
         /// V185 (#10): Independent per-tab Zoom View state.
         var isZoomViewActive: Bool = false
         var zoomViewState: ZoomViewState = ZoomViewState()
@@ -410,6 +410,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var isSwitchingBar1Tab = false
     private var isGlobalLoadingOverlayActive = false
     private var globalLoadingOverlayCount = 0
+    /// V216 (#1): Lade-Fenster (Export-Stil) das erscheint, wenn der Apple-Spinner mit
+    /// abgedunkeltem Hintergrund länger als 3 Sekunden läuft.
+    private var loadingStatusWindow: LoadingStatusWindowView?
+    private var loadingStatusWindowWork: DispatchWorkItem?
     private var tabSwitchToken: UInt64 = 0
     /// V190 (#1): Blocks capacitive single-finger stylus drawing in `.otherStylus` mode once
     /// a 2-finger zoom/pan begins until EVERY `.direct` finger has lifted off the screen.
@@ -1578,8 +1582,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // At maximum zoom only 30 % of the sheet width remains visible. Derive it
     // from the real viewport instead of assuming the page fills the canvas.
     private var effectiveMaximumZoom: CGFloat {
-        guard pageSize.width > 0, canvasRect.width > 0 else { return 1 / 0.30 }
-        return max(1 / 0.30, canvasRect.width / (pageSize.width * 0.30))
+        guard canvasRect.width > 0 else { return 1 / 0.30 }
+        // V216 (#3): „überall soll das maximale Ran-Zoom-Limit gleich sein!!!!" — die
+        // Formel hing an der TATSÄCHLICHEN Seitengröße: A4/Querformat-Seiten (breiter)
+        // bekamen spürbar weniger Zoom als A5 („bei Arbeitsblättern so wenig ranzoomen").
+        // Referenz ist jetzt IMMER die A5-Basisbreite (148 mm).
+        let referenceWidth = basePageWidth > 1 ? basePageWidth : 560
+        return max(1 / 0.30, canvasRect.width / (referenceWidth * 0.30))
     }
 
     private func visibleFitMinimumZoom(forZoom z: CGFloat? = nil, offsetY: CGFloat? = nil) -> CGFloat {
@@ -10437,6 +10446,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             if hasSelection {
                 lowerEntries.append(MenuEntry(action: .screenshot, title: "Bildschirmfoto", icon: "camera.viewfinder"))
+                // V216 (G3): „KI-Assistent" IMMER dort, wo es „Bildschirmfoto" gibt.
+                lowerEntries.append(MenuEntry(action: .aiAssistant, title: "KI-Assistent",
+                                              icon: "B06KiAssistentGreen"))
             }
             if canConvertToText {
                 lowerEntries.append(MenuEntry(action: .convertToText, title: "In Text umwandeln", icon: "B02ConvertTextGreen"))
@@ -10501,6 +10513,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
             }
             showSelectionScreenshot()
+        case .aiAssistant:
+            // V216 (G3): „KI-Assistent" in der …-Auswahl — öffnet das Weltkugel-Fenster
+            // (falls zu), geht zum KI-Assistenten und hängt die Auswahl als Bild an.
+            if let editID = editingTextStrokeID, selectedIDs.contains(editID) {
+                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+            }
+            let snapshot = renderSelectionSnapshot()
+            if globeWindow == nil {
+                toggleGlobeWindow()
+            }
+            globeWindow?.showAIAssistant()
+            if let snapshot {
+                globeWindow?.attachChatImage(snapshot)
+            }
         case .createObject:
             presentCreateObjectOverlay()
         case .copy, .cut:
@@ -10543,6 +10569,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else { showCopiedNotice() }
         case .duplicate, .paste:
             if action == .duplicate && !selectionBar.allowsDuplicate { return }
+            // V216 (#4): „eine Option Einsetzen … die direkt beim bearbeiten an der
+            // Cursor Stelle einsetzt" — im Textbearbeitungs-Modus setzt „Einsetzen"
+            // den TEXT-Clipboard an der Cursorstelle ein.
+            if action == .paste, editingTextStrokeID != nil {
+                let host = textEditorView
+                let clipText = UIPasteboard.general.string
+                if let clipText, !clipText.isEmpty {
+                    let range = host.selectedRange
+                    if let current = host.text {
+                        let ns = current as NSString
+                        host.text = ns.replacingCharacters(in: range, with: clipText)
+                        host.selectedRange = NSRange(location: range.location + (clipText as NSString).length,
+                                                     length: 0)
+                    } else {
+                        host.text = clipText
+                    }
+                    // UITextView hat kein sendActions — Delegate direkt benachrichtigen.
+                    textViewDidChange(host)
+                }
+                return
+            }
             let originals: [InkStroke]
             if action == .paste {
                 originals = clipboard
@@ -11165,6 +11212,48 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         let button = selectionBar.buttons.first { $0.0 == .strokeSettings }?.1
         showPenPanel(panel, from: button ?? selectionBar, forSelection: true)
+    }
+
+    /// V216 (G3): rendert die aktuelle Auswahl als Bild (wie der Screenshot, ohne Overlay).
+    private func renderSelectionSnapshot() -> UIImage? {
+        guard !selectedIDs.isEmpty, pageFrame.width > 0 else { return nil }
+        let points: [CGPoint]
+        if selectionPath.isEmpty {
+            points = selectedStrokes.flatMap { stroke -> [CGPoint] in
+                if let td = stroke.tableData {
+                    let b = td.bounds
+                    return [CGPoint(x: b.minX, y: b.minY), CGPoint(x: b.maxX, y: b.maxY)]
+                }
+                return stroke.samples.map(\.point)
+            }
+        } else {
+            points = selectionPath
+        }
+        guard let first = points.first else { return nil }
+        let minX = points.map(\.x).min() ?? first.x
+        let maxX = points.map(\.x).max() ?? first.x
+        let minY = points.map(\.y).min() ?? first.y
+        let maxY = points.map(\.y).max() ?? first.y
+        let frame = pageFrame
+        var capture = CGRect(x: frame.minX + minX * frame.width,
+                             y: frame.minY + minY * frame.height,
+                             width: (maxX - minX) * frame.width,
+                             height: (maxY - minY) * frame.height)
+        if selectionDirectShape != nil { capture = capture.insetBy(dx: -8, dy: -8) }
+        let area = capture.intersection(frame).intersection(canvasRect)
+        guard !area.isNull, area.width >= 2, area.height >= 2 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = true
+        format.scale = min(window?.screen.scale ?? 2,
+                           2048 / max(area.width, area.height))
+        return UIGraphicsImageRenderer(size: area.size, format: format).image { renderer in
+            let ctx = renderer.cgContext
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: area.size))
+            ctx.translateBy(x: -area.minX, y: -area.minY)
+            self.drawInk(in: ctx, frame: frame, limitedTo: area,
+                         diagnosticStage: .export)
+        }
     }
 
     private func showSelectionScreenshot() {
@@ -12194,6 +12283,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 item(.duplicate, "Duplizieren", "square.on.square"),
                 item(.paste, "Einsetzen", "doc.on.clipboard", disabled: clipboard.isEmpty),
                 item(.screenshot, "Bildschirmfoto", "camera.viewfinder"),
+                item(.aiAssistant, "KI-Assistent", "B06KiAssistentGreen"),
                 item(.delete, "Löschen", "trash", destructive: true)])
             var menuChildren: [UIMenuElement] = [convertAction, convertHandwritingAction]
             menuChildren.append(contentsOf: [textGroup, specific, leading, rest])
@@ -12566,6 +12656,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let shareOpen = (penPanel is SharePopoverViewController)
         let moreOpen = (penPanel is MorePopoverViewController)
         let sidebarName = isSidebarOpen ? "B01SidebarColor" : "B01SidebarBlack"
+        // V216 (G7): „wenn man den Lupe Button drückt wird er nicht farbig wie jeder
+        // andere Button in der App" — das farbige Blattwerk-Icon `b04-lupe-suche-gruen`
+        // (B04LupeSucheGreen) bei aktivem Such-Modus.
+        let searchActive = isSidebarOpen && sidebarContentMode == .search
+        let searchName = searchActive ? "B04LupeSucheGreen" : "B01SearchBlack"
         let readOnlyName = isReadOnlyMode ? "B01ReadModeColor" : "B01ReadModeBlack"
         let addPageName = addPageOpen ? "B01AddPageColor" : "B01AddPageBlack"
         let moreName = moreOpen ? "B01MoreColor" : "B01MoreBlack"
@@ -12579,7 +12674,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // angeklickt = das echte farbige Repo-Icon `g30-weltkugel-farbe` (BlattwerkIcons G30).
         let worldName = globeOpen ? "G30WeltkugelColor" : "B01WorldBlack"
         bar2Left[0].setArtwork(UIImage(named: sidebarName, in: .module, compatibleWith: nil))
-        bar2Left[1].setArtwork(UIImage(named: "B01SearchBlack", in: .module, compatibleWith: nil))
+        bar2Left[1].setArtwork(UIImage(named: searchName, in: .module, compatibleWith: nil))
+        bar2Left[1].suppressHoverHalo = searchActive
         bar2Left[2].setArtwork(UIImage(named: worldName, in: .module, compatibleWith: nil))
         bar2Left[2].suppressHoverHalo = globeOpen
         bar2Left[3].setArtwork(UIImage(named: readOnlyName, in: .module, compatibleWith: nil))
@@ -13233,6 +13329,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
         }
         refreshPagesSidebar(scrollToActive: false)
+        // V216 (#5): „wenn ich Seiten anordne sind alle Seiten weiß und leer" — nach der
+        // Umsortierung fehlte der Stub-Nachfüll-Lauf + der Thumbnai-Refresh.
+        ensureVisiblePagesLoaded()
+        scheduleStubFillRetries()
     }
 
     private func startPageImport(source: AddPageImportSource, position: PageInsertPosition) {
@@ -13363,11 +13463,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     box = CGRect(x: 0, y: 0, width: box.height, height: box.width)
                 }
                 guard box.width > 1, box.height > 1 else { return }
-                // V197 (#4): ORIGINAL quality — the old 2048/1600 px cap (scale ≤ 2.4) turned
-                // imported pages into visibly pixelated backgrounds ("richtig schlechte
-                // verpixelte Qualität"). Render up to 6144 px long edge (≈ 750 dpi for A4,
-                // covers 600 dpi scans nearly 1:1); 12× caps absurdly small pages.
-                let maxSide: CGFloat = 6144
+                // V197 (#4): ORIGINAL quality … V216 (#1): 6144 px long edge decoded to
+                // ~108 MB PER PAGE — ein ganzer importierter Hefter sprengte den Speicher
+                // („das importierte tauchte auf, eine halbe Sekunde später crashte die App")
+                // und die 27-MP-JPEG-q1.0-Enkodierungen luden „ewig". Jetzt 3400 px
+                // (~410 dpi A4 — auf dem iPad bei jedem Zoom unsichtbar) statt 6144.
+                let maxSide: CGFloat = 3400
                 let scale = min(12.0, maxSide / max(box.width, box.height))
                 let pxSize = CGSize(width: max(64, ceil(box.width * scale)),
                                     height: max(64, ceil(box.height * scale)))
@@ -17833,8 +17934,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // ownPan (cancelsTouchesInView = false) kämpfte gegen den Thumb-Drag und
             // verhinderte das Ziehen. Touches im rechten Randband (28 pt) überlassen wir
             // dem nativen Indikator, solange er sichtbar/aktiv ist.
-            if gestureRecognizer === ownedPan { // V209 (#1): 28-pt-Band gilt IMMER (auch ohne sichtbare Scrollbar)
-                let band: CGFloat = 28
+            if gestureRecognizer === ownedPan { // V209 (#1): Band gilt IMMER (auch ohne sichtbare Scrollbar)
+                // V216 (G1): nur die Scrollbar-Spur (22 pt) statt des ganzen Randbands.
+                let band: CGFloat = 22
                 if pt.x >= bounds.width - band, pt.x <= bounds.width + 4 {
                     return false
                 }
@@ -21368,10 +21470,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                              width: indicatorShownThumbW,
                                              height: indicatorShownThumbH)
         customScrollIndicator.layer.cornerRadius = indicatorShownThumbW * 0.5
-        // Griff-Zone: 28 pt breit, volle Track-Höhe am rechten Rand.
-        customIndicatorHitStrip.frame = CGRect(x: scroll.frame.maxX - 28,
+        // V216 (G1): „man kann überall am rechten Rand ziehen es sollte aber nur auf
+        // der scroll bar möglich sein" — Griff-Zone = NUR die Scrollbar-Spur (18 pt
+        // um die Thumb-Lane), nicht mehr das ganze 28-pt-Randband.
+        customIndicatorHitStrip.frame = CGRect(x: scroll.frame.maxX - 22,
                                                y: scroll.frame.minY + trackTopInScroll,
-                                               width: 28, height: trackH)
+                                               width: 18, height: trackH)
     }
 
     /// V213 (#1): Display-Link — Thumb JEDS Frame nachführen (auch während eigener
@@ -22646,6 +22750,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// is set. When a completion races, both flags go stale and the canvas never repaints
     /// until a scroll gesture happens to clear them. This settle pass detects the stale
     /// state (nothing is actually animating), lands the model and repaints everything.
+    /// V216 (#2/#5): Stub-Nachfüllung robuster — der erste `ensureVisiblePagesLoaded`-Lauf
+    /// kann scheitern (Race beim Öffnen/Wechseln) — danach bleiben Seiten weiß/leer
+    //  („alle Seiten weiß und leer wenn ich Seiten anordne"). Jetzt: Nachfassen.
+    private func scheduleStubFillRetries() {
+        guard !unloadedPageIDs.isEmpty else { return }
+        for delay in [0.35, 1.1, 2.4] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, !self.unloadedPageIDs.isEmpty else { return }
+                self.ensureVisiblePagesLoaded()
+                self.schedulePagesSidebarRefresh()
+            }
+        }
+    }
+
     private func settleCanvasAfterNavigation() {
         if nativePaperMotionActive, metalPresTrackDisplayLink == nil, !paperMotion.isAnimating {
             finishNativePaperMotion()
@@ -33987,9 +34105,11 @@ extension NotebookView: UITextViewDelegate {
         if hoverOverlay.superview === self {
             bringSubviewToFront(hoverOverlay)
         }
-        // V211 (#5): Weltkugel-Fenster über ALLES (auch Bar 3 — „interagiert immer noch
-        // mit Sachen dahinter wie zum Beispiel Bar 3"), harte Ausnahme DARÜBER nur:
+        // V211 (#5): Weltkugel-Fenster über Bar 3 & Co., harte Ausnahme DARÜBER nur:
         // Lasso-Bar + Apple-Pencil-Squeeze-Bar (V206-Spezifikation) + der Scroll-Thumb.
+        // V216 (#6): danach gewinnen Floating-Panels + Modalfenster (Mehr/Screenshot)
+        // wieder den Gipfel — vorher riss der Weltkugel-Block sie nach unten
+        // („Lasso Bar ist über Screenshot Fenster").
         if let globe = globeWindow, globe.superview === self {
             bringSubviewToFront(globe)
             if customScrollIndicator.superview === self {
@@ -34001,6 +34121,27 @@ extension NotebookView: UITextViewDelegate {
             if squeezeRing.superview === self {
                 bringSubviewToFront(squeezeRing)
             }
+        }
+        for panel in floatingPanels where panel.superview === self {
+            bringSubviewToFront(panel)
+        }
+        if let arrowBar = arrowheadBarPopover, arrowBar.superview === self {
+            bringSubviewToFront(arrowBar)
+        }
+        if let modal = activeModalOverlay, modal.superview === self {
+            bringSubviewToFront(modal)
+        }
+        if squeezeRing.superview === self {
+            bringSubviewToFront(squeezeRing)
+        }
+        if copyNotice.superview === self {
+            bringSubviewToFront(copyNotice)
+        }
+        if tableOverflowBanner.superview === self {
+            bringSubviewToFront(tableOverflowBanner)
+        }
+        if hoverOverlay.superview === self {
+            bringSubviewToFront(hoverOverlay)
         }
         // V207 (#4): Biss-Clips nach jeder Z-Order-Heilung erneuern.
         updateBar3CornerClips()
@@ -37497,6 +37638,7 @@ extension NotebookView: UITextViewDelegate {
             zoom: pt.zoomScale,
             sidebarVisible: pt.sidebarVisible,
             searchSidebarVisible: pt.searchSidebarVisible,
+            searchSidebarQuery: pt.searchSidebarQuery,
             isZoomViewActive: pt.zoomViewActive,
             zoomViewState: zState,
             hasZoomViewBeenActivated: pt.zoomRectDoc != nil,
@@ -37519,6 +37661,7 @@ extension NotebookView: UITextViewDelegate {
             hasCustomViewport: item.hasCustomViewport,
             sidebarVisible: item.sidebarVisible,
             searchSidebarVisible: item.searchSidebarVisible,
+            searchSidebarQuery: item.searchSidebarQuery,
             rulerVisible: item.isRulerVisible,
             rulerCenterNormX: item.rulerOriginInHost?.x ?? 0.5,
             rulerCenterNormY: item.rulerOriginInHost?.y ?? 0.5,
@@ -37557,8 +37700,10 @@ extension NotebookView: UITextViewDelegate {
                 UIView.performWithoutAnimation {
                     self.isApplyingTabRestore = true
                     self.rebuildBar1TabViews()
+                    self.pagesSidebar.searchQuery = snapshot.searchSidebarQuery
                     self.restoreBar1TabSidebarState(snapshot.sidebarVisible, search: snapshot.searchSidebarVisible)
                     self.applyBar1TabState(snapshot)
+                    self.scheduleStubFillRetries()
                     self.restoreBar1TabToolOverlays(from: snapshot)
                     self.isApplyingTabRestore = false
                     self.setNeedsLayout()
@@ -37802,7 +37947,8 @@ extension NotebookView: UITextViewDelegate {
                 UIView.performWithoutAnimation {
                     self.isApplyingTabRestore = true
                     self.rebuildBar1TabViews()
-                    self.restoreBar1TabSidebarState(snap.sidebarVisible, search: snap.searchSidebarVisible)
+                    self.pagesSidebar.searchQuery = snap.searchSidebarQuery
+                                self.restoreBar1TabSidebarState(snap.sidebarVisible, search: snap.searchSidebarVisible)
                     self.applyBar1TabState(snap)
                     self.restoreBar1TabToolOverlays(from: snap)
                     self.isApplyingTabRestore = false
@@ -37864,6 +38010,7 @@ extension NotebookView: UITextViewDelegate {
             zoom: 1.0,
             sidebarVisible: false,
             searchSidebarVisible: false,
+            searchSidebarQuery: "",
             isZoomViewActive: false,
             zoomViewState: ZoomViewState(),
             hasZoomViewBeenActivated: false,
@@ -37968,12 +38115,37 @@ extension NotebookView: UITextViewDelegate {
             }
         }
         CATransaction.flush()
+        // V216 (#1): dreht der Spinner länger als 3 s → Lade-Fenster wie beim Export.
+        if globalLoadingOverlayCount == 1 {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.isGlobalLoadingOverlayActive else { return }
+                let win = LoadingStatusWindowView(frame: self.bounds,
+                                                  title: "Wird geladen…",
+                                                  showsCloseButton: false)
+                win.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                win.alpha = 0
+                self.addSubview(win)
+                self.bringSubviewToFront(win)
+                win.beginSweeping()
+                UIView.animate(withDuration: 0.2) { win.alpha = 1 }
+                self.loadingStatusWindow = win
+            }
+            loadingStatusWindowWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+        }
     }
 
     func endGlobalLoadingOverlay() {
         globalLoadingOverlayCount = max(0, globalLoadingOverlayCount - 1)
         if globalLoadingOverlayCount == 0 {
             isGlobalLoadingOverlayActive = false
+            // V216 (#1): Lade-Fenster wieder einholen.
+            loadingStatusWindowWork?.cancel()
+            loadingStatusWindowWork = nil
+            if let win = loadingStatusWindow {
+                loadingStatusWindow = nil
+                win.dismissView()
+            }
             if !isSwitchingBar1Tab {
                 UIView.performWithoutAnimation {
                     hideTabSwitchBlocker()
@@ -38171,6 +38343,7 @@ extension NotebookView: UITextViewDelegate {
                 snap.zoom = zoom
                 snap.sidebarVisible = isSidebarOpen
             snap.searchSidebarVisible = isSidebarOpen && sidebarContentMode == .search
+            snap.searchSidebarQuery = pagesSidebar.searchQuery
                 snap.isRulerVisible = isRulerVisible
                 snap.isZoomViewActive = isZoomViewActive
                 existingByDoc[item.documentID] = snap
@@ -38389,6 +38562,7 @@ extension NotebookView: UITextViewDelegate {
         bar1Tabs[idx].zoom = zoom
         bar1Tabs[idx].sidebarVisible = isSidebarOpen
         bar1Tabs[idx].searchSidebarVisible = isSidebarOpen && sidebarContentMode == .search
+        bar1Tabs[idx].searchSidebarQuery = pagesSidebar.searchQuery
         // V185 (#10): Persist independent per-tab Zoom View and Ruler states.
         bar1Tabs[idx].isZoomViewActive = isZoomViewActive
         bar1Tabs[idx].zoomViewState = zoomViewState
@@ -38637,11 +38811,14 @@ extension NotebookView: UITextViewDelegate {
         saveActiveBar1TabState()
         let targetID = bar1Tabs[targetIndex].id
         let targetDocID = bar1Tabs[targetIndex].documentID
-        // V195 (#15): Never trust an in-memory page array the store has not confirmed as the
-        // document's complete page set — a lazily restored tab carries only a placeholder sheet.
+        // V195 (#15): Never trust an in-memory page array the store has not confirmed …
+        // V216 (#2): „klicke zurück auf den anderen Tab, auf einmal ist das komplette
+        // Dokument leer" — die alte Bedingung (`arePagesFullyLoaded`) ersetzte echte
+        // In-Memory-Seiten (mit frischen Strichen!) durch Platten-Stubs. Die
+        // Placeholder-Vorsicht von V195 hängt inzwischen an `hasLoadedPages` allein
+        // (`saveActiveBar1TabState` setzt es nie wieder für Placeholders).
         let alreadyLoaded = bar1Tabs[targetIndex].hasLoadedPages
             && !bar1Tabs[targetIndex].pages.isEmpty
-            && DocumentLibraryStore.shared.arePagesFullyLoaded(targetDocID)
         let cachedPages = bar1Tabs[targetIndex].pages
 
         UIView.performWithoutAnimation {
@@ -38683,6 +38860,7 @@ extension NotebookView: UITextViewDelegate {
                 self.isApplyingTabRestore = true
                 self.restoreBar1TabSidebarState(target.sidebarVisible, search: target.searchSidebarVisible)
                 self.applyBar1TabState(target)
+                self.scheduleStubFillRetries()
                 self.restoreBar1TabToolOverlays(from: target)
                 if !target.hasCustomViewport {
                     self.snapToFullyZoomedOutPage(target.activePageIndex)
@@ -38828,6 +39006,7 @@ extension NotebookView: UITextViewDelegate {
                         if self.activeBar1TabID == tID {
                             UIView.performWithoutAnimation {
                                 self.isApplyingTabRestore = true
+                                self.pagesSidebar.searchQuery = snap.searchSidebarQuery
                                 self.restoreBar1TabSidebarState(snap.sidebarVisible, search: snap.searchSidebarVisible)
                                 self.applyBar1TabState(snap)
                                 self.restoreBar1TabToolOverlays(from: snap)
@@ -39387,13 +39566,26 @@ private final class Bar1TabControl: UIControl {
 }
 
 private final class NotebookTextView: UITextView {
+    // V216 (#4): „Gedrückthalten: Option einsetzen ausgegraut … Apple einsetzen Auswahl
+    // kam nicht … Tastatur-Einsetzen passierte auch nichts" — `canPerformAction` lieferte
+    // pauschal `false` und blockierte JEDE Bearbeiten-Aktion. Standard-Aktionen
+    // (Einsetzen/Kopieren/Ausschneiden/…) sind wieder erlaubt.
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        false
+        switch action {
+        case #selector(paste(_:)), #selector(copy(_:)), #selector(cut(_:)),
+             #selector(select(_:)), #selector(selectAll(_:)), #selector(delete(_:)),
+             #selector(toggleBoldface(_:)), #selector(toggleItalics(_:)),
+             #selector(toggleUnderline(_:)):
+            return super.canPerformAction(action, withSender: sender)
+        default:
+            return super.canPerformAction(action, withSender: sender)
+        }
     }
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
-        builder.remove(menu: .standardEdit)
+        // V216 (#4): „Standard Bearbeiten" (Einsetzen/…) bleibt drin — nur die
+        // unnötigen Zusatzmenüs fliegen raus.
         builder.remove(menu: .lookup)
         builder.remove(menu: .share)
         builder.remove(menu: .replace)
