@@ -626,8 +626,15 @@ private final class NotebookChoiceCard: UIControl {
         titleLabel.frame = CGRect(x: 4, y: 0, width: max(20, w - 8), height: 18)
         let previewTop: CGFloat = 24
         let subH: CGFloat = 17
-        let area = CGRect(x: 6, y: previewTop, width: max(24, w - 12),
-                          height: max(30, h - previewTop - subH - 8))
+        // V218 (#14): „der Umschlag ist viel zu riesig und das Papier ist viel zu
+        // tief" — die Vorschau wird auf eine gemeinsame Maximalhöhe GEDECKELT und in
+        // der Fläche höhenmittig gelegt (Umschlag dominiert nicht mehr, Papier
+        // versinkt nicht mehr unten).
+        let rawArea = CGRect(x: 6, y: previewTop, width: max(24, w - 12),
+                             height: max(30, h - previewTop - subH - 8))
+        let capH = min(rawArea.height, 152)
+        let area = CGRect(x: rawArea.minX, y: round(rawArea.midY - capH * 0.5),
+                          width: rawArea.width, height: capH)
         if let sz = previewImage.image?.size, sz.width > 0, sz.height > 0 {
             let ratio = sz.width / sz.height
             var fw = area.width

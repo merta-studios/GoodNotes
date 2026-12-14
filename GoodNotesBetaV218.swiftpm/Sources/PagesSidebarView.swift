@@ -122,9 +122,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         didSet {
             guard showingSearchPlaceholder != oldValue else { return }
             titleLabel.text = showingSearchPlaceholder ? "Dokument durchsuchen" : "Seiten"
-            // V216 (G7): im Such-Modus zeigt die Leiste die TREFFER (Grid sichtbar,
-            // gefiltert) und OBEN eine echte Suchleiste statt „Alle Seiten"/„Auswählen".
-            gridScrollView.isHidden = false
+            // V218 (#17): „Klick öffnet Seiten+irgendwas statt Dokument durchsuchen" —
+            // im Such-Modus zeigt die Leiste NUR die EIGENE Trefferliste (kein
+            // Kartenraster, keine Gliederung) — deutlich unterscheidbar von „Seiten".
+            gridScrollView.isHidden = showingSearchPlaceholder
+            searchResultsScroll.isHidden = !showingSearchPlaceholder
             controlsRow.isHidden = showingSearchPlaceholder
             searchInputField.isHidden = !showingSearchPlaceholder
             if showingSearchPlaceholder {
@@ -178,6 +180,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     // V216 (G7): echte Dokument-Suche — Suchfeld in der Such-Seitenleiste („der Punkt
     // soll halt nicht leer sein") + Filter über den Seiteninhalt.
     private let searchInputField = UITextField()
+    // V218 (#17): „es soll sich deutlich unterscheiden" — die Suche ist EIGENES
+    // Listen-Design (Trefferzeilen), nicht das Seiten-Kartenraster + Suchfeld.
+    private let searchResultsScroll = ButtonScrollView()
+    private let searchHintLabel = UILabel()
+    private var searchResultRows: [UIView] = []
     var searchQuery: String = "" {
         didSet { if searchQuery != oldValue { applySearchFilter() } }
     }
@@ -343,6 +350,17 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         searchInputField.layer.cornerRadius = 8
         searchInputField.layer.borderWidth = 1
         searchInputField.layer.borderColor = AppTheme.border.cgColor
+        // V218 (#17): eigene Trefferliste + Hinweiszeile (deutlich unterscheidbar).
+        searchResultsScroll.backgroundColor = .clear
+        searchResultsScroll.alwaysBounceVertical = true
+        searchResultsScroll.isHidden = true
+        pagesBodyContainer.addSubview(searchResultsScroll)
+        searchHintLabel.font = AppTheme.futuraMedium(12.5)
+        searchHintLabel.textColor = .secondaryLabel
+        searchHintLabel.textAlignment = .center
+        searchHintLabel.numberOfLines = 2
+        searchHintLabel.isHidden = true
+        pagesBodyContainer.addSubview(searchHintLabel)
         searchInputField.leftViewMode = .always
         let magWrap = UIView(frame: CGRect(x: 0, y: 0, width: 30, height: 28))
         let mag = UIImageView(image: UIImage(systemName: "magnifyingglass"))
@@ -625,7 +643,80 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             displayedModelIndices = nextVisible
             rebuildCards()
         }
+        if showingSearchPlaceholder {
+            rebuildSearchResults()
+        }
         setNeedsLayout()
+    }
+
+    /// V218 (#17): Trefferliste — EIGENES Design (Zeilen statt Karten), damit die
+    // Suche nie wie die Seitenleiste aussieht („Unterschied viel viel besser").
+    private func rebuildSearchResults() {
+        for v in searchResultRows { v.removeFromSuperview() }
+        searchResultRows.removeAll()
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else {
+            searchHintLabel.text = "Tippe oben, um das Dokument zu durchsuchen."
+            searchHintLabel.isHidden = false
+            searchResultsScroll.contentSize = .zero
+            return
+        }
+        let matches = computeDisplayedModelIndices()
+        guard !matches.isEmpty else {
+            searchHintLabel.text = "Keine Treffer für „\(q)“."
+            searchHintLabel.isHidden = false
+            searchResultsScroll.contentSize = .zero
+            return
+        }
+        searchHintLabel.isHidden = true
+        let rowH: CGFloat = 56
+        let pad: CGFloat = 12
+        var y: CGFloat = 4
+        for idx in matches {
+            let row = UIControl()
+            row.tag = idx
+            row.backgroundColor = UIColor.secondarySystemFill.withAlphaComponent(0.55)
+            row.layer.cornerRadius = 12
+            row.layer.cornerCurve = .continuous
+            row.addTarget(self, action: #selector(searchRowTapped(_:)), for: .touchUpInside)
+            // Treffer-Text (erster sichtbarer Textinhalt) oder Seitenname.
+            let summary = pageSummaries[idx]
+            var matchText = summary.outlineTitle ?? ""
+            if matchText.isEmpty {
+                for s in summary.strokes {
+                    let t = s.textData?.text ?? ""
+                    if !t.isEmpty {
+                        matchText = String(t.prefix(72))
+                        break
+                    }
+                }
+            }
+            if matchText.isEmpty { matchText = "Seite \(idx + 1)" }
+            let tl = UILabel()
+            tl.text = matchText
+            tl.font = AppTheme.futuraDemi(13.5)
+            tl.textColor = AppTheme.ink
+            tl.lineBreakMode = .byTruncatingTail
+            tl.isUserInteractionEnabled = false
+            row.addSubview(tl)
+            let sub = UILabel()
+            sub.text = "Seite \(idx + 1)"
+            sub.font = AppTheme.futuraMedium(11)
+            sub.textColor = .secondaryLabel
+            sub.isUserInteractionEnabled = false
+            row.addSubview(sub)
+            row.frame = CGRect(x: pad, y: y, width: max(80, bounds.width - pad * 2), height: rowH - 8)
+            tl.frame = CGRect(x: 12, y: 8, width: row.frame.width - 24, height: 20)
+            sub.frame = CGRect(x: 12, y: 30, width: row.frame.width - 24, height: 16)
+            searchResultsScroll.addSubview(row)
+            searchResultRows.append(row)
+            y += rowH
+        }
+        searchResultsScroll.contentSize = CGSize(width: bounds.width, height: y + 8)
+    }
+
+    @objc private func searchRowTapped(_ sender: UIControl) {
+        onSelectPage?(sender.tag)
     }
 
     @objc private func searchFieldChanged(_ sender: UITextField) {
@@ -1648,6 +1739,20 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
 
         let gridTop: CGFloat = selecting ? 0 : (controlsY + visibleControlsH + 4)
         gridScrollView.frame = CGRect(x: 0, y: gridTop, width: localBody.width, height: max(1, localBody.height - gridTop))
+        // V218 (#17): Ergebnisliste nimmt im Such-Modus den Body-Bereich ein.
+        searchResultsScroll.frame = gridScrollView.frame
+        searchHintLabel.frame = CGRect(x: pad + 8, y: gridScrollView.frame.midY - 30,
+                                       width: max(60, localBody.width - (pad + 8) * 2), height: 60)
+        for (i, row) in searchResultRows.enumerated() {
+            row.frame = CGRect(x: pad, y: 4 + CGFloat(i) * 56,
+                               width: max(80, localBody.width - pad * 2), height: 48)
+            if let tl = row.subviews.first as? UILabel {
+                tl.frame = CGRect(x: 12, y: 8, width: row.frame.width - 24, height: 20)
+            }
+            if row.subviews.count > 1, let sub = row.subviews[1] as? UILabel {
+                sub.frame = CGRect(x: 12, y: 30, width: row.frame.width - 24, height: 16)
+            }
+        }
         emptyStateLabel.frame = CGRect(x: pad + 8, y: gridScrollView.frame.midY - 24,
                                        width: max(80, w - (pad + 8) * 2), height: 48)
         outlineEmptyLabel.frame = CGRect(x: pad + 8, y: localBody.midY - 24,

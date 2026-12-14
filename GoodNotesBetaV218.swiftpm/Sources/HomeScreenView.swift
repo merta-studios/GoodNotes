@@ -3452,6 +3452,9 @@ final class ImportModalOverlayView: UIView {
     private let importButton = UIButton(type: .system)
     private var importButtonShown = false
     private var importInFlight = false
+    // V218 (#4): echter Import-Abbruch (rotes Kreuz des Lade-Fensters).
+    var importCancelled = false
+    private let importBlockerView = UIView()
     private var shareURL: URL?
     /// Ausführung: (shareURL, Ziel-Dokument (nil = aktuelles), alsBild, Position).
     var onImportRequest: ((URL, UUID?, Bool, PageInsertPosition) -> Void)?
@@ -3719,12 +3722,10 @@ final class ImportModalOverlayView: UIView {
         }
         updateImportSelectionChrome()
         updateImportButtonVisibility(commitLayout: false)
-        // V212 (#3a): „die Typen Auswahl ist immer noch leicht verzögert und ruckelnd" —
-        // die Auswahl-Optik kommt SOFORT im selben Event (kein Verzug); nur die schwere
-        // Baum-Arbeit läuft im nächsten Runloop-Tick (kein Ruckeln im Tap), das Layout
-        // wächst animiert. Und V212 (#3c): „wählt man Dokument auswählen … soll es
-        // automatisch scrollen" — sanft hoch, bis der Schritt-2-Titel oben sitzt.
-        updateStep2(scrollToTitle: true)
+        // V212 (#3a): die Auswahl-Optik kommt SOFORT im selben Event; die Baum-Arbeit
+        // läuft im nächsten Runloop-Tick. V218 (#8): „wenn man dort den ersten typ
+        // eines import fensters tippt rutscht das komisch weg" — KEIN Auto-Scroll mehr.
+        updateStep2(scrollToTitle: false)
     }
 
     // MARK: - V208 (#7): Schritt 2
@@ -3746,10 +3747,8 @@ final class ImportModalOverlayView: UIView {
         positionLastButton.isSelectedMode = false
         setStep3Visible(sender === insertAsPageButton)
         updateImportSelectionChrome()
-        // V211 (#3c): sanft hochscrollen — V216 (G2): nur bei echtem Wechsel.
-        if !alreadySelected {
-            scrollToStep2Title(animated: true)
-        }
+        // V218 (#8): KEIN Scroll bei Typ-Taps (auch nicht beim ersten — „rutscht
+        // das komisch weg"). Nur der Zustand wechselt.
         // V213 (#3e): bei „Als Bild einfügen" erscheint der Import-Button SOFORT fest
         // unten (kein Scroll-Rahmen), sonst erst nach Positionswahl/Dokumentwahl.
         updateImportButtonVisibility()
@@ -4183,14 +4182,15 @@ final class ImportModalOverlayView: UIView {
             win.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             win.alpha = 0
             win.onClose = { [weak self] in
-                // Import abbrechen: Fenster schließen + verwerfen.
+                // V218 (#4): „der rote Kreuz Button muss klappen" — WIRKLICH abbrechen:
+                // Abbruch-Flag für die Import-Loop, Fenster weg, Modal zurücksetzen.
+                self?.importCancelled = true
                 self?.importLoadingWork?.cancel()
                 if let w = self?.importLoadingWindow {
                     self?.importLoadingWindow = nil
                     w.dismissView()
                 }
                 self?.finishImport(success: false)
-                self?.onDismiss?()
             }
             self.addSubview(win)
             self.bringSubviewToFront(win)
@@ -4200,6 +4200,11 @@ final class ImportModalOverlayView: UIView {
         }
         importLoadingWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+    }
+
+    /// V218 (#4): echter Fortschritt ins Lade-Fenster („Seite x von n", echte Bar).
+    func updateImportProgress(_ fraction: Float, status: String) {
+        importLoadingWindow?.setProgress(CGFloat(fraction), status: status)
     }
 
     private func noteImportSpinnerStopped() {
@@ -4225,6 +4230,17 @@ final class ImportModalOverlayView: UIView {
         default: position = .afterCurrent
         }
         importInFlight = true
+        importCancelled = false
+        // V218 (#3): „Während dem importieren kann man andere Sachen machen" — die
+        // gesamte Fensterfläche ist bis zum Ende gesperrt (nur das Lade-Fenster bleibt).
+        importBlockerView.backgroundColor = .clear
+        importBlockerView.isHidden = false
+        importBlockerView.frame = bounds
+        if importBlockerView.superview !== self {
+            addSubview(importBlockerView)
+        }
+        bringSubviewToFront(importBlockerView)
+        if let w = importLoadingWindow { bringSubviewToFront(w) }
         importButton.isEnabled = false
         importButton.alpha = 0.55
         // „am besten den Apple Lade Spin Icon selbst anzeigt" — der große Apple-Spinner
@@ -4238,6 +4254,7 @@ final class ImportModalOverlayView: UIView {
     /// Vom Host nach abgeschlossenem Import — bei Erfolg schließt sich das Fenster weich.
     func finishImport(success: Bool) {
         importInFlight = false
+        importBlockerView.isHidden = true
         importButton.isEnabled = true
         importButton.alpha = 1
         activitySpinner.stopAnimating()
@@ -4477,17 +4494,20 @@ final class ImportModalOverlayView: UIView {
         // min()-Clamp verkleinerte die Content-Höhe (Rest unsichtbar) UND der
         // Scroll-Rahmen ging hinter den Button. Jetzt: echte Content-Höhe + Rahmen
         // endet über dem Button.
+        // V218 (#8): „welche seite dinge scrollen noch immer" — der Scroll-Rahmen
+        // SPRANG beim Erscheinen des Import-Buttons um impH+36 pt (der Inhalt
+        // »scrollte« sichtbar). Der Rahmen ist jetzt IMMER gleich hoch.
         docTreeScroll.frame = CGRect(x: 0, y: 0, width: side,
-                                     height: importButtonShown ? (side - impH - 36) : side)
+                                     height: max(120, side - impH - 36))
         docTreeScroll.contentSize = CGSize(width: side, height: contentBottom + 16)
         // V211 (#3f): „Inhalt geschrumpft … wird beim Scrollen zurückgegangen, das soll
         // nicht sein" — der Offset wandert bei geschrumpfter Höhe weich nach oben.
-        let maxOffsetY = max(0, contentBottom + 16 - side)
-        if docTreeScroll.contentOffset.y > maxOffsetY {
-            UIView.animate(withDuration: 0.22, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-                self.docTreeScroll.contentOffset = CGPoint(x: 0, y: maxOffsetY)
-            }
+        // V218 (#8): Clamp gegen die ECHTE Rahmenhöhe (der Rahmen ist jetzt konstant;
+        // vorher rechnete `side` gegen eine kleinere Scroll-Höhe = sichtbares Nachziehen).
+        let visibleH = max(120, side - impH - 36)
+        let maxOffsetY = max(0, contentBottom + 16 - visibleH)
+        if docTreeScroll.contentOffset.y > maxOffsetY + 1 {
+            docTreeScroll.contentOffset = CGPoint(x: 0, y: maxOffsetY)
         }
         // Opake Kopf-Maske: gescrollte Inhalte laufen sauber UNTER dem Titel durch.
         headerMaskView.frame = CGRect(x: 0, y: 0, width: side, height: headerH)

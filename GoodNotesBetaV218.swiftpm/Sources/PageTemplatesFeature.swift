@@ -1998,9 +1998,22 @@ final class PageTemplateBackgroundView: UIView {
                     // page's bitmap immediately — the V199 "never blank" rule kept the
                     // previously focused page's background visible while the new one
                     // decoded ("Seiten flackern mit alten, fokussierten Hintergründen").
+                    // V218 (#10): „hoch und runter scrollt flackert das" — der harte
+                    // `image = nil`-Reset erzeugte einen weißen Blitz pro Seitenwechsel.
+                    // JETZT: existiert für die NEUE Seite schon eine gecachte Variante,
+                    // wird SOFORT hart umgeschaltet (kein Flackern, kein alter Hinter-
+                    // grund); erst wenn NICHTS da ist, zeigt die Papierfarbe als ehrliche
+                    // Lücke (V200: alte Hintergründe sollen nie stehen bleiben).
                     if oldValue.importedImageID != template.importedImageID {
-                        importedImageView.image = nil
                         importedLoadedPixelWidth = 0
+                        if let best = PageTemplateImageCache.shared.bestCachedVariant(
+                            for: template.importedImageID ?? UUID()) {
+                            importedImageView.image = best
+                            importedLoadedPixelWidth = max(best.size.width * best.scale,
+                                                           best.size.height * best.scale)
+                        } else {
+                            importedImageView.image = nil
+                        }
                     }
                     importedImageView.frame = bounds
                     importedImageView.isHidden = false
@@ -2052,10 +2065,21 @@ final class PageTemplateBackgroundView: UIView {
                 }
                 return
             }
+            // V218 (#10): harter Tausch + kurzes Crossfade — „es flackert" beim
+            // Scrollen zwischen importierten Seiten war das weiße Aufflackern der
+            // Lücke zwischen `image = nil` und dem nächsten Decode.
+            let changed = self.importedImageView.image !== img
             self.importedImageView.image = img
             self.importedImageView.frame = self.bounds
             self.importedImageView.isHidden = false
             self.importedLoadedPixelWidth = max(img.size.width * img.scale, img.size.height * img.scale)
+            if changed {
+                self.importedImageView.alpha = 0.55
+                UIView.animate(withDuration: 0.14, delay: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+                    self.importedImageView.alpha = 1
+                }
+            }
         }
     }
 
