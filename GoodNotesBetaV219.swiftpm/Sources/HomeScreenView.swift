@@ -3737,10 +3737,12 @@ final class ImportModalOverlayView: UIView {
     @objc private func insertTypeTapped(_ sender: UIControl) {
         // V208 (#7c): Typ-Auswahl „Als neue Seite einfügen"/„Als Bild einfügen" — Radio.
         guard sender !== insertAsImageButton || !hasMultipleShareItems else { return }
-        // V216 (G2): „beim erneuten Anklicken eines Typs der schon ausgewählt ist soll
-        // da nichts mehr scrollen" — nur bei echtem Wechsel reagieren.
-        let alreadySelected = (sender === insertAsPageButton && insertAsPageButton.isSelectedMode)
+        // V219 (#4): Re-Tap auf den schon gewählten Typ = gar nichts („soll da nichts
+        // mehr scrollen" — der alte `alreadySelected`-Wert wurde berechnet, aber nie
+        // verwendet; jetzt wirkt der Guard wirklich).
+        let alreadySelected2 = (sender === insertAsPageButton && insertAsPageButton.isSelectedMode)
             || (sender === insertAsImageButton && insertAsImageButton.isSelectedMode)
+        if alreadySelected2 { return }
         insertAsPageButton.isSelectedMode = (sender === insertAsPageButton)
         insertAsImageButton.isSelectedMode = (sender === insertAsImageButton)
         // V211 (#3e): bei „Als neue Seite einfügen" Trennlinie + Schritt 3 „Welche
@@ -4519,7 +4521,7 @@ final class ImportModalOverlayView: UIView {
         if docTreeScroll.contentOffset.y > maxOffsetY + 1 {
             UIView.animate(withDuration: 0.2, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-                docTreeScroll.contentOffset = CGPoint(x: 0, y: maxOffsetY)
+                self.docTreeScroll.contentOffset = CGPoint(x: 0, y: maxOffsetY)
             }
         }
         // Opake Kopf-Maske: gescrollte Inhalte laufen sauber UNTER dem Titel durch.
