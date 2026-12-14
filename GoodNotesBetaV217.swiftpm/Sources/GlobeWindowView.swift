@@ -8,7 +8,7 @@ import PhotosUI
 // Z-Index: über ALLES. Harte Ausnahme: die Lasso-Bar und die Apple-Pencil-Squeeze-Bar
 // dürfen darüber liegen (sie leben in NotebookView — dokumentierte Ausnahme).
 final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDelegate,
-    UITextViewDelegate, PHPickerViewControllerDelegate {
+    UITextViewDelegate, PHPickerViewControllerDelegate, WKNavigationDelegate {
 
     static let defaultSize = CGSize(width: 360, height: 300)
     private static let minSize = CGSize(width: 220, height: 170)
@@ -22,6 +22,33 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// V211 (#5): Feld-Tap → überblendete, erstmal LEERE Detail-Seite mit Rück-Button
     /// oben links (Design wie der ✕-Button, KEIN Liquid Glass).
     private let detailView = UIView()
+    // V217 (Web): eigener Mini-Browser im Web-Bereich — WKWebView + Adressleiste,
+    // die Website ist komplett benutzbar (Login, Cookies, Medien).
+    private let browserBackButton = UIButton(type: .system)
+    private let browserForwardButton = UIButton(type: .system)
+    private let browserAddressField = UITextField()
+    private let browserGoButton = UIButton(type: .system)
+    private let browserReloadButton = UIButton(type: .system)
+    private let browserWebView = WKWebView(frame: .zero, configuration: {
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        return cfg
+    }())
+    private let browserProgress = UIProgressView(progressViewStyle: .bar)
+    private var browserProgressObservation: NSKeyValueObservation?
+    private let browserStartHTML = """
+        <!doctype html><html><head><meta name="viewport"
+        content="width=device-width, initial-scale=1"></head>
+        <body style="margin:0;display:flex;align-items:center;justify-content:center;
+        height:100vh;background:#f6f7f9;font-family:-apple-system,sans-serif;color:#3a3a3c">
+        <div style="text-align:center;padding:24px">
+        <div style="font-size:44px">🌐</div>
+        <div style="font-size:17px;font-weight:600;margin-top:10px">Web-Bereich</div>
+        <div style="font-size:13px;color:#8a8a8e;margin-top:6px">
+        Gib oben eine Adresse ein — die Website ist komplett benutzbar.</div>
+        </div></body></html>
+        """
     // V213 (#4): YouTube-Block der Detail-Seite — „Füge den Link ein, um das Video zu
     // schauen:" + Textbox + „Abspielen" + eingebetteter Player (WKWebView).
     private let videoPromptLabel = UILabel()
@@ -162,6 +189,72 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         playerView.scrollView.isScrollEnabled = false
         playerView.isHidden = true
         detailView.addSubview(playerView)
+
+        // V217 (Web): Mini-Browser — Buttons im App-Design (klar, eckig, weißer Rand).
+        for btn in [browserBackButton, browserForwardButton, browserGoButton, browserReloadButton] {
+            btn.backgroundColor = .clear
+            btn.layer.cornerRadius = 0
+            btn.layer.borderWidth = 1
+            btn.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+            btn.tintColor = UIColor.white.withAlphaComponent(0.85)
+            btn.isHidden = true
+            detailView.addSubview(btn)
+        }
+        browserBackButton.setImage(UIImage(systemName: "chevron.left",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)), for: .normal)
+        browserForwardButton.setImage(UIImage(systemName: "chevron.right",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)), for: .normal)
+        browserGoButton.setImage(UIImage(systemName: "arrow.right",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)), for: .normal)
+        browserReloadButton.setImage(UIImage(systemName: "arrow.clockwise",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)), for: .normal)
+        browserBackButton.alpha = 0.45
+        browserForwardButton.alpha = 0.45
+        browserBackButton.addTarget(self, action: #selector(browserBackTapped), for: .touchUpInside)
+        browserForwardButton.addTarget(self, action: #selector(browserForwardTapped), for: .touchUpInside)
+        browserGoButton.addTarget(self, action: #selector(browserGoTapped), for: .touchUpInside)
+        browserReloadButton.addTarget(self, action: #selector(browserReloadTapped), for: .touchUpInside)
+
+        browserAddressField.backgroundColor = .clear
+        browserAddressField.layer.cornerRadius = 0
+        browserAddressField.layer.borderWidth = 1
+        browserAddressField.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        browserAddressField.font = UIFont.systemFont(ofSize: 13)
+        browserAddressField.textColor = .white
+        browserAddressField.keyboardType = .URL
+        browserAddressField.autocapitalizationType = .none
+        browserAddressField.autocorrectionType = .no
+        browserAddressField.returnKeyType = .go
+        browserAddressField.clearButtonMode = .whileEditing
+        browserAddressField.attributedPlaceholder = NSAttributedString(
+            string: "Adresse eingeben …",
+            attributes: [.foregroundColor: UIColor.white.withAlphaComponent(0.45)])
+        browserAddressField.leftViewMode = .always
+        let lockWrap = UIView(frame: CGRect(x: 0, y: 0, width: 28, height: 30))
+        let lockIcon = UIImageView(image: UIImage(systemName: "globe"))
+        lockIcon.tintColor = UIColor.white.withAlphaComponent(0.55)
+        lockIcon.frame = CGRect(x: 8, y: 7, width: 16, height: 16)
+        lockIcon.isUserInteractionEnabled = false
+        lockWrap.addSubview(lockIcon)
+        browserAddressField.leftView = lockWrap
+        browserAddressField.delegate = self
+        browserAddressField.isHidden = true
+        detailView.addSubview(browserAddressField)
+
+        browserProgress.progressTintColor = AppTheme.penSelection
+        browserProgress.trackTintColor = UIColor.white.withAlphaComponent(0.12)
+        browserProgress.isHidden = true
+        detailView.addSubview(browserProgress)
+
+        browserWebView.navigationDelegate = self
+        browserWebView.allowsBackForwardNavigationGestures = true
+        browserWebView.isHidden = true
+        detailView.addSubview(browserWebView)
+        browserProgressObservation = browserWebView.observe(\.estimatedProgress) { [weak self] web, _ in
+            guard let self, !self.browserWebView.isHidden else { return }
+            self.browserProgress.progress = Float(web.estimatedProgress)
+            self.browserProgress.isHidden = web.estimatedProgress >= 1.0
+        }
 
         // V216 (G3): KI-Chat-Bausteine — Design EXAKT wie Zurück/Kreuz/Resize
         // (klar, eckig, 1-pt-Rand weiß 0,22); nur „Absenden" bleibt grün.
@@ -375,6 +468,25 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         videoPromptLabel.frame = CGRect(x: pad, y: blockY, width: w - pad * 2, height: 38)
         videoLinkField.frame = CGRect(x: pad, y: blockY + 48, width: w - pad * 2, height: 38)
         playButton.frame = CGRect(x: round((w - 132) * 0.5), y: blockY + 96, width: 132, height: 36)
+        // V217 (Web): Mini-Browser-Layout — Adresszeile oben, WebView darunter.
+        if !browserWebView.isHidden {
+            let rowY: CGFloat = 52
+            let btnSide: CGFloat = 30
+            var bx: CGFloat = 16
+            browserBackButton.frame = CGRect(x: bx, y: rowY, width: btnSide, height: btnSide)
+            bx += btnSide + 6
+            browserForwardButton.frame = CGRect(x: bx, y: rowY, width: btnSide, height: btnSide)
+            bx += btnSide + 6
+            browserGoButton.frame = CGRect(x: w - 16 - btnSide, y: rowY, width: btnSide, height: btnSide)
+            browserReloadButton.frame = CGRect(x: w - 16 - btnSide * 2 - 6, y: rowY,
+                                               width: btnSide, height: btnSide)
+            browserAddressField.frame = CGRect(x: bx, y: rowY,
+                                               width: max(60, browserReloadButton.frame.minX - 6 - bx),
+                                               height: btnSide)
+            let barY = rowY + btnSide + 8
+            browserProgress.frame = CGRect(x: 16, y: barY - 3, width: w - 32, height: 3)
+            browserWebView.frame = CGRect(x: 0, y: barY, width: w, height: max(40, h - barY))
+        }
         // V216 (G3): KI-Chat-Layout — Box unten, Plus links, Absenden links neben dem
         // Resize-Greifer, „Wie kann ich dir helfen?" zentral, „Chats:"-Seite von links.
         if !chatInputTextView.isHidden {
@@ -501,7 +613,70 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         textField.resignFirstResponder()
+        // V217 (Web): Return in der Adressleiste lädt die Seite.
+        if textField === browserAddressField {
+            browserLoadFromAddressField()
+        }
         return true
+    }
+
+    // MARK: - V217 (Web): Mini-Browser-Aktionen
+
+    private func browserLoadFromAddressField() {
+        var text = (browserAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if !text.contains("://") {
+            text = "https://" + text
+        }
+        guard let url = URL(string: text) else { return }
+        browserWebView.load(URLRequest(url: url))
+    }
+
+    @objc private func browserGoTapped() {
+        browserLoadFromAddressField()
+    }
+
+    @objc private func browserReloadTapped() {
+        if browserWebView.url != nil {
+            browserWebView.reload()
+        } else {
+            browserLoadFromAddressField()
+        }
+    }
+
+    @objc private func browserBackTapped() {
+        if browserWebView.canGoBack {
+            browserWebView.goBack()
+        }
+    }
+
+    @objc private func browserForwardTapped() {
+        if browserWebView.canGoForward {
+            browserWebView.goForward()
+        }
+    }
+
+    // MARK: - V217 (Web): Navigation-Status
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === browserWebView else { return }
+        browserAddressField.text = webView.url?.absoluteString
+        browserProgress.isHidden = true
+        browserBackButton.isEnabled = webView.canGoBack
+        browserForwardButton.isEnabled = webView.canGoForward
+        browserBackButton.alpha = webView.canGoBack ? 1 : 0.45
+        browserForwardButton.alpha = webView.canGoForward ? 1 : 0.45
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard webView === browserWebView else { return }
+        browserProgress.progress = 0
+        browserProgress.isHidden = false
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard webView === browserWebView else { return }
+        browserProgress.isHidden = true
     }
 
     // MARK: - Detail-Seite (V211 #5): Überblenden + Zurück
@@ -674,6 +849,18 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         videoPromptLabel.isHidden = !isVideo
         videoLinkField.isHidden = !isVideo
         playButton.isHidden = !isVideo
+        // V217 (Web): eigener Mini-Browser mit Adressleiste.
+        let isWeb = (title == "Web")
+        browserBackButton.isHidden = !isWeb
+        browserForwardButton.isHidden = !isWeb
+        browserAddressField.isHidden = !isWeb
+        browserGoButton.isHidden = !isWeb
+        browserReloadButton.isHidden = !isWeb
+        browserWebView.isHidden = !isWeb
+        browserProgress.isHidden = true
+        if isWeb, browserWebView.url == nil {
+            browserWebView.loadHTMLString(browserStartHTML, baseURL: nil)
+        }
         // V215 (#3): „KI-Assistent" bekommt unten die Chat-TextBox wie bei YouTube.
         let isChat = (title == "KI-Assistent")
         chatMenuButton.isHidden = !isChat

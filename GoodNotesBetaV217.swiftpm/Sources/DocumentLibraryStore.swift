@@ -1303,13 +1303,17 @@ final class DocumentLibraryStore: @unchecked Sendable {
         // That keeps newly drawn ink safe without ever risking a manifest/delete on a document
         // whose full page list this process has not seen.
         // V195 (#15): If this document already HAS content on disk but its pages were never read
-        // into this process, the in-memory array is not the document — it is the placeholder sheet
-        // shown while loading. Writing it would create a bogus page file and could confuse the
-        // next load, so the save is refused (there is nothing real to persist at this point).
+        // into this process, the in-memory array is the placeholder/stub sheet shown while loading.
+        // V217 (Speicher-Audit): die alte harte REFUSAL hat GENAU den Fall verworfen, in dem
+        // Nutzer-Inhalt existiert („Muss sofort nach dem Zeichnen speichern"): Wer während des
+        // Ladens zeichnete, dessen Striche wurden nie geschrieben. Stattdessen gilt jetzt das
+        // Downgrade (per-Page, kein Manifest-Rewrite, kein Orphan-Sweep) + die bestehenden
+        // Schutzmechanismen: `unloadedPageIDs`-Skip (kein Stub überschreibt je eine echte
+        // Seite), `.bak`-Backups vor jedem Seiten-Write und die Manifest-Gate
+        // (`completePageSet`) — „new ink is never at risk".
         if !arePagesFullyLoaded(documentID), documentHasPersistedContent(documentID) {
-            NSLog("[DocumentLibraryStore] REFUSED save for %@ — pages not loaded, placeholder snapshot.",
+            NSLog("[DocumentLibraryStore] Save for %@ during load -> per-page downgrade (user ink preserved).",
                   documentID.uuidString)
-            return
         }
         let effectiveDirty: Set<UUID>?
         if dirtyPageIDs == nil, !arePagesFullyLoaded(documentID) {
