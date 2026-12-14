@@ -10585,7 +10585,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     } else {
                         host.text = clipText
                     }
-                    host.sendActions(for: .editingChanged)
+                    // UITextView hat kein sendActions — Delegate direkt benachrichtigen.
+                    textViewDidChange(host)
                 }
                 return
             }

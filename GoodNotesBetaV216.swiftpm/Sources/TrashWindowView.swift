@@ -256,7 +256,7 @@ final class TrashWindowView: UIView {
             selectedIDs = []
         } else {
             // Kapsel-Tap: alle auswählen / abwählen umschalten.
-            let all = Set(entryOrder)
+            let all = Set(entryOrder) // (Menge für den Vergleich)
             if selectedIDs.count == all.count {
                 selectedIDs = []
             } else {
@@ -282,7 +282,6 @@ final class TrashWindowView: UIView {
         // V216 (G4): „Auswählen" rechts + schmal → verformt sich beim Tap zu einer
         // Liquid-Glass-Kapsel mit grünem Hacken-Button (wie im Home-Bildschirm).
         doneButton.isHidden = true
-        let all = Set(entryOrder)
         selectButton.setTitle(!selectionMode
                               ? "Auswählen"
                               : "Auswahl \(selectedIDs.count)",
