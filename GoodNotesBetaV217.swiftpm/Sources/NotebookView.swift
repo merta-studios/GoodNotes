@@ -28777,6 +28777,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     }
                 }
             }
+            // V217 (Speicher-Audit): „Muss sofort nach dem Zeichnen speichern" —
+            // expliziter Auto-Save direkt am beendeten Strich (Debounce 0,16 s),
+            // zusätzlich zum Idle-Trigger in `updateHistoryButtons`.
+            if endedTool != .lasso, pages.indices.contains(activePageIndex) {
+                scheduleAutoSave(dirtyPageIDs: [pages[activePageIndex].id], structural: false)
+            }
             if fingers.isEmpty && !recognizerPinching && endedTool != .lasso {
                 updatePencilKitSurfaceGeometry()
             }
@@ -37691,7 +37697,8 @@ extension NotebookView: UITextViewDelegate {
             guard let self else { return }
             if let curIdx = self.bar1Tabs.firstIndex(where: { $0.id == targetID }) {
                 let docRev = DocumentLibraryStore.shared.document(withID: docID)?.contentRevision ?? 1
-                self.bar1Tabs[curIdx].pages = loaded
+                self.bar1Tabs[curIdx].pages = self.mergeUserStrokes(from: self.bar1Tabs[curIdx].pages,
+                                                                   into: loaded)
                 self.bar1Tabs[curIdx].hasLoadedPages = true
                 // V193 (#15): pages are now real -> auto-save is allowed again for this document.
                 DocumentLibraryStore.shared.markDocumentPagesLoaded(docID)
@@ -37857,6 +37864,39 @@ extension NotebookView: UITextViewDelegate {
     /// V197 (#5): swaps a freshly loaded page's content in. Ink the user drew on the stub before
     /// it arrived stays ON TOP of the loaded content, and such merges are re-marked dirty so the
     /// combined page is persisted.
+    /// V217 (Speicher-Audit): frisch geladene Seiten MIT evtl. parallel gezeichneten
+    /// Nutzer-Strichen zusammenführen — die blinde `pages = loaded`-Zuweisung ließ
+    /// während des Ladens gezeichnete Striche verschwinden („mitten im Unterricht alles
+    /// weg"). Merge per Seiten-ID; Striche von Platzhalter-Seiten (noch keine echten IDs)
+    /// landen index-korrespondierend auf der neuen Seite.
+    private func mergeUserStrokes(from oldPages: [NotebookPage], into loaded: [NotebookPage]) -> [NotebookPage] {
+        guard !oldPages.isEmpty, !loaded.isEmpty else { return loaded }
+        var result = loaded
+        var consumed = Set<Int>()
+        for i in result.indices {
+            if let oldIdx = oldPages.firstIndex(where: { $0.id == result[i].id }) {
+                consumed.insert(oldIdx)
+                let old = oldPages[oldIdx]
+                guard !old.strokes.isEmpty else { continue }
+                let known = Set(result[i].strokes.map { $0.id })
+                let extras = old.strokes.filter { !known.contains($0.id) }
+                if !extras.isEmpty {
+                    result[i].strokes.append(contentsOf: extras)
+                }
+            }
+        }
+        // Platzhalter-Seiten ohne ID-Match: Striche index-korrespondierend retten.
+        for (oi, old) in oldPages.enumerated() where !consumed.contains(oi) && !old.strokes.isEmpty {
+            let target = min(oi, result.count - 1)
+            let known = Set(result[target].strokes.map { $0.id })
+            let extras = old.strokes.filter { !known.contains($0.id) }
+            if !extras.isEmpty {
+                result[target].strokes.append(contentsOf: extras)
+            }
+        }
+        return result
+    }
+
     private func adoptLazilyLoadedPage(_ loaded: NotebookPage) {
         guard let index = pages.firstIndex(where: { $0.id == loaded.id }),
               unloadedPageIDs.contains(loaded.id) else { return }
@@ -37937,7 +37977,8 @@ extension NotebookView: UITextViewDelegate {
                     onReady?()
                     return
                 }
-                self.bar1Tabs[curIdx].pages = loadedPages
+                self.bar1Tabs[curIdx].pages = self.mergeUserStrokes(from: self.bar1Tabs[curIdx].pages,
+                                                                   into: loadedPages)
                 self.bar1Tabs[curIdx].hasLoadedPages = true
                 DocumentLibraryStore.shared.markDocumentPagesLoaded(targetDocID)
                 self.bar1Tabs[curIdx].title = docMeta.name
@@ -38029,7 +38070,8 @@ extension NotebookView: UITextViewDelegate {
                 onReady?()
                 return
             }
-            self.bar1Tabs[curIdx].pages = loadedPages
+            self.bar1Tabs[curIdx].pages = self.mergeUserStrokes(from: self.bar1Tabs[curIdx].pages,
+                                                               into: loadedPages)
             self.bar1Tabs[curIdx].hasLoadedPages = true
             DocumentLibraryStore.shared.markDocumentPagesLoaded(documentID)
             self.bar1Tabs[curIdx].activePageIndex = max(0, min(loadedPages.count - 1, startPage))
@@ -38210,9 +38252,12 @@ extension NotebookView: UITextViewDelegate {
 
     /// V190 (#13): Never writes mid-stroke! Debounces dirty per-page saves on a serial background queue.
     private func scheduleAutoSave(dirtyPageIDs: Set<UUID>?, structural: Bool) {
+        // V217 (Speicher-Audit): „Muss sofort nach dem Zeichnen speichern" — die alte
+        // `hasLoadedPages`-Bedingung ließ Zeichnungen auf noch ladenden Dokumenten
+        // STILLSCHWEIGEND fallen (Pending wurde sogar geleert). Jetzt wird IMMER gepuffert;
+        // der Store schreibt per-Page mit Stub-Schutz.
         guard !isApplyingRemoteSync, !isApplyingTabRestore,
-              let activeIdx = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }),
-              bar1Tabs[activeIdx].hasLoadedPages else { return }
+              bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }) != nil else { return }
         if structural || dirtyPageIDs == nil {
             pendingAutoSaveStructural = true
         } else if let ids = dirtyPageIDs {
@@ -38231,10 +38276,10 @@ extension NotebookView: UITextViewDelegate {
         pendingAutoSaveWork?.cancel()
         pendingAutoSaveWork = nil
         guard pendingAutoSaveStructural || !pendingAutoSaveDirtyPageIDs.isEmpty else { return }
-        guard let activeIdx = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }),
-              bar1Tabs[activeIdx].hasLoadedPages else {
-            pendingAutoSaveStructural = false
-            pendingAutoSaveDirtyPageIDs.removeAll()
+        // V217 (Speicher-Audit): Pending wird NIE verworfen — die alte Version leerte die
+        // Dirty-Menge, wenn `hasLoadedPages` noch falsch war (= Zeichnungen weg). Jetzt
+        // wird trotzdem geschrieben (per-Page-Downgrade + `unloadedPageIDs`-Stub-Schutz).
+        guard let activeIdx = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }) else {
             return
         }
         let docID = bar1Tabs[activeIdx].documentID
@@ -38846,7 +38891,8 @@ extension NotebookView: UITextViewDelegate {
                 self.isSwitchingBar1Tab = false
                 return
             }
-            self.bar1Tabs[curIdx].pages = loadedPages
+            self.bar1Tabs[curIdx].pages = self.mergeUserStrokes(from: self.bar1Tabs[curIdx].pages,
+                                                               into: loadedPages)
             self.bar1Tabs[curIdx].hasLoadedPages = true
             DocumentLibraryStore.shared.markDocumentPagesLoaded(targetDocID)
             if let meta = DocumentLibraryStore.shared.document(withID: targetDocID) {
@@ -38999,7 +39045,8 @@ extension NotebookView: UITextViewDelegate {
                 ) { [weak self] loaded in
                     guard let self else { return }
                     if let ci = self.bar1Tabs.firstIndex(where: { $0.id == tID }) {
-                        self.bar1Tabs[ci].pages = loaded
+                        self.bar1Tabs[ci].pages = self.mergeUserStrokes(from: self.bar1Tabs[ci].pages,
+                                                                        into: loaded)
                         self.bar1Tabs[ci].hasLoadedPages = true
                         DocumentLibraryStore.shared.markDocumentPagesLoaded(dID)
                         let snap = self.bar1Tabs[ci]
