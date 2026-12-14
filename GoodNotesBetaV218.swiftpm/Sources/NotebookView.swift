@@ -38645,6 +38645,137 @@ extension NotebookView: UITextViewDelegate {
     }
 
 
+    private func restoreBar1TabSidebarState(_ visible: Bool, search: Bool = false) {
+        stopSidebarTransition()
+        // V215 (#10): Modus der Seitenleiste (Seiten vs. „Dokument durchsuchen")
+        // wird pro Dokument mitgespeichert und wiederhergestellt.
+        sidebarContentMode = search ? .search : .pages
+        pagesSidebar.showingSearchPlaceholder = search
+        if isSidebarOpen != visible {
+            setSidebarOpen(visible, animated: false)
+        } else {
+            syncSidebarTiles()
+        }
+    }
+
+    private func restoreBar1TabToolOverlays(from item: Bar1TabItem) {
+        // Restore Zoom View fields BEFORE showing/hiding so geometry matches saved rect & return lines.
+        zoomViewState = item.zoomViewState
+        hasZoomViewBeenActivated = item.hasZoomViewBeenActivated
+        lastReturnLineTemplateKey = item.lastReturnLineTemplateKey
+        lastReturnLineStandardMarginOffset = item.lastReturnLineStandardMarginOffset
+        returnLinesAreInStandardState = item.returnLinesAreInStandardState
+
+        // Ensure mutually exclusive overlays turn off first without animation.
+        if !item.isZoomViewActive && isZoomViewActive {
+            setZoomViewActive(false, animated: false)
+        }
+        if !item.isRulerVisible && isRulerVisible {
+            setRulerVisible(false, animated: false)
+        }
+
+        if item.isRulerVisible {
+            if !isRulerVisible {
+                setRulerVisible(true, animated: false)
+            }
+            if let savedOrigin = item.rulerOriginInHost {
+                rulerOverlay.originInHost = savedOrigin
+            }
+            rulerOverlay.angleDegrees = item.rulerAngleDegrees
+            syncRulerOverlayGeometry()
+        } else if item.isZoomViewActive {
+            let savedZoomRect = item.zoomViewState.zoomRectDoc
+            let hadBeenActivated = item.hasZoomViewBeenActivated
+            if !isZoomViewActive {
+                setZoomViewActive(true, animated: false)
+            }
+            // Preserve the tab's exact saved Zoom View rect rather than re-centering on activation.
+            if hadBeenActivated && savedZoomRect.width > 0.001 && savedZoomRect.height > 0.001 {
+                zoomViewState.zoomRectDoc = savedZoomRect
+            }
+            zoomViewState.marginPageOffset = item.zoomViewState.marginPageOffset
+            zoomViewState.rightMarginPageOffset = item.zoomViewState.rightMarginPageOffset
+            lastReturnLineTemplateKey = item.lastReturnLineTemplateKey
+            lastReturnLineStandardMarginOffset = item.lastReturnLineStandardMarginOffset
+            returnLinesAreInStandardState = item.returnLinesAreInStandardState
+            layoutZoomViewOverlays()
+            syncZoomOverviewOverlay()
+            refreshZoomViewSlice(immediate: true)
+            syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
+        }
+        refreshBar2UtilityActiveIcons()
+        syncBar2CustomToolbarState(animated: false)
+    }
+
+    private func showTabSwitchBlocker() {
+        let blocker: UIView
+        let bar1Tint: UIView
+        let dim: UIView
+        let spinner: UIActivityIndicatorView
+        if let existing = tabSwitchBlockerView,
+           let b1 = tabSwitchBar1TintView,
+           let d = tabSwitchDimView,
+           let s = tabSwitchSpinner {
+            blocker = existing
+            bar1Tint = b1
+            dim = d
+            spinner = s
+        } else {
+            blocker = UIView(frame: bounds)
+            blocker.backgroundColor = .clear
+            blocker.isUserInteractionEnabled = true
+            blocker.isMultipleTouchEnabled = true
+            blocker.isExclusiveTouch = true
+
+            // Keep Bar 1 visibly showing the immediately-selected tab while blocking all touches.
+            bar1Tint = UIView(frame: .zero)
+            bar1Tint.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+            bar1Tint.isUserInteractionEnabled = false
+            blocker.addSubview(bar1Tint)
+
+            // V191 (#9): Moderately dimmed (~0.36) viewport beneath Bar 1 while loading.
+            dim = UIView(frame: .zero)
+            dim.backgroundColor = UIColor.black.withAlphaComponent(0.36)
+            dim.isUserInteractionEnabled = true
+            blocker.addSubview(dim)
+
+            spinner = UIActivityIndicatorView(style: .large)
+            spinner.color = .white
+            spinner.hidesWhenStopped = false
+            spinner.isUserInteractionEnabled = false
+            dim.addSubview(spinner)
+
+            tabSwitchBlockerView = blocker
+            tabSwitchBar1TintView = bar1Tint
+            tabSwitchDimView = dim
+            tabSwitchSpinner = spinner
+        }
+        if blocker.superview !== self {
+            addSubview(blocker)
+        }
+        bringSubviewToFront(blocker)
+        blocker.isHidden = false
+        blocker.alpha = 1
+        layoutTabSwitchBlocker()
+        spinner.startAnimating()
+    }
+
+    private func layoutTabSwitchBlocker() {
+        guard let blocker = tabSwitchBlockerView, !blocker.isHidden else { return }
+        blocker.frame = bounds
+        let bar1H = isTopBarsHidden ? 0 : (upperGreenBaseHeight + resolvedStatusInset())
+        tabSwitchBar1TintView?.frame = CGRect(x: 0, y: 0, width: bounds.width, height: bar1H)
+        let dimRect = CGRect(x: 0, y: bar1H, width: bounds.width, height: max(0, bounds.height - bar1H))
+        tabSwitchDimView?.frame = dimRect
+        tabSwitchSpinner?.center = CGPoint(x: dimRect.width * 0.5, y: dimRect.height * 0.5)
+    }
+
+    private func hideTabSwitchBlocker() {
+        tabSwitchSpinner?.stopAnimating()
+        tabSwitchBlockerView?.isHidden = true
+        tabSwitchBlockerView?.removeFromSuperview()
+    }
+
     private func applyBar1TabState(_ item: Bar1TabItem) {
         // V197 (#3): Every document switch re-scopes the passive page render cache. Renders of
         // the previous document are purged and can never be shown on this document's pages —
