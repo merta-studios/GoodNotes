@@ -520,6 +520,14 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private let sizeRowButton = RoundedActionButton(title: "Größe", value: "A5", showsChevron: true)
     private let orientationRowButton = RoundedActionButton(title: "Ausrichtung", value: "Hochformat", showsChevron: true)
     private let colorRowButton = RoundedActionButton(title: "Papierfarbe", value: "Weiß", showsChevron: true)
+    /// V221 (#8): Umschlag-Farbreihen („Farbe 1/2/3") — je nach Cover-Template 1–3 Zeilen,
+    /// EXAKT im Stil von Größe/Ausrichtung (geteilte Properties s. `openSizeWindow`).
+    private var coverColorRowButtons: [RoundedActionButton] = []
+    private var coverColorRowDividers: [UIView] = []
+    /// V221 (#8): welcher Farb-Slot gerade sein Fenster offen hat (Toggle).
+    private var coverColorSlotOpen: Int? = nil
+    /// V221 (#8): Slot für den Apple-Farbwähler (Umschlag-Farbe 1/2/3).
+    private var coverColorPickerSlot: Int? = nil
     private let settingsDivider1 = UIView()
     private let settingsDivider2 = UIView()
     private let settingsDivider3 = UIView()
@@ -864,6 +872,24 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             row.customCornerRadius = 23
             row.clipsToBounds = true
             heroGraySection.addSubview(row)
+        }
+        // V221 (#8): Umschlag-Farbreihen („Farbe 1/2/3") — Größe/Ausrichtung-Design.
+        for i in 0..<3 {
+            let row = RoundedActionButton(title: "Farbe \(i + 1)", value: nil, showsChevron: true)
+            row.showsMenuAsPrimaryAction = false
+            row.usesFullPillCorners = false
+            row.customCornerRadius = 23
+            row.clipsToBounds = true
+            row.tag = 3100 + i
+            row.addTarget(self, action: #selector(coverColorRowTapped(_:)), for: .touchUpInside)
+            row.isHidden = true
+            heroGraySection.addSubview(row)
+            coverColorRowButtons.append(row)
+            let div = UIView()
+            div.backgroundColor = AppTheme.border
+            div.isHidden = true
+            heroGraySection.addSubview(div)
+            coverColorRowDividers.append(div)
         }
 
         // V109 (#7) / V110 (#6): `"Ohne Rand"` custom switch row (clips cleanly for 0 <-> 46 height animation)
@@ -1547,6 +1573,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     private func dismissSettingsWindow(animated: Bool) {
+        coverColorSlotOpen = nil
         guard let bubble = settingsBubble else {
             settingsBubble = nil
             activeSettingsWindow = nil
@@ -1650,6 +1677,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 self.customWidthMM = width
                 self.customHeightMM = height
                 if size == .widescreen { self.selectedOrientation = .landscape }
+                // V221 (#8): Umschlag TEILT die Größen-Properties („kopieren, Properties
+                // teilen").
+                self.syncCoverGeometryFromPageSettings()
                 self.refreshHeroAndSettings()
                 self.refreshAllCategoryPreviews()
                 self.setNeedsLayout()
@@ -1662,6 +1692,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 if abs(width - height) > 0.5 {
                     self.selectedOrientation = width > height ? .landscape : .portrait
                 }
+                // V221 (#8): Umschlag TEILT die Größen-Properties.
+                self.syncCoverGeometryFromPageSettings()
                 self.refreshHeroAndSettings()
                 self.refreshAllCategoryPreviews()
                 self.setNeedsLayout()
@@ -1697,6 +1729,93 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
     }
 
+    // MARK: - V221 (#8) Umschlag-Einstellungen (Größe/Ausrichtung geteilt + Farbe 1/2/3)
+
+    @objc private func coverColorRowTapped(_ sender: UIControl) {
+        let slot = sender.tag - 3100
+        openCoverColorWindow(slot: slot, from: sender)
+    }
+
+    private func openCoverColorWindow(slot: Int, from source: UIView) {
+        guard coverModeActive, let cover = selectedCoverItem, cover.hasEditableSettings else { return }
+        // V154 (P6): erneuter Tap auf dieselbe Zeile klappt das Fenster zu.
+        if activeSettingsWindow is TemplateCoverColorWindow, coverColorSlotOpen == slot {
+            coverColorSlotOpen = nil
+            dismissSettingsWindow(animated: true)
+            return
+        }
+        coverColorSlotOpen = slot
+        // V221 (#8): „Fenster darunter EXAKT wie Größe/Ausrichtung-Fenster" — dieselbe
+        // `presentSettingsWindow`-Sprechblase (Pen-Bubble-Shell: „aussendend wie
+        // Pen-Palette", aber ohne seitliche Auswahl/Einstellungen-Knopf/Plus).
+        presentSettingsWindow(from: source) { [weak self] hosted in
+            guard let self else {
+                return TemplateCoverColorWindow(title: "Farbe \(slot + 1)",
+                                                selectedHex: "", hosted: hosted)
+            }
+            let hex = self.selectedCoverItem?.colorHex(at: slot) ?? "316E28"
+            let window = TemplateCoverColorWindow(title: "Farbe \(slot + 1)",
+                                                  selectedHex: hex, hosted: hosted)
+            window.onSelectHex = { [weak self] newHex in
+                self?.applyCoverColor(hex: newHex, slot: slot)
+                if let win = self?.activeSettingsWindow as? TemplateCoverColorWindow {
+                    win.updateSelection(hex: newHex)
+                }
+            }
+            window.onPickCustomColor = { [weak self] in
+                self?.presentCoverColorPicker(slot: slot)
+            }
+            return window
+        }
+    }
+
+    private func applyCoverColor(hex: String, slot: Int) {
+        guard var cover = selectedCoverItem else { return }
+        cover.setColorHex(hex, at: slot)
+        selectedCoverItem = cover
+        if let win = activeSettingsWindow as? TemplateCoverColorWindow, coverColorSlotOpen == slot {
+            win.updateSelection(hex: hex.uppercased())
+        }
+        refreshCoverHero()
+        setNeedsLayout()
+    }
+
+    /// V221 (#8): „Regenbogenkreis → Apple-Farbwähler" — Standard-Picker als Popover.
+    private func presentCoverColorPicker(slot: Int) {
+        guard let presenter = resolvedPresenter else { return }
+        coverColorPickerSlot = slot
+        let picker = UIColorPickerViewController()
+        picker.supportsAlpha = false
+        picker.selectedColor = PenPalette.color(selectedCoverItem?.colorHex(at: slot) ?? "316E28")
+        picker.delegate = self
+        picker.modalPresentationStyle = .popover
+        if let pop = picker.popoverPresentationController {
+            pop.sourceView = activeSourceViewForCoverPicker ?? self
+            pop.sourceRect = (activeSourceViewForCoverPicker ?? self).bounds
+            pop.permittedArrowDirections = [.up, .down, .any]
+        }
+        presenter.present(picker, animated: true)
+    }
+
+    /// Quell-Ansicht für das Farbwähler-Popover (die aktive Farbzeile).
+    private var activeSourceViewForCoverPicker: UIView? {
+        if let slot = coverColorSlotOpen, slot < coverColorRowButtons.count {
+            return coverColorRowButtons[slot]
+        }
+        return nil
+    }
+
+    /// V221 (#8): „Größe + Ausrichtung exakt wie Papier bekommen (kopieren, Properties
+    /// teilen)" — die Umschlag-Seite TEILT die Seitengrößen-Properties.
+    private func syncCoverGeometryFromPageSettings() {
+        guard coverModeActive, var cover = selectedCoverItem else { return }
+        cover.paperSize = selectedSize
+        cover.widthMillimeters = customWidthMM
+        cover.heightMillimeters = customHeightMM
+        cover.orientation = selectedOrientation
+        selectedCoverItem = cover
+    }
+
     @objc private func openOrientationWindow() {
         guard !showsNoSettingsState else { return }
         // V154 (P6): toggle closed when this row's bubble is already open.
@@ -1723,6 +1842,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                     self.customWidthMM = d.width
                     self.customHeightMM = d.height
                 }
+                // V221 (#8): Umschlag TEILT die Größen-Properties.
+                self.syncCoverGeometryFromPageSettings()
                 self.refreshHeroAndSettings()
                 self.refreshAllCategoryPreviews()
                 self.setNeedsLayout()
@@ -1805,6 +1926,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private func presentCustomColorPicker() {
         guard let presenter = resolvedPresenter else { return }
+        coverColorPickerSlot = nil  // V221 (#8): Papier-Picker ≠ Umschlag-Slot.
         let picker = UIColorPickerViewController()
         picker.supportsAlpha = false
         picker.selectedColor = PaperHexColor.color(fromHex: customColorHex) ?? .white
@@ -1889,17 +2011,38 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     private func refreshCoverHero() {
-        showsNoSettingsState = true
+        // V221 (#8): „Umschlag-Fenster zeigt keine Einstellungen verfügbar — MUSS Größe +
+        // Ausrichtung exakt wie Papier bekommen … nur bei EIGENER Umschlagsvorlage
+        // wirklich keine" — Standard-Cover haben Größe + Ausrichtung + 1–3 Farben
+        // (s. `CoverTemplateDescriptor.hasEditableSettings`).
+        let cover = selectedCoverItem
+        showsNoSettingsState = !(cover?.hasEditableSettings ?? false)
         heroTopCaptionLabel.text = "Umschlag"
-        if let cover = selectedCoverItem {
+        if let cover {
             setHeroPreview(CoverTemplateRenderer.previewImage(
                 for: cover,
                 boundingBox: CGSize(width: 176, height: 214),
                 scale: max(2.0, traitCollection.displayScale)))
             heroBottomTypeLabel.text = cover.title
+            // V221 (#8): Farbreihen „Farbe 1/2/3" — Swatch + Hex als Wert.
+            for (i, row) in coverColorRowButtons.enumerated() {
+                let visible = i < cover.colorSlotCount
+                row.isHidden = !visible
+                coverColorRowDividers[i].isHidden = !visible
+                if visible {
+                    let hex = cover.colorHex(at: i)
+                    row.setDetailValue(hex, color: AppTheme.muted)
+                    row.setLeadingSwatch(PenPalette.color(hex))
+                    row.swatchBeforeValue = true
+                    row.isEnabled = true
+                    row.menu = nil
+                }
+            }
         } else {
             setHeroPreview(nil)
             heroBottomTypeLabel.text = "Umschlag wählen"
+            for row in coverColorRowButtons { row.isHidden = true }
+            for div in coverColorRowDividers { div.isHidden = true }
         }
         setNeedsLayout()
     }
@@ -3102,12 +3245,15 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
         // --- Upper Gray Section (Browse Mode Only) ---
         if mode == .browse {
-            // V203 (#7): covers have no paper settings — "Keine Einstellungen verfügbar."
-            let isCustomItem = showsNoSettingsState || coverModeActive
-            let showBorderless = !isCustomItem && showsBorderlessSetting
-            let showThickness = !isCustomItem && showsLineThicknessSetting
+            // V203 (#7): covers had no paper settings — "Keine Einstellungen verfügbar."
+            // V221 (#8): „MUSS Größe + Ausrichtung exakt wie Papier bekommen (kopieren,
+            // Properties teilen), darunter Farbe 1/2/3 … nur bei EIGENER Umschlagsvorlage
+            // wirklich keine" — Standard-Cover haben JETZT echte Einstellungen.
+            let isCustomItem = showsNoSettingsState
+            let showBorderless = !isCustomItem && !coverModeActive && showsBorderlessSetting
+            let showThickness = !isCustomItem && !coverModeActive && showsLineThicknessSetting
             let showSlider = showThickness && isLineThicknessSliderExpanded
-            let showCustomSize = !isCustomItem && showsCustomSizeSetting
+            let showCustomSize = !isCustomItem && !coverModeActive && showsCustomSizeSetting
             let isCompact = panelW < 520
             let rowH: CGFloat = 46
             let sliderRowH: CGFloat = 48
@@ -3115,6 +3261,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             let rowsTotalH: CGFloat
             if isCustomItem {
                 rowsTotalH = 0
+            } else if coverModeActive {
+                // V221 (#8): Größe + Ausrichtung + Farbe 1..N.
+                rowsTotalH = rowH * CGFloat(2 + (selectedCoverItem?.colorSlotCount ?? 1))
             } else {
                 rowsTotalH = rowH * 3
                     + (showBorderless ? rowH : 0)
@@ -3334,6 +3483,60 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         var cy = y
         let baseH: CGFloat = isCustomItem ? 0 : rowH
         let baseAlpha: CGFloat = isCustomItem ? 0 : 1
+
+        // V221 (#8): Umschlag-Einstellungen — Größe + Ausrichtung (EXAKT wie Papier,
+        // GETEILTE Properties) + Farbe 1..N darunter; Papier-Zeilen entfallen.
+        if coverModeActive && !isCustomItem {
+            sizeRowButton.setRestingFrame(CGRect(x: x, y: cy, width: width, height: baseH))
+            sizeRowButton.alpha = baseAlpha
+            sizeRowButton.isUserInteractionEnabled = true
+            cy += baseH
+            settingsDivider1.frame = CGRect(x: x, y: cy - 0.5, width: width, height: 1)
+            settingsDivider1.alpha = 1
+            orientationRowButton.setRestingFrame(CGRect(x: x, y: cy, width: width, height: baseH))
+            orientationRowButton.alpha = baseAlpha
+            orientationRowButton.isUserInteractionEnabled = true
+            cy += baseH
+            let slots = selectedCoverItem?.colorSlotCount ?? 0
+            for (i, row) in coverColorRowButtons.enumerated() {
+                let vis = (i < slots) ? 1.0 : 0.0
+                let h = rowH * vis
+                // Erste Farbzeile nutzt settingsDivider2, weitere eigene Trenner.
+                if i == 0 {
+                    settingsDivider2.frame = CGRect(x: x, y: cy - 0.5, width: width, height: 1)
+                    settingsDivider2.alpha = vis
+                } else {
+                    let div = coverColorRowDividers[i]
+                    div.frame = CGRect(x: x, y: cy - 0.5, width: width, height: 1)
+                    div.alpha = vis
+                }
+                coverColorRowDividers[0].alpha = 0
+                row.setRestingFrame(CGRect(x: x, y: cy, width: width, height: h))
+                row.alpha = vis
+                row.isUserInteractionEnabled = (i < slots)
+                cy += h
+            }
+            colorRowButton.alpha = 0
+            colorRowButton.isUserInteractionEnabled = false
+            settingsDivider3.alpha = 0
+            borderlessRowView.alpha = 0
+            borderlessRowView.isUserInteractionEnabled = false
+            settingsDivider4.alpha = 0
+            lineThicknessRowButton.alpha = 0
+            lineThicknessRowButton.isUserInteractionEnabled = false
+            settingsDivider5.alpha = 0
+            lineThicknessSliderContainer.alpha = 0
+            lineThicknessSliderContainer.isUserInteractionEnabled = false
+            customSizeContainer.alpha = 0
+            customSizeContainer.isUserInteractionEnabled = false
+            for div in [settingsDivider1, settingsDivider2, settingsDivider3, settingsDivider4, settingsDivider5] {
+                heroGraySection.bringSubviewToFront(div)
+            }
+            for div in coverColorRowDividers { heroGraySection.bringSubviewToFront(div) }
+            return
+        }
+        for row in coverColorRowButtons { row.alpha = 0; row.isUserInteractionEnabled = false }
+        for div in coverColorRowDividers { div.alpha = 0 }
 
         sizeRowButton.setRestingFrame(CGRect(x: x, y: cy, width: width, height: baseH))
         sizeRowButton.alpha = baseAlpha
@@ -3761,6 +3964,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                                    didSelect color: UIColor,
                                    continuously: Bool) {
         let hex = PaperHexColor.hexString(from: color)
+        // V221 (#8): Apple-Farbwähler für Umschlag-Farbe 1/2/3 (Regenbogenkreis).
+        if let slot = coverColorPickerSlot {
+            applyCoverColor(hex: hex, slot: slot)
+            return
+        }
         customColorHex = hex
         PageTemplateStore.shared.lastCustomPaperColorHex = hex
         selectedColor = .custom

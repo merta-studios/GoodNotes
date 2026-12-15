@@ -121,30 +121,16 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     var showingSearchPlaceholder: Bool = false {
         didSet {
             guard showingSearchPlaceholder != oldValue else { return }
-            titleLabel.text = showingSearchPlaceholder ? "Dokument durchsuchen" : "Seiten"
-            // V218 (#17): „Klick öffnet Seiten+irgendwas statt Dokument durchsuchen" —
-            // im Such-Modus zeigt die Leiste NUR die EIGENE Trefferliste (kein
-            // Kartenraster, keine Gliederung) — deutlich unterscheidbar von „Seiten".
-            gridScrollView.isHidden = showingSearchPlaceholder
-            searchResultsScroll.isHidden = !showingSearchPlaceholder
-            // V219 (#12): „Darstellung-Knopf bleibt … keine Suchbox-Ersatzlösung" —
-            // die Dreier-Reihe „Alle Seiten/Darstellung/Auswählen" bleibt IMMER da,
-            // das Suchfeld ist eine ZUSÄTZLICHE Zeile darüber.
-            controlsRow.isHidden = false
-            searchInputField.isHidden = !showingSearchPlaceholder
-            // V220 (#13): „Bei Lupe nur Darstellung! Sonst nichts!" — im Such-Modus
-            // verschwinden „Alle Seiten" und „Auswählen" komplett.
-            filterButton.isHidden = showingSearchPlaceholder
-            selectButton.isHidden = showingSearchPlaceholder
-            if showingSearchPlaceholder {
-                searchInputField.text = searchQuery
-            }
-            // V220 (#13): „Darstellungs-Stand speichern!" — der Darstellungs-Modus
-            // (Klein/Groß/Fenster) wird bei JEDEM Moduswechsel defensiv persistiert,
-            // damit er beim Wieder-Öffnen der Lupe/Seitenübersicht sicher erhalten bleibt.
+            // V221 (#9): „bei Lupe NUR Darstellung (KEINE Suchleiste, KEIN „Alle Seiten",
+            // KEIN „Auswählen"); Stand wird nicht gespeichert; V220-P13 griff nicht!" —
+            // ROOT CAUSE: updateModeVisibility() läuft bei JEDEM Refresh (update(),
+            // applySearchFilter) und setzte Titel („Seiten") + Kartenraster wieder
+            // sichtbar = „Lupe+Seitenleiste öffnen sich zusammen". Ab jetzt ist
+            // updateModeVisibility() die Single Source of Truth für ALLE Sichtbarkeiten
+            // des Such-Modus; dieses didSet persistiert und triggert nur noch.
             PagesDisplayMode.persisted = displayMode
             applySearchFilter()
-            sectionSegmented.isHidden = showingSearchPlaceholder
+            updateModeVisibility()
             setNeedsLayout()
         }
     }
@@ -667,7 +653,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         searchResultRows.removeAll()
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else {
-            searchHintLabel.text = "Tippe oben, um das Dokument zu durchsuchen."
+            searchHintLabel.text = "Die Suche folgt später."
             searchHintLabel.isHidden = false
             searchResultsScroll.contentSize = .zero
             return
@@ -850,15 +836,15 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let isOutline = (sectionSegmented.selectedSegmentIndex == 1)
         let selecting = isMultiSelectMode && !isOutline
 
-        titleLabel.text = isOutline ? "Gliederung" : "Seiten"
+        titleLabel.text = showingSearchPlaceholder ? "Dokument durchsuchen" : (isOutline ? "Gliederung" : "Seiten")
         titleLabel.isHidden = selecting
         titleLabel.alpha = selecting ? 0 : 1
         titleLabel.transform = .identity
         closeButton.isHidden = selecting
         closeButton.alpha = selecting ? 0 : 1
         closeButton.transform = .identity
-        sectionSegmented.isHidden = selecting
-        sectionSegmented.alpha = selecting ? 0 : 1
+        sectionSegmented.isHidden = selecting || showingSearchPlaceholder
+        sectionSegmented.alpha = (selecting || showingSearchPlaceholder) ? 0 : 1
         sectionSegmented.transform = .identity
         controlsRow.isHidden = selecting || isOutline
         controlsRow.alpha = (selecting || isOutline) ? 0 : 1
@@ -876,6 +862,27 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
 
         pagesBodyContainer.isHidden = isOutline
         outlineBodyContainer.isHidden = !isOutline
+
+        // V221 (#9): „bei Lupe NUR Darstellung! KEINE Suchleiste, KEIN „Alle Seiten",
+        // KEIN „Auswählen"!; Lupe+Seitenleiste NIE zusammen" — DER Knotenpunkt: jeder
+        // Refresh erzwingt hier den Such-Modus (NUR „Darstellung" in der Reihe, kein
+        // Suchfeld, kein Kartenraster) bzw. räumt ihn wieder ab.
+        filterButton.isHidden = showingSearchPlaceholder
+        selectButton.isHidden = showingSearchPlaceholder
+        searchInputField.isHidden = true
+        if showingSearchPlaceholder {
+            gridScrollView.isHidden = true
+            searchResultsScroll.isHidden = false
+            addPageEndTile.isHidden = true
+            addPageEndTile.alpha = 0
+            emptyStateLabel.isHidden = true
+            for card in cardViews {
+                card.setMultiSelectMode(false, animated: false)
+            }
+            updateSelectAllButtonTitle()
+            return
+        }
+        searchResultsScroll.isHidden = true
 
         if filterMode == .bookmarksOnly && displayedModelIndices.isEmpty {
             gridScrollView.isHidden = true
@@ -1726,11 +1733,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let controlsY: CGFloat = selecting ? 0 : 8
         let visibleControlsH: CGFloat = selecting ? 0 : controlsH
         applyRestingRect(controlsRow, CGRect(x: pad, y: controlsY, width: normalRowW, height: controlsH))
-        // V219 (#12): „manchmal sogar übereinander geblendet" — die Suchleiste war
-        // EXAKT auf die Dreier-Reihe gestapelt (V216-G7). Jetzt: ZUSÄTZLICHE Zeile
-        // UNTER der Reihe („Darstellung-Knopf bleibt", „keine Ersatzlösung").
-        let searchExtraH: CGFloat = showingSearchPlaceholder ? (controlsH + 6) : 0
-        applyRestingRect(searchInputField, CGRect(x: pad, y: controlsY + visibleControlsH + searchExtraH - (showingSearchPlaceholder ? controlsH : 0),
+        // V221 (#9): „KEINE Suchleiste" — das Suchfeld entfällt komplett (kein Slot).
+        let searchExtraH: CGFloat = 0
+        applyRestingRect(searchInputField, CGRect(x: pad, y: controlsY + visibleControlsH + 6,
                                                   width: normalRowW, height: controlsH))
         let gap: CGFloat = 7
         // V220 (#13): „Bei Lupe nur Darstellung!" — im Such-Modus belegt „Darstellung"

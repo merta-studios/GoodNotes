@@ -26,6 +26,9 @@ final class TrashWindowView: UIView {
     private let headerDivider = UIView()
     private let gridScroll = TrashGridScrollView()
     private let emptyLabel = UILabel()
+    /// V221 (#7): Leer-Zustand — Glyph + Erklärzeile.
+    private let emptyGlyphView = UIImageView()
+    private let emptyCaptionLabel = UILabel()
     /// Aktions-Leiste UNTEN (nur im Auswahlmodus) — 3 Aktionen MIT BLATTWERK-ICONS.
     private let selectionBar = UIView()
     private let restoreButton = UIButton(type: .system)
@@ -74,7 +77,8 @@ final class TrashWindowView: UIView {
         deselectAllButton.addTarget(self, action: #selector(deselectAllTapped), for: .touchUpInside)
         selectCheckButton.addTarget(self, action: #selector(doneTapped), for: .touchUpInside)
         selectCheckButton.backgroundColor = AppTheme.penSelection
-        selectCheckButton.layer.cornerRadius = 18
+        selectCheckButton.layer.cornerRadius = 12
+        selectCheckButton.layer.cornerCurve = .continuous
         selectCheckButton.setImage(UIImage(systemName: "checkmark",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)),
             for: .normal)
@@ -102,12 +106,24 @@ final class TrashWindowView: UIView {
         gridScroll.delaysContentTouches = false
         panelClip.addSubview(gridScroll)
 
+        // V221 (#7): Leer-Zustand wie in der App — Glyph + Headline + Erklärzeile.
+        emptyGlyphView.image = UIImage(systemName: "trash")
+        emptyGlyphView.tintColor = AppTheme.muted.withAlphaComponent(0.55)
+        emptyGlyphView.contentMode = .scaleAspectFit
+        emptyGlyphView.isHidden = true
+        panelClip.addSubview(emptyGlyphView)
         emptyLabel.text = "Der Papierkorb ist leer."
-        emptyLabel.font = AppTheme.futuraMedium(13)
-        emptyLabel.textColor = AppTheme.muted
+        emptyLabel.font = AppTheme.futuraDemi(15)
+        emptyLabel.textColor = AppTheme.ink
         emptyLabel.textAlignment = .center
         emptyLabel.isHidden = true
         panelClip.addSubview(emptyLabel)
+        emptyCaptionLabel.text = "Gelöschte Seiten und Notizbücher erscheinen hier."
+        emptyCaptionLabel.font = AppTheme.futuraMedium(12.5)
+        emptyCaptionLabel.textColor = AppTheme.muted
+        emptyCaptionLabel.textAlignment = .center
+        emptyCaptionLabel.isHidden = true
+        panelClip.addSubview(emptyCaptionLabel)
 
         selectionBar.backgroundColor = .clear
         selectionBar.isHidden = true
@@ -181,6 +197,8 @@ final class TrashWindowView: UIView {
             itemCards[doc.id] = card
         }
         emptyLabel.isHidden = !entryOrder.isEmpty
+        emptyGlyphView.isHidden = !entryOrder.isEmpty
+        emptyCaptionLabel.isHidden = !entryOrder.isEmpty
         setNeedsLayout()
         // V212 (#6): „Design und alle Animationen schrecklich" — Raster-Wechsel weich
         // einblenden statt hartem Pop.
@@ -193,41 +211,35 @@ final class TrashWindowView: UIView {
 
     // MARK: - Interaktion
 
-    /// V214 (#4): Liquid-Glass-Button-Style (`UIButton.Configuration.glass()` wie der
-    /// GlassCloseButton) mit Blattwerk-Icon (22 pt) + Titel.
+    /// V221 (#7): „Müll, überhaupt nicht zur App-Design — selbstständig tausendmal
+    /// besser gestalten" — die V214/V218-Glaskapseln sind WEG. JETZT der app-eigene
+    /// Karten-Stil wie in den anderen Fenstern (Papier/Import/Ordner-Erstellen):
+    /// abgerundetes Rechteck (12 pt, continuous), `AppTheme.surface`, Haarlinien-Rand
+    /// `AppTheme.border`, Blattwerk-Icon + einzeiliger Titel (`AppTheme.futuraMedium`),
+    /// Druck-Zustand `AppTheme.pressed` — KEIN iOS-Glass, KEINE Kapseln.
     static func applyLiquidGlass(to button: UIButton, title: String, imageName: String?,
                                  foreground: UIColor) {
         var img: UIImage? = imageName.flatMap { TrashWindowView.trashIcon($0) }
         if img == nil, let name = imageName, let sys = UIImage(systemName: name) {
-            img = sys
+            img = sys.withRenderingMode(.alwaysTemplate)
         }
-        // V218 (#13): „das hässliche 3-zeilige Textsystem weg" — kompakter, EINZEILIGER
-        // Titel (kleiner Font + enge Insets), damit alle Slots gleich breit bleiben.
-        let compact: (inout UIButton.Configuration) -> Void = { cfg in
-            cfg.title = title
-            cfg.image = img
-            cfg.imagePadding = 6
-            cfg.cornerStyle = .capsule
-            cfg.baseForegroundColor = foreground
-            cfg.titleTextAttributesTransformer = .init { incoming in
-                var out = incoming
-                out.font = AppTheme.futuraMedium(11.5)
-                return out
-            }
-            cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8)
+        var cfg = UIButton.Configuration.filled()
+        cfg.title = title
+        cfg.image = img
+        cfg.imagePadding = 7
+        cfg.cornerStyle = .fixed
+        cfg.baseForegroundColor = foreground
+        cfg.baseBackgroundColor = AppTheme.surface
+        cfg.background.cornerRadius = 12
+        cfg.background.strokeColor = AppTheme.border
+        cfg.background.strokeWidth = 1
+        cfg.titleTextAttributesTransformer = .init { incoming in
+            var out = incoming
+            out.font = AppTheme.futuraMedium(12)
+            return out
         }
-        #if compiler(>=6.0)
-        if #available(iOS 26.0, *) {
-            var glass = UIButton.Configuration.glass()
-            compact(&glass)
-            button.configuration = glass
-            return
-        }
-        #endif
-        var style = UIButton.Configuration.filled()
-        compact(&style)
-        style.baseBackgroundColor = AppTheme.surface
-        button.configuration = style
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
+        button.configuration = cfg
     }
 
     /// V214 (#4c): „Papierkorb Zustände werden beim wieder rein gehen nicht zurückgesetzt"
@@ -651,7 +663,11 @@ final class TrashWindowView: UIView {
         let gridY = headerH + 12
         gridScroll.frame = CGRect(x: 0, y: gridY, width: panelW,
                                   height: max(60, panelH - gridY))
-        emptyLabel.frame = CGRect(x: 0, y: gridY + 30, width: panelW, height: 30)
+        // V221 (#7): Leer-Zustand mittig im Rasterbereich (Glyph + Texte).
+        let emptyCenterY = gridY + max(30, (panelH - gridY) * 0.5) - 70
+        emptyGlyphView.frame = CGRect(x: (panelW - 52) * 0.5, y: emptyCenterY, width: 52, height: 52)
+        emptyLabel.frame = CGRect(x: 0, y: emptyCenterY + 62, width: panelW, height: 24)
+        emptyCaptionLabel.frame = CGRect(x: 0, y: emptyCenterY + 88, width: panelW, height: 20)
 
         // V216 (G4): Raster IMMER 4 Spalten, QUADRATISCHE Felder (kein weißer
         // Hintergrund — transparent grau, Hintergrund nur bei Hover/Klick).
@@ -683,6 +699,8 @@ final class TrashItemCard: UIControl {
     private let previewBox = UIView()
     private let previewImage = UIImageView()
     private let nameLabel = UILabel()
+    /// V221 (#7): Typ-Bildunterschrift („Seite"/„Notizbuch").
+    private let typeCaptionLabel = UILabel()
     // V215 (#5): „Ankreuzen wie typische App-Checks" — der app-typische
     // SelectionCircleBadge (wie im Papier-/Umschlag-Fenster), kein eigener Badge.
     private let checkCircle = SelectionCircleBadge()
@@ -693,6 +711,7 @@ final class TrashItemCard: UIControl {
         super.init(frame: .zero)
         commonCardSetup()
         nameLabel.text = notebook.name
+        typeCaptionLabel.text = "Notizbuch"
         DocumentLibraryStore.shared.loadThumbnail(for: notebook) { [weak self] _, img in
             self?.previewImage.image = img
         }
@@ -703,6 +722,7 @@ final class TrashItemCard: UIControl {
         super.init(frame: .zero)
         commonCardSetup()
         nameLabel.text = item.name
+        typeCaptionLabel.text = "Seite"
 
         // Vorschau asynchron rendern (Vorlage + Ink) — wie die Notizbuch-Thumbnails.
         let strokes = item.page.strokes
@@ -734,21 +754,31 @@ final class TrashItemCard: UIControl {
         highlightOverlay.alpha = 0
         highlightOverlay.isUserInteractionEnabled = false
         addSubview(highlightOverlay)
-        previewBox.backgroundColor = UIColor.black.withAlphaComponent(0.04)
-        previewBox.layer.cornerRadius = 8
+        // V221 (#7): Vorschau = app-typische Karte — `AppTheme.surface`, Haarlinien-
+        // Rand, 10 pt continuous Radius (vorher schwarzes 0.04-Grau ohne Rand).
+        previewBox.backgroundColor = AppTheme.surface
+        previewBox.layer.cornerRadius = 10
         previewBox.layer.cornerCurve = .continuous
+        previewBox.layer.borderWidth = 1
+        previewBox.layer.borderColor = AppTheme.border.cgColor
         previewBox.clipsToBounds = true
         previewBox.isUserInteractionEnabled = false
         addSubview(previewBox)
         previewImage.contentMode = .scaleAspectFill
         previewImage.clipsToBounds = true
         previewBox.addSubview(previewImage)
-        nameLabel.font = AppTheme.futuraMedium(11)
+        nameLabel.font = AppTheme.futuraMedium(11.5)
         nameLabel.textColor = AppTheme.ink
         nameLabel.textAlignment = .center
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.numberOfLines = 1
         addSubview(nameLabel)
+        // V221 (#7): Typ-Bildunterschrift („Seite"/„Notizbuch") in `AppTheme.muted`.
+        typeCaptionLabel.font = AppTheme.futuraMedium(10)
+        typeCaptionLabel.textColor = AppTheme.muted
+        typeCaptionLabel.textAlignment = .center
+        typeCaptionLabel.numberOfLines = 1
+        addSubview(typeCaptionLabel)
         checkCircle.isHidden = true
         // V211 (#6): Badge/Label fangen KEINE Touches ab („kann man nicht anklicken").
         checkCircle.isUserInteractionEnabled = false
@@ -762,6 +792,9 @@ final class TrashItemCard: UIControl {
         // V215 (#5): app-typischer Check — SelectionCircleBadge wie im Papierfenster.
         checkCircle.isHidden = !visible
         checkCircle.isSelected = selected
+        // V221 (#7): Auswahl = grüner Ring um die Vorschau (app-typischer Auswahl-Look).
+        previewBox.layer.borderWidth = selected ? 2.5 : 1
+        previewBox.layer.borderColor = (selected ? AppTheme.penSelection : AppTheme.border).cgColor
     }
 
     @objc private func tapped() {
@@ -791,8 +824,9 @@ final class TrashItemCard: UIControl {
         previewBox.frame = CGRect(x: floor((bounds.width - boxW) * 0.5), y: 8,
                                   width: boxW, height: boxH)
         previewImage.frame = previewBox.bounds
-        nameLabel.frame = CGRect(x: 4, y: 8 + boxH + 6,
-                                 width: bounds.width - 8, height: bounds.height - (14 + boxH))
+        let nameY = 8 + boxH + 5
+        nameLabel.frame = CGRect(x: 4, y: nameY, width: bounds.width - 8, height: 15)
+        typeCaptionLabel.frame = CGRect(x: 4, y: nameY + 15, width: bounds.width - 8, height: 12)
     }
 }
 
