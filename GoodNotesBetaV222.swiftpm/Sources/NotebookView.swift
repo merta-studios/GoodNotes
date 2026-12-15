@@ -115,6 +115,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // The opener wins the hit test while its window is open. A bubble can
     // overlap the same button (especially in the first layout after launch).
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        // V222 (#2): „Wegklick … sollte die Lasso-Auswahl so ändern, dass man nur noch
+        // das Textfeld bearbeitet und nicht mehr den Text darin. Doch bearbeite ich
+        // gerade den Text darin und klicke dann Sachen an oder ziehe zum Beispiel in
+        // bar eins oder in bar zwei oder sonstiges, da sollte es auch passieren und
+        // passiert aktuell nicht." — JEDE Interaktion AUSSERHALB der Text-Bearbeitungs-
+        // Oberfläche (Editor + Text-Dock/Bar 3) commitet die Eingabe und wechselt in
+        // den Textfeld-Bearbeiten-Modus (.textBoxEdit = nur die Box, nicht der Text).
+        // HitTest ist der zentrale Chokepoint für ALLE Button-Taps, Bar-Züge usw.;
+        // der Guard macht Wiederholungen unschädlich (nach dem Commit ist die ID nil).
+        if event != nil, editingTextStrokeID != nil {
+            func insideChrome(_ v: UIView) -> Bool {
+                guard !v.isHidden, v.alpha > 0.01 else { return false }
+                return v.convert(v.bounds, to: self).insetBy(dx: -6, dy: -6).contains(point)
+            }
+            if !insideChrome(textEditorContainer) && !insideChrome(textDock) {
+                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+            }
+        }
         // V215 (#1): „wieso kann man während man die scroll bar zieht andere Sachen
         // machen?" — solange der Scrollbar-Thumb gezogen wird, geht JEDER Treffer nur
         // noch an die Griff-Zone (alles andere gesperrt).
@@ -12754,7 +12772,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let addPageOpen = (penPanel is AddPagePopoverViewController) && !addPageOpenedFromSidebar
         let shareOpen = (penPanel is SharePopoverViewController)
         let moreOpen = (penPanel is MorePopoverViewController)
-        let sidebarName = isSidebarOpen ? "B01SidebarColor" : "B01SidebarBlack"
+        // V222 (#7a/#7c): „Klick auf Lupe öffnet BEIDES gleichzeitig (Seitenleisten-
+        // Button auch markiert) — nie erlaubt" + „Lupe nicht immer farbig wenn
+        // ausgewählt" — JEDE Kachel leuchtet NUR für ihren eigenen Modus:
+        // Seitenleiste NUR bei .pages, Lupe NUR bei .search (nie beide).
+        let sidebarPagesActive = isSidebarOpen && sidebarContentMode == .pages
+        let sidebarName = sidebarPagesActive ? "B01SidebarColor" : "B01SidebarBlack"
         // V216 (G7): „wenn man den Lupe Button drückt wird er nicht farbig wie jeder
         // andere Button in der App" — das farbige Blattwerk-Icon `b04-lupe-suche-gruen`
         // (B04LupeSucheGreen) bei aktivem Such-Modus.
@@ -12773,6 +12796,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // angeklickt = das echte farbige Repo-Icon `g30-weltkugel-farbe` (BlattwerkIcons G30).
         let worldName = globeOpen ? "G30WeltkugelColor" : "B01WorldBlack"
         bar2Left[0].setArtwork(UIImage(named: sidebarName, in: .module, compatibleWith: nil))
+        bar2Left[0].suppressHoverHalo = sidebarPagesActive
         bar2Left[1].setArtwork(UIImage(named: searchName, in: .module, compatibleWith: nil))
         bar2Left[1].suppressHoverHalo = searchActive
         bar2Left[2].setArtwork(UIImage(named: worldName, in: .module, compatibleWith: nil))
@@ -13483,7 +13507,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             scanner.delegate = self
             host.present(scanner, animated: true)
         case .importFile:
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf, .image], asCopy: true)
+            // V222 (#8): `.godnotesadvanced` ist überall importierbar.
+            let picker = UIDocumentPickerViewController(
+                forOpeningContentTypes: [.pdf, .image, .godNotesAdvanced], asCopy: true)
             picker.allowsMultipleSelection = false
             picker.delegate = self
             picker.presentationController?.delegate = self
@@ -13512,6 +13538,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             var pagesToInsert: [NotebookPage] = []
             for item in items {
                 if Self.clipboardItemHasVideo(item) || Self.clipboardItemHasGIF(item) { continue }
+                // V222 (#8): „Zwischenablage" — GodNotes-Advanced-Daten direkt dekodieren.
+                if let gnaData = item[UTType.godNotesAdvanced.identifier] as? Data,
+                   let file = try? GodNotesAdvancedFile.decode(from: gnaData) {
+                    pagesToInsert.append(contentsOf: file.pages)
+                    continue
+                }
+                if let gnaURL = item[UTType.godNotesAdvanced.identifier] as? URL, gnaURL.isFileURL,
+                   let data = try? Data(contentsOf: gnaURL),
+                   let file = try? GodNotesAdvancedFile.decode(from: data) {
+                    pagesToInsert.append(contentsOf: file.pages)
+                    continue
+                }
                 if let pdfData = item[UTType.pdf.identifier] as? Data {
                     let pdfPages = Self.renderAllPDFPages(fromData: pdfData)
                     if !pdfPages.isEmpty {
@@ -13654,6 +13692,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if isSidebarOpen, sidebarContentMode != .pages {
             transitionSidebarContent(to: .pages)
             return
+        }
+        if !isSidebarOpen {
+            // V222 (#7d): „manchmal öffnet Seitenleiste-Klick ‚Dokument durchsuchen‘ —
+            // tausendmal zuverlässiger machen" — ROOT CAUSE: der stale Such-Modus
+            // (`sidebarContentMode == .search` + `showingSearchPlaceholder`) überlebte
+            // das Schließen und öffnete beim nächsten Seitenleisten-Klick MIT.
+            sidebarContentMode = .pages
+            pagesSidebar.showingSearchPlaceholder = false
         }
         setSidebarOpen(!isSidebarOpen, animated: true)
     }
@@ -16424,7 +16470,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let indices = rawIndices.filter { pagePool.indices.contains($0) }
         guard !indices.isEmpty else { return }
 
-        guard request.format == .pdf || request.format == .image else { return }
+        // V222 (#8): GodNotes Advanced ist JETZT ein echtes Export-Ziel.
+        guard request.format == .pdf || request.format == .image
+                || request.format == .goodnotesAdvanced else { return }
         isExportJobStarting = true
         exportModalOverlay?.setExportInProgress(true)
 
@@ -16480,7 +16528,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             case .image:
                 self.exportImageStep(at: 0, indices: indices, box: box, baseName: baseName,
                                      request: request, dir: dir, progress: progress)
-            case .goodnotes, .goodnotesAdvanced:
+            case .goodnotesAdvanced:
+                self.exportGodNotesAdvanced(indices: indices, baseName: baseName,
+                                            dir: dir, progress: progress)
+            case .goodnotes:
                 self.cleanupExport(dir: dir, progress: progress)
             }
         }
@@ -16777,6 +16828,48 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 progress.setProgress(fraction: afterEncodeFrac, statusText: doneLabel)
                 self.exportImageStep(at: position + 1, indices: indices, box: box, baseName: baseName,
                                      request: request, dir: dir, progress: progress)
+            }
+        }
+    }
+
+    /// V222 (#8): „GodNotes Advanced" — Export EINER `.godnotesadvanced`-Datei mit
+    /// den EXAKTEN Seiten-Daten (Striche, Radieren, Text — alles wieder bearbeitbar),
+    /// OHNE Bilddaten/Pixel. Ein Container für die ausgewählten EINZELNEN Seiten;
+    /// Ladebildschirm/Fortschritt wie bei PDF, danach `completeExport` (Teilen/
+    /// Sichern) + `cleanupExport`.
+    private func exportGodNotesAdvanced(indices: [Int],
+                                        baseName: String,
+                                        dir: URL,
+                                        progress: ExportProgressOverlayView) {
+        let pool = exportSourcePages
+        progress.setProgress(fraction: 0.15, statusText: "Seiten-Daten schreiben…")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            if self.exportSessionCancelled || progress.isCancelled {
+                DispatchQueue.main.async { self.cleanupExport(dir: dir, progress: progress) }
+                return
+            }
+            let pages = indices.compactMap { idx -> NotebookPage? in
+                pool.indices.contains(idx) ? pool[idx] : nil
+            }
+            do {
+                let data = try GodNotesAdvancedFile(pages: pages).encoded()
+                let outURL = dir.appendingPathComponent(
+                    "\(baseName).\(GodNotesAdvancedFile.fileExtension)")
+                try data.write(to: outURL, options: .atomic)
+                DispatchQueue.main.async {
+                    if self.exportSessionCancelled || progress.isCancelled {
+                        self.cleanupExport(dir: dir, progress: progress)
+                        return
+                    }
+                    progress.setProgress(fraction: 1.0, statusText: "Fertig")
+                    self.completeExport(urls: [outURL], dir: dir, progress: progress)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.cleanupExport(dir: dir, progress: progress)
+                    self.showNotice("GodNotes Advanced Export fehlgeschlagen")
+                }
             }
         }
     }
@@ -18261,6 +18354,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             canvasGeometryLayoutDepth -= 1
         }
         paperMotion.setHostFrame(bounds)
+        // V222 (#4a): „App-Fenster verkleinern (Multitasking) schiebt die Weltkugel
+        // hinter den Bildschirmrand — bitte mit reinstupsen!" — bei JEDEM Geometrie-
+        // Wechsel des Fensters wird die Weltkugel wieder komplett sichtbar
+        // eingeklemmt (clampFullyOnScreen).
+        if let globe = globeWindow, globe.superview != nil, !globe.isHidden {
+            globe.clampFullyOnScreen()
+        }
         // V105 (#8): Expanding the window from compact -> regular while ANY bottom sheet is open
         // cleanly dismisses both the bottom sheet AND the dimmed backdrop!
         let nowBottomSheet = usesBottomSheetPopovers
@@ -19900,6 +20000,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             return pages
         }
+        // V222 (#8): „Share Sheet (Teilen mit der App)" — `.godnotesadvanced` liefert
+        // die EXAKTEN Seiten-Daten (Striche/Radieren/Text) zurück.
+        if url.pathExtension.lowercased() == GodNotesAdvancedFile.fileExtension {
+            guard let data = try? Data(contentsOf: url), !data.isEmpty,
+                  let file = try? GodNotesAdvancedFile.decode(from: data) else { return [] }
+            return file.pages
+        }
         if url.pathExtension.lowercased() == "pdf" {
             guard let data = try? Data(contentsOf: url), !data.isEmpty else { return [] }
             return renderAllPDFPages(fromData: data, progress: progress, isCancelled: isCancelled)
@@ -20794,6 +20901,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 lassoTransformClipContainer.frame = CGRect(origin: .zero, size: activeLocal.size)
                 fingerScrollView.contentSize = docSize
+                fingerScrollView.zoomScale = currentZoom
+            } else if abs(fingerScrollView.zoomScale - currentZoom) > 0.0005 {
+                // V222 (#1): Programmatische Zoom/Pan-Wechsel (z. B. der Rauszoom-Snap
+                // beim Öffnen) wurden fallengelassen — der Scrollview blieb auf 100 %
+                // liegen, während das Modell schon die letzte Seite zeigte („erst nur
+                // ein leerer Sichtbereich, dann alles in der Mitte des Dokuments").
                 fingerScrollView.zoomScale = currentZoom
             }
             let desiredOffset = CGPoint(
@@ -31987,6 +32100,40 @@ extension NotebookView: PHPickerViewControllerDelegate,
             return
         }
         if let pageImport {
+            // V222 (#8): „überall importierbar … Importieren" — `.godnotesadvanced`-
+            // Dateien werden direkt dekodiert (EXAKTE Seiten-Daten, weiter bearbeitbar).
+            let gnaURLs = urls.filter {
+                $0.pathExtension.lowercased() == GodNotesAdvancedFile.fileExtension
+            }
+            if !gnaURLs.isEmpty {
+                beginGlobalLoadingOverlay()
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    var importedPages: [NotebookPage] = []
+                    for url in gnaURLs {
+                        let accessed = url.startAccessingSecurityScopedResource()
+                        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                        if let data = try? Data(contentsOf: url), !data.isEmpty,
+                           let file = try? GodNotesAdvancedFile.decode(from: data) {
+                            importedPages.append(contentsOf: file.pages)
+                        }
+                    }
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        if !importedPages.isEmpty {
+                            self.insertNewPages(importedPages, at: pageImport.position)
+                        } else {
+                            self.showNotice("GodNotes Advanced Datei konnte nicht importiert werden")
+                        }
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            DocumentLibraryStore.shared.flushSynchronously()
+                            DispatchQueue.main.async {
+                                self.endGlobalLoadingOverlay()
+                            }
+                        }
+                    }
+                }
+                return
+            }
             // V190 (#12): Show dimmed full-screen Apple spinner and decode ALL pages of any PDF
             // (matching extension, UTType, OR %PDF- magic header; loading via Data fallback too)
             // off the main thread so large PDFs never stall UI or silently import only 1 page!
@@ -38493,6 +38640,13 @@ extension NotebookView: UITextViewDelegate {
         let targetPanY = (layout.contentSize.height * 0.5 - local.midY) * fitZoom
         pan = constrained(CGPoint(x: 0, y: targetPanY))
         gesturePan = pan
+        // V222 (#1): ROOT CAUSE „erst leerer Sichtbereich, dann Mitte des Dokuments":
+        // `applyBar1TabState` synct ZUERST (Template-Bump), dieser Sync stieß dann im
+        // Cache-Guard des Geometry-Syncs auf „nichts geändert" und ließ Zoom/pan des
+        // Snaps fallen — der Scrollview blieb auf 100 %/Mitte, die Passivseiten wurden
+        // für die LETZTE Seite gelegt (leer), der erste Drag adoptierte den alten
+        // Zustand (Mitte). Der Zielzustand wird jetzt erzwungen.
+        lastFingerContentSize = .zero
         syncFingerScrollViewGeometry()
     }
 

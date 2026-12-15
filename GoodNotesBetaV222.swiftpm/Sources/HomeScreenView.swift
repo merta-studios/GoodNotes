@@ -4204,7 +4204,17 @@ final class ImportModalOverlayView: UIView {
         // runter scrollen" — sanft nach unten zum grünen Import-Button; in allen
         // anderen Fällen bleibt das Fenster stehen (kein Scroll).
         if scrollToButton {
-            let maxOffset = max(0, docTreeScroll.contentSize.height - docTreeScroll.bounds.height)
+            // V222 (#3): „Klickt man dann Schritt 3 etwas an, dann taucht unten wieder
+            // der Importieren-Knopf auf, dann muss man nochmal runter scrollen, damit
+            // Schritt 3 wieder über dem Importieren-Knopf ist." — ROOT CAUSE: es wurde
+            // auf `contentSize.height - bounds.height` gescrollt. Weil der Scroll-
+            // Inhalt aber `contentInset.bottom` (88 pt, sobald der Knopf sichtbar ist,
+            // sonst 16 pt) als Reserve trägt, endet das Scrollbare ERST bei
+            // `contentSize.height + inset - bounds` — man landete 88 pt zu hoch und
+            // musste ein zweites Mal scrollen.
+            let maxOffset = max(0, docTreeScroll.contentSize.height
+                                   + docTreeScroll.contentInset.bottom
+                                   - docTreeScroll.bounds.height)
             if maxOffset > 0, abs(docTreeScroll.contentOffset.y - maxOffset) > 1 {
                 docTreeScroll.setContentOffset(CGPoint(x: 0, y: maxOffset), animated: true)
             }

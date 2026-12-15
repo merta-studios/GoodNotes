@@ -526,6 +526,12 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private var coverColorRowDividers: [UIView] = []
     /// V221 (#8): welcher Farb-Slot gerade sein Fenster offen hat (Toggle).
     private var coverColorSlotOpen: Int? = nil
+    /// V222 (#6e): „beim Vorlagen bearbeiten bleibt oben die Papier-/Umschlag-Auswahl
+    /// … Also da soll die seitliche Auswahlliste einfach vorübergehend weg sein, und
+    /// wenn ich dann wieder zurück gehe zu der Modus Auswahl“ — solange ein
+    /// Einstellungs-Fenster offen ist, bleibt die Template-Auswahlreihe (die Karten
+    /// nebeneinander) weg; das Papier/Umschlag-Segment oben bleibt IMMER sichtbar.
+    private var settingsHidesTemplateStrip = false
     /// V221 (#8): Slot für den Apple-Farbwähler (Umschlag-Farbe 1/2/3).
     private var coverColorPickerSlot: Int? = nil
     private let settingsDivider1 = UIView()
@@ -880,6 +886,18 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             row.usesFullPillCorners = false
             row.customCornerRadius = 23
             row.clipsToBounds = true
+            // V222 (#6a): „Farb-Optionen designen wie Größe/Ausrichtung + rechts ein
+            // grauer Pfeil-nach-unten wie bei den anderen Optionen" — EXAKT dieselbe
+            // Gruppen-Optik wie `configureSettingsDropdownRow`.
+            row.animatePressScale = true
+            row.restingColor = AppTheme.surface
+            row.hoverSurfaceColor = AppTheme.pressed.withAlphaComponent(0.68)
+            row.pressedSurfaceColor = AppTheme.pressed
+            row.showsArrow = true
+            row.arrowDirection = .down
+            row.arrowTintColor = AppTheme.muted
+            row.swatchBeforeValue = true
+            row.swatchOnlyValue = true
             row.tag = 3100 + i
             row.addTarget(self, action: #selector(coverColorRowTapped(_:)), for: .touchUpInside)
             row.isHidden = true
@@ -1408,6 +1426,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         let window = makeWindow(true)
         activeSettingsWindow = window
         activeSettingsSource = source
+        // V222 (#6e): Auswahlreihe vorübergehend weg, solange bearbeitet wird.
+        settingsHidesTemplateStrip = true
+        setNeedsLayout()
         window.onClose = { [weak self] in
             self?.dismissSettingsWindow(animated: true)
         }
@@ -1574,6 +1595,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private func dismissSettingsWindow(animated: Bool) {
         coverColorSlotOpen = nil
+        // V222 (#6e): zurück zur Modus-Auswahl → Auswahlreihe wieder da.
+        if settingsHidesTemplateStrip {
+            settingsHidesTemplateStrip = false
+            setNeedsLayout()
+        }
         guard let bubble = settingsBubble else {
             settingsBubble = nil
             activeSettingsWindow = nil
@@ -1744,7 +1770,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             dismissSettingsWindow(animated: true)
             return
         }
-        coverColorSlotOpen = slot
+        // V222 (#6b): „erneuter Klick auf dieselbe Option soll es SCHLIESSEN (Toggle)"
+        // — ROOT CAUSE: `presentSettingsWindow` leitet mit `dismissSettingsWindow`
+        // ein, das `coverColorSlotOpen = nil` setzte — der Toggle-Guard oben sah danach
+        // `nil != slot` und öffnete ERNEUT statt zu schließen. Der Slot wird erst
+        // NACH dem Present gesetzt.
         // V221 (#8): „Fenster darunter EXAKT wie Größe/Ausrichtung-Fenster" — dieselbe
         // `presentSettingsWindow`-Sprechblase (Pen-Bubble-Shell: „aussendend wie
         // Pen-Palette", aber ohne seitliche Auswahl/Einstellungen-Knopf/Plus).
@@ -1767,6 +1797,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             }
             return window
         }
+        coverColorSlotOpen = slot
     }
 
     private func applyCoverColor(hex: String, slot: Int) {
@@ -2031,11 +2062,28 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 coverColorRowDividers[i].isHidden = !visible
                 if visible {
                     let hex = cover.colorHex(at: i)
-                    row.setDetailValue(hex, color: AppTheme.muted)
+                    // V222 (#6a): „KEIN Farbcode, nur Farbkreis" — kein Hex-Text mehr.
+                    row.setDetailValue(nil)
                     row.setLeadingSwatch(PenPalette.color(hex))
                     row.swatchBeforeValue = true
                     row.isEnabled = true
                     row.menu = nil
+                }
+            }
+            // V222 (#6a): Gruppen-Ecken EXAKT wie Größe/Ausrichtung — nur die
+            // SICHTBAREN Reihen bilden die Gruppe (oben/mitte/unten bzw. allein).
+            let visibleRows = coverColorRowButtons.enumerated()
+                .filter { $0.offset < cover.colorSlotCount }.map { $0.element }
+            for (idx, row) in visibleRows.enumerated() {
+                if visibleRows.count == 1 {
+                    row.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                               .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+                } else if idx == 0 {
+                    row.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+                } else if idx == visibleRows.count - 1 {
+                    row.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+                } else {
+                    row.layer.maskedCorners = []
                 }
             }
         } else {
@@ -3465,8 +3513,12 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
 
         let lightH = max(contentRect.height - lightStartY, innerY)
+        // V222 (#6e): während des Bearbeitens ist die Auswahlreihe vorübergehend weg.
+        templatesLightSection.isHidden = settingsHidesTemplateStrip
         templatesLightSection.frame = CGRect(x: 0, y: lightStartY, width: panelW, height: lightH)
-        bodyScrollView.contentSize = CGSize(width: panelW, height: lightStartY + lightH)
+        bodyScrollView.contentSize = CGSize(
+            width: panelW,
+            height: lightStartY + (settingsHidesTemplateStrip ? 0 : lightH))
         settingsSheetBackdrop.frame = bounds
         if settingsBubble != nil {
             layoutSettingsBubble(animated: false)

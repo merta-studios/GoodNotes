@@ -45,6 +45,8 @@ final class TrashWindowView: UIView {
     // Wiederherstellen / Bewegen) — V216-(#1)-Mechanismus aus dem Import-Flow:
     // sofort abgedunkelt + Spinner, > 3 s großes Lade-Fenster.
     private var trashLoadingDim: UIView?
+    /// V222 (#5d): aktives Aktions-Bubble-Menü.
+    private var trashActionMenu: TrashActionMenuView?
     private var trashLoadingWork: DispatchWorkItem?
     private var trashLoadingWindow: LoadingStatusWindowView?
 
@@ -217,29 +219,46 @@ final class TrashWindowView: UIView {
     /// abgerundetes Rechteck (12 pt, continuous), `AppTheme.surface`, Haarlinien-Rand
     /// `AppTheme.border`, Blattwerk-Icon + einzeiliger Titel (`AppTheme.futuraMedium`),
     /// Druck-Zustand `AppTheme.pressed` — KEIN iOS-Glass, KEINE Kapseln.
+    /// V222 (#5a): „Die oberen Buttons … alle einheitlich gestaltet. Die sind viel zu
+    /// dünn. Alle sollten groß genug sein. Und alle sollten liquid Glas sein. Das hier
+    /// ist keine Ecken." — ECHTES Liquid Glass (iOS 26 `glass()`), Kapsel OHNE Ecken,
+    /// deutlich höher, Icon + Text, überall gleich.
     static func applyLiquidGlass(to button: UIButton, title: String, imageName: String?,
                                  foreground: UIColor) {
+        applyLiquidGlass(to: button, title: title, imageName: imageName,
+                         foreground: foreground, prominent: false)
+    }
+
+    static func applyLiquidGlass(to button: UIButton, title: String, imageName: String?,
+                                 foreground: UIColor, prominent: Bool) {
         var img: UIImage? = imageName.flatMap { TrashWindowView.trashIcon($0) }
         if img == nil, let name = imageName, let sys = UIImage(systemName: name) {
             img = sys.withRenderingMode(.alwaysTemplate)
         }
-        var cfg = UIButton.Configuration.filled()
+        var cfg: UIButton.Configuration
+        #if compiler(>=6.0)
+        if #available(iOS 26.0, *) {
+            cfg = prominent ? UIButton.Configuration.prominentGlass() : UIButton.Configuration.glass()
+        } else {
+            cfg = UIButton.Configuration.filled()
+        }
+        #else
+        cfg = UIButton.Configuration.filled()
+        #endif
         cfg.title = title
         cfg.image = img
         cfg.imagePadding = 7
-        cfg.cornerStyle = .fixed
+        cfg.cornerStyle = .capsule
         cfg.baseForegroundColor = foreground
-        cfg.baseBackgroundColor = AppTheme.surface
-        cfg.background.cornerRadius = 12
-        cfg.background.strokeColor = AppTheme.border
-        cfg.background.strokeWidth = 1
+        cfg.baseBackgroundColor = prominent ? AppTheme.penSelection : AppTheme.surface
         cfg.titleTextAttributesTransformer = .init { incoming in
             var out = incoming
-            out.font = AppTheme.futuraMedium(12)
+            out.font = AppTheme.futuraDemi(12.5)
             return out
         }
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 15, bottom: 11, trailing: 15)
         button.configuration = cfg
+        button.isPointerInteractionEnabled = true
     }
 
     /// V214 (#4c): „Papierkorb Zustände werden beim wieder rein gehen nicht zurückgesetzt"
@@ -307,11 +326,28 @@ final class TrashWindowView: UIView {
         // gleich breit … kein 3-zeiliges Textsystem … keine zweite Trennlinie." —
         // Die Zeile morpht mit Feder-Animation um.
         doneButton.isHidden = true
-        selectButton.setTitle("Auswählen", for: .normal)
+        // V222 (#5c): „Auswählen: Button soll sich vom Anfang an in den grünen Haken
+        // Button verwandeln … nicht dass man es anklicken muss. Es soll sich direkt
+        // umwandeln." — DER BUTTON morpht selbst (grün, prominentes Glas, Häkchen);
+        // der separate Häkchen-Knopf entfällt.
+        if selectionMode {
+            Self.applyLiquidGlass(to: selectButton, title: "", imageName: nil,
+                                  foreground: .white, prominent: true)
+            selectButton.setImage(UIImage(systemName: "checkmark",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)),
+                for: .normal)
+        } else {
+            Self.applyLiquidGlass(to: selectButton, title: "Auswählen",
+                                  imageName: "B04SelectGreen", foreground: AppTheme.ink)
+            selectButton.setImage(nil, for: .normal)
+        }
         selectButton.isHidden = false
-        selectCheckButton.isHidden = !selectionMode
+        selectCheckButton.isHidden = true
         deselectAllButton.isHidden = !selectionMode
-        deselectAllButton.setTitle("Abwählen", for: .normal)
+        // V222 (#5b): „dieser mit der Schrift komisch gestaltet … bitte neu gestalten"
+        // — Abwählen bekommt ein Icon + saubere Glaskapsel wie alle anderen.
+        Self.applyLiquidGlass(to: deselectAllButton, title: "Abwählen",
+                              imageName: "xmark.circle", foreground: AppTheme.ink)
         deselectAllButton.isEnabled = !selectedIDs.isEmpty
         deselectAllButton.alpha = selectedIDs.isEmpty ? 0.45 : 1
         // Optionen nur im Auswahl-Modus; KEINE zweite Trennlinie darunter (G4).
@@ -365,32 +401,32 @@ final class TrashWindowView: UIView {
         showActionPopup(for: [card.itemID], source: card)
     }
 
+    /// V222 (#5d): „die Auswahl von einem Dokument ist definitiv nicht wie zum Beispiel
+    /// das Lasso-Fenster, das Radiertyp-Fenster … Mach da ein viel besseres Fenster mit
+    /// viel besseren Optionen, wie also so ein Fenster wie in der Seitenleiste, wenn man
+    /// da den Pfeil nach unten bei einer Seite anklickt." — JETZT das app-eigene
+    /// Bubble-Popover wie `SidebarPageMenuPopoverViewController`: gruppierte
+    /// RoundedActionButton-Zeilen (46 pt, Icon + Label, Gruppen-Ecken) statt des
+    /// Zentral-Alerts.
     private func showActionPopup(for ids: [UUID], source: UIView) {
         guard !ids.isEmpty else { return }
-        // V216 (G4): „kein richtiges App-Fenster (falsche Animation, falsches
-        // Aussehen)" — jetzt EXAKT das App-Warnfenster (HomeMenuStyleAlert) mit
-        // korrekter Animation wie überall in der App.
-        let showsMove = ids.allSatisfy { entryIsNotebook[$0] != true }
-        var options: [AppActionAlertView.AlertButton] = [
-            .init(title: "Wiederherstellen", color: AppTheme.penSelection) { [weak self] in
-                self?.restoreEntries(ids)
-            }
-        ]
-        if showsMove {
-            options.append(.init(title: "Bewegen", color: AppTheme.penSelection) { [weak self] in
-                self?.presentMoveModal(ids: ids)
-            })
+        trashActionMenu?.removeFromSuperview()
+        let menu = TrashActionMenuView(ids: ids, showsMove: ids.allSatisfy { entryIsNotebook[$0] != true })
+        menu.onSelect = { [weak self] in
+            guard let self else { return }
+            self.selectionMode = true
+            self.selectedIDs = Set(ids)
+            self.refreshSelectionChrome()
         }
-        options.append(.init(title: "Endgültig löschen", color: .systemRed, isProminent: true) { [weak self] in
-            self?.confirmPurge(ids: ids)
-        })
-        options.append(.init(title: "Abbrechen", color: AppTheme.penSelection, action: nil))
-        let alert = AppActionAlertView(
-            title: ids.count == 1 ? "Was möchtest du tun?" : "\(ids.count) Einträge",
-            message: nil, options: options)
-        if let win = window {
-            alert.present(in: win, completion: nil)
+        menu.onRestore = { [weak self] in self?.restoreEntries(ids) }
+        menu.onMove = { [weak self] in self?.presentMoveModal(ids: ids) }
+        menu.onPurge = { [weak self] in self?.confirmPurge(ids: ids) }
+        menu.onDismiss = { [weak self] in
+            self?.trashActionMenu?.removeFromSuperview()
+            self?.trashActionMenu = nil
         }
+        menu.present(in: self, from: source)
+        trashActionMenu = menu
     }
 
     @objc private func selectionActionTapped(_ sender: UIButton) {
@@ -710,6 +746,10 @@ final class TrashItemCard: UIControl {
         itemID = notebook.id
         super.init(frame: .zero)
         commonCardSetup()
+        // V222 (#5e): „bei Notizbüchern … überall sollten sie abgerundet sein nur links
+        // nicht … da darf es keine Abrundung links geben" — der Buchrücken (linke
+        // Kante) bleibt FLACH, alle anderen Ecken rund.
+        previewBox.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         nameLabel.text = notebook.name
         typeCaptionLabel.text = "Notizbuch"
         DocumentLibraryStore.shared.loadThumbnail(for: notebook) { [weak self] _, img in
@@ -780,6 +820,8 @@ final class TrashItemCard: UIControl {
         typeCaptionLabel.numberOfLines = 1
         addSubview(typeCaptionLabel)
         checkCircle.isHidden = true
+        checkCircle.browseSelectedStyle = false
+        checkCircle.respectsExternalHidden = true
         // V211 (#6): Badge/Label fangen KEINE Touches ab („kann man nicht anklicken").
         checkCircle.isUserInteractionEnabled = false
         addSubview(checkCircle)
@@ -790,8 +832,12 @@ final class TrashItemCard: UIControl {
 
     func setSelectionVisible(_ visible: Bool, selected: Bool) {
         // V215 (#5): app-typischer Check — SelectionCircleBadge wie im Papierfenster.
+        // V222 (#5f): „Ankreuzen wird nicht mehr angezeigt" — ROOT CAUSE: der Badge
+        // rendert ueber `isChecked`, gesetzt wurde aber `isSelected` (eigene Property
+        // von UIControl ohne Wirkung). Ausserdem sitzt der Kreis NICHT oben rechts,
+        // sondern mittig unten auf der Vorschau (wie ueberall in der App).
         checkCircle.isHidden = !visible
-        checkCircle.isSelected = selected
+        checkCircle.isChecked = selected
         // V221 (#7): Auswahl = grüner Ring um die Vorschau (app-typischer Auswahl-Look).
         previewBox.layer.borderWidth = selected ? 2.5 : 1
         previewBox.layer.borderColor = (selected ? AppTheme.penSelection : AppTheme.border).cgColor
@@ -815,7 +861,12 @@ final class TrashItemCard: UIControl {
     override func layoutSubviews() {
         super.layoutSubviews()
         highlightOverlay.frame = bounds
-        checkCircle.frame = CGRect(x: bounds.width - 30, y: 8, width: 24, height: 24)
+        // V222 (#5f): „Nicht oben rechts der Kreis, sondern mittig unten wie bisher"
+        // — EXAKT die Seitenleisten-Geometrie: 24 pt, 6 pt ueber dem Vorschau-Unterrand,
+        // horizontal mittig auf der Vorschau.
+        checkCircle.frame = CGRect(x: previewBox.frame.midX - 12,
+                                   y: previewBox.frame.maxY - 30,
+                                   width: 24, height: 24)
         // A5-Porträt-Verhältnis (0,72) — Vorschau mittig über dem Namen.
         // V215 (#5): Box HÖHEN-getrieben (füllt die Zellhöhe, A5-Porträt 0,72) —
         // vorher breiten-getrieben = „zusammengequetscht".
@@ -835,92 +886,157 @@ final class TrashItemCard: UIControl {
 /// V214 (#4a): „weder Sprechblasen Fenster noch richtiges Fenster sondern im Fenster"
 /// — JETZT ein echtes UIPopover (Sprechblase MIT Pfeil, systemseitig). Wegklicken
 /// schließt NUR das Popover („nicht das andere auslösen") — UIKit-Standardverhalten.
-final class TrashActionPopoverViewController: UIViewController {
+/// V222 (#5d): App-eigenes Aktions-Menü wie die Seitenleisten-Seiten-Menüs
+/// (`SidebarPageMenuPopoverViewController`): Karte (286 pt, `AppTheme.surface`,
+/// continuous 22, Haarlinien-Rand), Kopfzeile und GRUPPIERTE Optionen mit
+/// `RoundedActionButton` (46 pt, Icon + Label, Gruppen-Ecken) — kein UIPopover,
+/// kein Zentral-Alert.
+final class TrashActionMenuView: UIView {
+    var onSelect: (() -> Void)?
     var onRestore: (() -> Void)?
     var onMove: (() -> Void)?
     var onPurge: (() -> Void)?
+    var onDismiss: (() -> Void)?
 
-    private let count: Int
-    private let showsMove: Bool
+    private let dim = UIView()
+    private let card = UIView()
+    private let headerLabel = UILabel()
+    private var rows: [(button: RoundedActionButton, action: () -> Void)] = []
+    private let arrow = UIView()
 
-    init(count: Int, showsMove: Bool) {
-        self.count = count
-        // V215 (#5): „das Popup hat noch immer kein Bewegen-Option" — die Zeile ist
-        // jetzt IMMER da.
-        self.showsMove = true
-        super.init(nibName: nil, bundle: nil)
-        modalPresentationStyle = .popover
-        preferredContentSize = CGSize(width: 300, height: 44 + 47 * 3 + 12)
-    }
+    init(ids: [UUID], showsMove: Bool) {
+        super.init(frame: .zero)
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.18)
+        dim.isUserInteractionEnabled = true
+        addSubview(dim)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(dimTapped))
+        dim.addGestureRecognizer(tap)
 
-    required init?(coder: NSCoder) { fatalError("Use init(count:showsMove:)") }
+        card.backgroundColor = AppTheme.surface
+        card.layer.cornerRadius = 22
+        card.layer.cornerCurve = .continuous
+        card.layer.borderWidth = 1
+        card.layer.borderColor = AppTheme.border.cgColor
+        card.layer.shadowColor = UIColor.black.cgColor
+        card.layer.shadowOpacity = 0.18
+        card.layer.shadowRadius = 24
+        card.layer.shadowOffset = CGSize(width: 0, height: 12)
+        addSubview(card)
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = AppTheme.surface
+        headerLabel.text = ids.count == 1 ? "Was möchtest du tun?" : "\(ids.count) Einträge"
+        headerLabel.font = AppTheme.futuraDemi(13)
+        headerLabel.textColor = AppTheme.muted
+        headerLabel.textAlignment = .center
+        card.addSubview(headerLabel)
 
-        let summaryLabel = UILabel()
-        summaryLabel.text = count == 1 ? "1 gelöschte Seite" : "\(count) gelöschte Seiten"
-        summaryLabel.font = AppTheme.futuraDemi(13)
-        summaryLabel.textColor = AppTheme.muted
-        summaryLabel.textAlignment = .center
-        view.addSubview(summaryLabel)
+        arrow.backgroundColor = AppTheme.surface
+        arrow.layer.borderWidth = 1
+        arrow.layer.borderColor = AppTheme.border.cgColor
+        addSubview(arrow)
 
-        // V215 (#5): „immer noch kein richtiges Fenster der App" — die Zeilen sind
-        // jetzt APP-TYPISCHE Optionen wie die Seitenleisten-Zeilen (RoundedActionButton
-        // mit Icon + Label, volle Kapsel, getrennt durch Trennlinien) statt
-        // Liquid-Glass-Kapseln, und „Bewegen" ist IMMER dabei.
-        let rowH: CGFloat = 46
-        let rowX: CGFloat = 12
-        let rowW: CGFloat = 300 - 24
-        let rows: [(String, String, UIColor, Int)] = [
-            ("Wiederherstellen", "B03ArrowLeftBlack", AppTheme.ink, 1),
-            ("Bewegen", "B04MoveBookGreen", AppTheme.ink, 2),
-            ("Endgültig löschen", "G08DeleteRed", UIColor.systemRed, 3),
+        var entries: [(String, String, String, UIColor, () -> Void)] = [
+            ("Auswählen", "B04SelectGreen", "checkmark.circle", AppTheme.ink, { [weak self] in self?.onSelect?() }),
+            ("Wiederherstellen", "B03ArrowLeftBlack", "arrow.uturn.backward", AppTheme.ink, { [weak self] in self?.onRestore?() }),
         ]
-        var ry: CGFloat = 44
-        for (index, entry) in rows.enumerated() {
-            let (title, icon, color, tag) = entry
+        if showsMove {
+            entries.append(("Bewegen", "B04MoveBookGreen", "folder", AppTheme.ink, { [weak self] in self?.onMove?() }))
+        }
+        entries.append(("Endgültig löschen", "G08DeleteRed", "trash", .systemRed, { [weak self] in self?.onPurge?() }))
+
+        for (i, entry) in entries.enumerated() {
+            let (title, asset, fallback, color, action) = entry
             let row = RoundedActionButton()
-            row.tag = tag
             row.restingColor = .clear
-            row.hoverSurfaceColor = UIColor.black.withAlphaComponent(0.05)
+            row.hoverSurfaceColor = AppTheme.modeRest
             row.pressedSurfaceColor = AppTheme.pressed
             row.layer.borderWidth = 0
             row.setLabel(title, color: color)
             row.showsArrow = false
-            row.usesFullPillCorners = true
+            row.usesFullPillCorners = false
             row.customCornerRadius = 22
-            if let raw = BlattwerkArtwork.fixed(icon, traits: UITraitCollection.current) {
-                let scaled = UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22)).image { _ in
-                    raw.draw(in: CGRect(x: 0, y: 0, width: 22, height: 22))
+            if let raw = BlattwerkArtwork.fixed(asset, traits: UITraitCollection.current) {
+                let scaled = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+                    raw.draw(in: CGRect(x: 0, y: 0, width: 20, height: 20))
                 }.withRenderingMode(.alwaysOriginal)
                 row.setLeadingIcon(scaled)
+            } else if let sys = UIImage(systemName: fallback,
+                                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)) {
+                row.setLeadingIcon(sys.withRenderingMode(.alwaysTemplate))
             }
+            if i == 0 {
+                row.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            } else if i == entries.count - 1 {
+                row.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            } else {
+                row.layer.maskedCorners = []
+            }
+            row.tag = 100 + i
             row.addTarget(self, action: #selector(rowTapped(_:)), for: .touchUpInside)
-            row.frame = CGRect(x: rowX, y: ry, width: rowW, height: rowH)
-            view.addSubview(row)
-            ry += rowH
-            if index < rows.count - 1 {
-                let divider = UIView()
-                divider.backgroundColor = UIColor.black.withAlphaComponent(0.08)
-                divider.isUserInteractionEnabled = false
-                divider.frame = CGRect(x: rowX + 14, y: ry, width: rowW - 28, height: 1)
-                view.addSubview(divider)
-                ry += 1
-            }
+            card.addSubview(row)
+            rows.append((row, action))
         }
-        summaryLabel.frame = CGRect(x: 12, y: 8, width: 300 - 24, height: 28)
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    func present(in host: UIView, from source: UIView) {
+        frame = host.bounds
+        autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.addSubview(self)
+        layoutCard(near: source)
+        card.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
+        card.alpha = 0
+        UIView.animate(withDuration: 0.28, delay: 0,
+                       usingSpringWithDamping: 0.78, initialSpringVelocity: 0.7,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.card.transform = .identity
+            self.card.alpha = 1
+        }
+    }
+
+    private func layoutCard(near source: UIView) {
+        let rowH: CGFloat = 46
+        let w: CGFloat = 286
+        let gap: CGFloat = 10
+        let h = 20 + 28 + gap + CGFloat(rows.count) * rowH + 10
+        let src = source.convert(source.bounds, to: self)
+        var x = src.midX - w / 2
+        x = max(12, min(bounds.width - w - 12, x))
+        var y = src.maxY + 14
+        if y + h > bounds.height - 12 {
+            y = max(12, src.minY - h - 14)
+            arrow.transform = CGAffineTransform(rotationAngle: .pi)
+        }
+        card.frame = CGRect(x: x, y: y, width: w, height: h)
+        headerLabel.frame = CGRect(x: 12, y: 8, width: w - 24, height: 28)
+        var ry = 20 + 28 + gap
+        for (row, _) in rows {
+            row.frame = CGRect(x: 12, y: ry, width: w - 24, height: rowH)
+            ry += rowH
+        }
+        let arrowW: CGFloat = 18
+        var arrowFrame = CGRect(x: min(max(card.frame.midX - arrowW / 2, 8), bounds.width - arrowW - 8),
+                                y: card.frame.minY - 7, width: arrowW, height: 8)
+        if arrow.transform != .identity {
+            arrowFrame.origin.y = card.frame.maxY - 1
+        }
+        arrow.frame = arrowFrame
+    }
+
+    @objc private func dimTapped() {
+        onDismiss?()
     }
 
     @objc private func rowTapped(_ sender: UIButton) {
-        dismiss(animated: true) {
-            switch sender.tag {
-            case 1: self.onRestore?()
-            case 2: self.onMove?()
-            default: self.onPurge?()
-            }
-        }
+        let idx = sender.tag - 100
+        let action: () -> Void = rows.indices.contains(idx) ? rows[idx].action : {}
+        onDismiss?()
+        action()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        dim.frame = bounds
     }
 }
 

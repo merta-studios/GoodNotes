@@ -7,6 +7,14 @@ import PhotosUI
 // transparent-weißer Rand, ganz leichter kurzer Schatten. Kein Liquid Glass am ✕.
 // Z-Index: über ALLES. Harte Ausnahme: die Lasso-Bar und die Apple-Pencil-Squeeze-Bar
 // dürfen darüber liegen (sie leben in NotebookView — dokumentierte Ausnahme).
+/// V222 (#4d): Kleine Pfeil-Chips brauchen eine GROSSZÜGIGE Trefferfläche —
+/// sichtbar klein („kleiner und weiter nach oben"), aber „dennoch gut zu treffen".
+final class GlobePaddedHitButton: UIButton {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -10, dy: -10).contains(point)
+    }
+}
+
 final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDelegate,
     UITextViewDelegate, PHPickerViewControllerDelegate, WKNavigationDelegate {
 
@@ -90,7 +98,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // V218 (#9): Web — Link-Zeile ausblendbar (Pfeil hoch) + Pfeil runter mittig oben.
     private var browserBarHidden = false
     private let browserHideBarButton = UIButton(type: .system)
-    private let browserShowBarButton = UIButton(type: .system)
+    private let browserShowBarButton = GlobePaddedHitButton(type: .system)
     private static let browserLastURLKey = "goodnotes.globe.lastBrowserURL"
     private var chatChipViews: [UIImageView] = []
     private var chatChipCloseButtons: [UIButton] = []
@@ -108,7 +116,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // Ränder direkt ans Video, oben eingeklappt mit Pfeil-nach-unten) + Zustände für
     // die Wiederherstellung und die Z-Ordnungs-Garantie (Lasso-Bar IMMER oben).
     private let videoCollapseButton = UIButton(type: .system)
-    private let videoExpandButton = UIButton(type: .system)
+    private let videoExpandButton = GlobePaddedHitButton(type: .system)
     private var videoCollapsed = false
     private var preVideoCollapseFrame: CGRect = .zero
     /// V221 (#6): „Lasso-Bar IMMER über dem Fenster" — der Host (NotebookView) heilt
@@ -596,23 +604,50 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             // V218 (#9): Go-Button WEG — rechts neben Reload sitzt jetzt der Pfeil-
             // nach-oben (blendet die Link-Zeile aus = mehr Platz); mittig oben ein
             // kleiner Pfeil-nach-unten zum Wiedereinblenden.
-            let rowY: CGFloat = 52
+            // V222 (#4b): „Wenn genug Platz ist, sollten die Sachen alle zwischen
+            // Zurück und Kreuz sein. Also bei Zurück Vorwärts Linkfeld neuladen und
+            // nach oben. Und wenn nicht, dann halt unter Zurück." — bei genug Breite
+            // liegt die GESAMTE Browser-Zeile in der Titelleiste zwischen backButton
+            // (x 8..38) und closeButton (ab w-38); sonst zweite Zeile unter Zurück.
             let btnSide: CGFloat = 30
-            var bx: CGFloat = 16
-            browserBackButton.frame = CGRect(x: bx, y: rowY, width: btnSide, height: btnSide)
-            bx += btnSide + 6
-            browserForwardButton.frame = CGRect(x: bx, y: rowY, width: btnSide, height: btnSide)
-            bx += btnSide + 6
-            browserHideBarButton.frame = CGRect(x: w - 16 - btnSide, y: rowY,
-                                                width: btnSide, height: btnSide)
-            browserReloadButton.frame = CGRect(x: w - 16 - btnSide * 2 - 6, y: rowY,
-                                               width: btnSide, height: btnSide)
-            browserAddressField.frame = CGRect(x: bx, y: rowY,
-                                               width: max(60, browserReloadButton.frame.minX - 6 - bx),
-                                               height: btnSide)
-            // V221 (#6): „Pfeil-nach-unten-Button weiter oben + richtig klein" —
-            // kompakter Chip (30×20) direkt unter der oberen Kante, mittig.
-            browserShowBarButton.frame = CGRect(x: round((w - 30) * 0.5), y: 5, width: 30, height: 20)
+            let wideRow = w >= 330
+            let rowY: CGFloat = wideRow ? 8 : 52
+            if wideRow {
+                backButton.frame = CGRect(x: 8, y: 8, width: btnSide, height: btnSide)
+                var bx: CGFloat = 8 + btnSide + 6
+                browserBackButton.frame = CGRect(x: bx, y: rowY, width: btnSide, height: btnSide)
+                bx += btnSide + 4
+                browserForwardButton.frame = CGRect(x: bx, y: rowY, width: btnSide, height: btnSide)
+                bx += btnSide + 6
+                // V222-Nachbesserung (Run 4a): hide lag bei w-8-btnSide = w-38 —
+                // EXAKT auf `closeButton` (w-closeSide-8 = w-38). Rechte Cluster
+                // müssen LINKS von close enden: 4 pt Abstand zu close, reload 4 pt
+                // links von hide (hide ≈ w-72, reload ≈ w-106).
+                browserHideBarButton.frame = CGRect(x: w - closeSide - 8 - 4 - btnSide, y: rowY,
+                                                    width: btnSide, height: btnSide)
+                browserReloadButton.frame = CGRect(x: browserHideBarButton.frame.minX - 4 - btnSide,
+                                                   y: rowY, width: btnSide, height: btnSide)
+                browserAddressField.frame = CGRect(x: bx, y: rowY,
+                                                   width: max(60, browserReloadButton.frame.minX - 6 - bx),
+                                                   height: btnSide)
+            } else {
+                var bx: CGFloat = 16
+                browserBackButton.frame = CGRect(x: bx, y: rowY, width: btnSide, height: btnSide)
+                bx += btnSide + 6
+                browserForwardButton.frame = CGRect(x: bx, y: rowY, width: btnSide, height: btnSide)
+                bx += btnSide + 6
+                browserHideBarButton.frame = CGRect(x: w - 16 - btnSide, y: rowY,
+                                                    width: btnSide, height: btnSide)
+                browserReloadButton.frame = CGRect(x: w - 16 - btnSide * 2 - 6, y: rowY,
+                                                   width: btnSide, height: btnSide)
+                browserAddressField.frame = CGRect(x: bx, y: rowY,
+                                                   width: max(60, browserReloadButton.frame.minX - 6 - bx),
+                                                   height: btnSide)
+            }
+            // V222 (#4d): „Der Pfeil nach unten Button ist nur halb sichtbar. Bitte
+            // kleiner und weiter nach oben. Aber dennoch gut zu treffen." — kleiner
+            // Chip direkt an der Oberkante, Trefferfläche über `GlobePaddedHitButton`.
+            browserShowBarButton.frame = CGRect(x: round((w - 24) * 0.5), y: 1, width: 24, height: 12)
             let rowH = btnSide + 8
             let barY: CGFloat = browserBarHidden ? 52 - rowH : (rowY + btnSide + 8)
             for v in [browserBackButton as UIView, browserForwardButton, browserReloadButton,
@@ -693,16 +728,17 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 playerView.frame = CGRect(x: 0, y: 0, width: w, height: h)
                 videoCollapseButton.isHidden = true
                 videoExpandButton.isHidden = false
-                videoExpandButton.frame = CGRect(x: round((w - 30) * 0.5), y: 5,
-                                                 width: 30, height: 20)
+                videoExpandButton.frame = CGRect(x: round((w - 24) * 0.5), y: 1,
+                                                 width: 24, height: 12)
             } else {
                 playerView.frame = CGRect(x: pad, y: topY, width: w - pad * 2,
                                           height: max(0, h - topY - pad))
-                // V221 (#6): „Pfeil-nach-oben mittig über Video".
+                // V222 (#4c): „Pfeil nach oben Knopf: Nicht im Video, sondern über
+                // dem Video und zwar in der Leiste." — in die Titelleiste (topBar) neben
+                // Zurück/Kreuz, NICHT auf die Video-Fläche.
                 videoCollapseButton.isHidden = false
-                videoCollapseButton.frame = CGRect(
-                    x: round((playerView.frame.midX - 15)), y: playerView.frame.minY + 5,
-                    width: 30, height: 20)
+                videoCollapseButton.frame = CGRect(x: round((w - 30) * 0.5), y: 2,
+                                                   width: 30, height: 28)
                 videoExpandButton.isHidden = true
             }
         }
@@ -1126,13 +1162,13 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // V221 (#6): „Pfeil-nach-oben mittig über Video (Klick → Ränder direkt ans Video,
     // oben eingeklappt mit Pfeil-nach-unten)".
     @objc private func videoCollapseTapped() {
-        guard !videoCollapsed, superview != nil else { return }
-        preVideoCollapseFrame = frame
-        let playerRect = playerView.convert(playerView.bounds, to: superview!)
+        guard !videoCollapsed else { return }
+        // V222 (#4c): „Klick auf den Knopf: Fenster bitte nicht verkleinern, sondern
+        // das Video wachsen lassen bis an die Ränder." — das FENSTER bleibt wie es
+        // ist; nur das Layout klappt um (Player füllt dann 0,0,w,h).
         videoCollapsed = true
         UIView.animate(withDuration: 0.24, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-            self.frame = playerRect
             self.setNeedsLayout()
             self.layoutIfNeeded()
         }
@@ -1141,13 +1177,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     @objc private func videoExpandTapped() {
         guard videoCollapsed else { return }
         videoCollapsed = false
-        var target = preVideoCollapseFrame
-        if let superview {
-            target.size.width = min(target.size.width, superview.bounds.width)
-            target.size.height = min(target.size.height, superview.bounds.height)
-            target.origin.x = max(0, min(target.origin.x, superview.bounds.width - target.size.width))
-            target.origin.y = max(0, min(target.origin.y, superview.bounds.height - target.size.height))
-        }
+        // V222 (#4c): Keine Fenster-Geometrie mehr — nur das Layout zurückschalten.
+        let target = frame
         UIView.animate(withDuration: 0.24, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             self.frame = target
@@ -1290,7 +1321,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             // V221 (#6): Einklapp-Zustand beim Verlassen sauber zurücksetzen.
             if videoCollapsed {
                 videoCollapsed = false
-                frame = preVideoCollapseFrame
             }
             setNeedsLayout()
             return
