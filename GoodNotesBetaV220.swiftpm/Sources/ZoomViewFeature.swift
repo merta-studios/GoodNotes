@@ -68,7 +68,9 @@ struct ZoomViewState {
         }
     }
 
-    static let minBoxWidthNorm: CGFloat = 0.125
+    /// V220 (#4): gemeinsam mit `effectiveMaximumZoom` (0.14 = ≙7×) — „8× zu stark,
+    /// aber nicht wieder zu klein".
+    static let minBoxWidthNorm: CGFloat = 0.14
     static let maxBoxWidthNorm: CGFloat = 0.92
     /// V105 (#10g) allowed 50%; V151 (#2) raised it so the green box can reach
     /// further past the page edge and the user can write beyond the paper edge.

@@ -132,9 +132,17 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             // das Suchfeld ist eine ZUSÄTZLICHE Zeile darüber.
             controlsRow.isHidden = false
             searchInputField.isHidden = !showingSearchPlaceholder
+            // V220 (#13): „Bei Lupe nur Darstellung! Sonst nichts!" — im Such-Modus
+            // verschwinden „Alle Seiten" und „Auswählen" komplett.
+            filterButton.isHidden = showingSearchPlaceholder
+            selectButton.isHidden = showingSearchPlaceholder
             if showingSearchPlaceholder {
                 searchInputField.text = searchQuery
             }
+            // V220 (#13): „Darstellungs-Stand speichern!" — der Darstellungs-Modus
+            // (Klein/Groß/Fenster) wird bei JEDEM Moduswechsel defensiv persistiert,
+            // damit er beim Wieder-Öffnen der Lupe/Seitenübersicht sicher erhalten bleibt.
+            PagesDisplayMode.persisted = displayMode
             applySearchFilter()
             sectionSegmented.isHidden = showingSearchPlaceholder
             setNeedsLayout()
@@ -1725,7 +1733,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         applyRestingRect(searchInputField, CGRect(x: pad, y: controlsY + visibleControlsH + searchExtraH - (showingSearchPlaceholder ? controlsH : 0),
                                                   width: normalRowW, height: controlsH))
         let gap: CGFloat = 7
-        let buttons = [filterButton, displayButton, selectButton]
+        // V220 (#13): „Bei Lupe nur Darstellung!" — im Such-Modus belegt „Darstellung"
+        // die ganze Reihe (keine „Alle Seiten"-/„Auswählen"-Buttons).
+        let buttons = showingSearchPlaceholder
+            ? [displayButton]
+            : [filterButton, displayButton, selectButton]
         let intrinsicWidths = buttons.map { ceil($0.sizeThatFits(CGSize(width: 400, height: controlsH)).width) }
         let totalIntrinsic = intrinsicWidths.reduce(0, +) + gap * CGFloat(buttons.count - 1)
         let widths: [CGFloat]

@@ -127,6 +127,10 @@ struct DocumentPageManifest: Codable {
 struct LazyDocumentLoadResult {
     let pages: [NotebookPage]
     let unloadedPageIDs: Set<UUID>
+    /// V220 (#1): „ULTRA KRITISCH … ein einziges Blatt eine leere A5-Seite!!!" — true wenn
+    /// die Lieferung der NOTFALL-Platzhalter ist (Inhalt existiert auf Disk, war aber nicht
+    /// lesbar). Solche Seiten dürfen NIEMALS als echter Inhalt behandelt/gespeichert werden.
+    var usedFallback: Bool = false
 }
 
 /// Persisted full live state for an OPEN Bar-1 tab.
@@ -1054,16 +1058,18 @@ final class DocumentLibraryStore: @unchecked Sendable {
                 self.markDocumentPagesNotLoaded(documentID)
                 let fallback = [NotebookPage(strokes: [], template: .defaultBlankA5)]
                 DispatchQueue.main.async {
-                    completion(LazyDocumentLoadResult(pages: fallback, unloadedPageIDs: []))
+                    completion(LazyDocumentLoadResult(pages: fallback, unloadedPageIDs: [],
+                                                      usedFallback: true))
                 }
                 return
             }
             let total = manifest.pageIDs.count
             // Small documents (<= 6 pages) load all at once; larger documents lazy-load off-screen pages!
             if total <= 6 {
-                let loaded = self.readPagesFromDisk(for: documentID)
+                let read = self.readPagesFromDiskChecked(for: documentID)
                 DispatchQueue.main.async {
-                    completion(LazyDocumentLoadResult(pages: loaded, unloadedPageIDs: []))
+                    completion(LazyDocumentLoadResult(pages: read.pages, unloadedPageIDs: [],
+                                                      usedFallback: read.isFallback))
                 }
                 return
             }
@@ -1274,7 +1280,15 @@ final class DocumentLibraryStore: @unchecked Sendable {
     }
 
     private func readPagesFromDisk(for documentID: UUID) -> [NotebookPage] {
-        if let loaded = readPersistedPages(for: documentID) { return loaded }
+        readPagesFromDiskChecked(for: documentID).pages
+    }
+
+    /// V220 (#1): wie `readPagesFromDisk`, meldet aber mit `isFallback`, ob die leere A5 ein
+    /// NOTFALL-Platzhalter ist (Inhalt auf Disk vorhanden, aber nicht lesbar) statt echtes,
+    /// neu angelegtes Dokument.
+    private func readPagesFromDiskChecked(for documentID: UUID)
+        -> (pages: [NotebookPage], isFallback: Bool) {
+        if let loaded = readPersistedPages(for: documentID) { return (loaded, false) }
         // V195 (#15): No readable page could be produced. For a genuinely new notebook that is
         // fine (one blank sheet), but for a document that already HAS files on disk this is a
         // read error — the blank sheet must never be saved over the real content, so the load
@@ -1282,10 +1296,11 @@ final class DocumentLibraryStore: @unchecked Sendable {
         if documentHasPersistedContent(documentID) {
             NSLog("[DocumentLibraryStore] Document %@ has content on disk but nothing was readable — refusing to treat it as blank.",
                   documentID.uuidString)
+            return ([NotebookPage(strokes: [], template: .defaultBlankA5)], true)
         } else {
             markDocumentPagesLoaded(documentID)
+            return ([NotebookPage(strokes: [], template: .defaultBlankA5)], false)
         }
-        return [NotebookPage(strokes: [], template: .defaultBlankA5)]
     }
 
     /// True when the document folder already holds a manifest or at least one page file.
@@ -1309,8 +1324,18 @@ final class DocumentLibraryStore: @unchecked Sendable {
                              dirtyPageIDs: Set<UUID>?,
                              unloadedPageIDs: Set<UUID> = [],
                              refreshPage0Thumbnail: Bool = false,
+                             snapshotIsPlaceholder: Bool = false,
                              sourceWindowID: UUID) {
         guard !pages.isEmpty else { return }
+        // V220 (#1): „Was wäre wohl passiert wenn ich auf der leeren Seite was geändert
+        // hätte!!! Mein Hefter stand auf dem Spiel" — ein SYNTHETISCHER Platzhalter
+        // (Notfall-A5 nach Lesefehler) wird NIEMALS geschrieben — weder per-page noch
+        // strukturell. Sonst ersetzt er später echte Seiten.
+        if snapshotIsPlaceholder {
+            NSLog("[DocumentLibraryStore] Refusing to save synthetic placeholder snapshot for %@.",
+                  documentID.uuidString)
+            return
+        }
         // V195 (#15) DATA-LOSS GUARD: a structural save rewrites `manifest.json` and sweeps away
         // every page file the snapshot does not contain. It is therefore only allowed for a
         // document whose COMPLETE page set was read from disk in this process.
@@ -1337,6 +1362,16 @@ final class DocumentLibraryStore: @unchecked Sendable {
         if dirtyPageIDs == nil, !arePagesFullyLoaded(documentID) {
             NSLog("[DocumentLibraryStore] Structural save for %@ downgraded to per-page save — full page set not loaded in this process.",
                   documentID.uuidString)
+            effectiveDirty = Set(pages.map(\.id))
+        } else if dirtyPageIDs == nil, !unloadedPageIDs.isEmpty,
+                  let known = document(withID: documentID), pages.count < known.pageCount {
+            // V220 (#1): Zweite Verteidigungslinie — ein struktureller Snapshot, der
+            // KLEINER als die bekannte Seitenzahl ist, während noch Stubs nachgeladen
+            // werden, ist nie ein legitimes Löschen, sondern ein verkürztes Arbeits-Array
+            // („1 leere Seite überschreibt 13 echte"-Klasse). Dann NIEMALS das Manifest
+            // neu schreiben — nur per-page persistieren.
+            NSLog("[DocumentLibraryStore] Structural save for %@ downgraded — snapshot (%ld) smaller than known page count (%ld) with lazy stubs pending.",
+                  documentID.uuidString, pages.count, known.pageCount)
             effectiveDirty = Set(pages.map(\.id))
         } else {
             effectiveDirty = dirtyPageIDs
@@ -1930,7 +1965,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
         documents.removeAll { $0.id == id }
         let beforeCount = tabSession.tabs.count
         tabSession.tabs.removeAll { $0.documentID == id }
-        var tabRemoved = beforeCount != tabSession.tabs.count
+        let tabRemoved = beforeCount != tabSession.tabs.count
         if tabRemoved {
             if let active = tabSession.activeTabID,
                !tabSession.tabs.contains(where: { $0.id == active }) {

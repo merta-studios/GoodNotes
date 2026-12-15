@@ -2184,6 +2184,9 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
     var onActivation: ((UIView, Bool) -> Void)?
+    // V220 (#2): globales Lade-Overlay für die Zwischenablage-Aktion (count-basiert
+    // über den NotebookView-Hook gepaart).
+    var onLoadingOverlayChange: ((Bool) -> Void)?
 
     private let currentTemplate: PageTemplateDescriptor
     private let showsPositionControl: Bool
@@ -2341,6 +2344,12 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
             }
             row.addTarget(self, action: def.action, for: .touchUpInside)
             if def.action == #selector(pasteFromClipboardTapped(_:)) {
+                // V220 (#3): Fenster SOFORT einblenden — die Zeile startet gedimmt und
+                // wird nach dem Anzeigen asynchron aktiviert (Clipboard-Check blockiert
+                // das Öffnen nie mehr).
+                row.isEnabled = false
+                row.isUserInteractionEnabled = false
+                row.alpha = 0.42
                 pasteRow = row
             }
             view.addSubview(row)
@@ -2365,12 +2374,20 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
-        refreshPasteAvailability()
+        schedulePasteAvailabilityCheck()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        refreshPasteAvailability()
+        schedulePasteAvailabilityCheck()
+    }
+
+    /// V220 (#3): der Clipboard-Check läuft NACHDEM das Fenster sichtbar ist — nie
+    /// wieder verzögert er das Einblenden („das Fenster ist laggy").
+    private func schedulePasteAvailabilityCheck() {
+        DispatchQueue.main.async { [weak self] in
+            self?.refreshPasteAvailability()
+        }
     }
 
     @objc private func refreshPasteAvailabilityNotification() {
@@ -2516,10 +2533,16 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
             refreshPasteAvailability()
             return
         }
+        // V220 (#2): "Aktion Zwischenablage lädt ewig OHNE Ladeanzeige" — die gesamte
+        // Tap-Kette (Popover-Abbau + Importstart) läuft unter dem globalen Lade-Overlay.
+        // Count-basiert gepaart: begin/end in `importPagesFromClipboard` nestet sicher in
+        // dieses äußere Paar; der Overlay-Blocker steht ab TAP bis zum Import-Abschluss.
+        onLoadingOverlayChange?(true)
         onActivation?(sender, sender.wasPressedByPencil)
         let pos = selectedPosition
         onBubbleDismiss?()
         onImportSource?(.pasteboard, pos)
+        onLoadingOverlayChange?(false)
     }
 
     @objc private func closeTapped() {
