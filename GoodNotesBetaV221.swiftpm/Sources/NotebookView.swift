@@ -438,6 +438,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return widest > 0 && widest * fingerScrollView.zoomScale <= canvasRect.width + 1
     }
     private var tabSwitchToken: UInt64 = 0
+    /// V221 (#1): Escape-Status — der Nutzer hat das Lade-Fenster geschlossen, während
+    /// der Hintergrund-Retry weiterläuft (kein Stuck-Screen).
+    private var documentLoadOverlayEscaped = false
+    /// V221 (#1): sobald wahr, bekommt das große Lade-Fenster ein Escape-Kreuz.
+    private var loadingOverlayEscapeEnabled = false
     /// V190 (#1): Blocks capacitive single-finger stylus drawing in `.otherStylus` mode once
     /// a 2-finger zoom/pan begins until EVERY `.direct` finger has lifted off the screen.
     private var suppressCapacitiveStylusUntilAllLifted = false
@@ -38507,12 +38512,8 @@ extension NotebookView: UITextViewDelegate {
     }
 
     // MARK: - V221 (#1) Dokument-Lade-Overlay (Notfall-Platzhalter-Phase)
-
-    /// V221 (#1): Escape-Status — der Nutzer hat das Lade-Fenster geschlossen, während
-    /// der Hintergrund-Retry weiterläuft (kein Stuck-Screen).
-    private var documentLoadOverlayEscaped = false
-    /// V221 (#1): sobald wahr, bekommt das große Lade-Fenster ein Escape-Kreuz.
-    private var loadingOverlayEscapeEnabled = false
+    // (Die zugehörigen Flags `documentLoadOverlayEscaped`/`loadingOverlayEscapeEnabled`
+    // liegen im Class-Body — Extensions dürfen keine Stored Properties haben.)
 
     /// Wie `beginGlobalLoadingOverlay()`, aber für Dokument-Ladevorgänge: setzt die
     /// Notfall-Zustände zurück.
@@ -38529,10 +38530,11 @@ extension NotebookView: UITextViewDelegate {
     private func finishDocumentLoading(result: LazyDocumentLoadResult, onReady: (() -> Void)?) {
         if result.usedFallback {
             loadingOverlayEscapeEnabled = true
-            loadingStatusWindow?.attachCloseButton { [weak self] in
+            loadingStatusWindow?.onClose = { [weak self] in
                 self?.documentLoadOverlayEscaped = true
                 self?.endGlobalLoadingOverlay()
             }
+            loadingStatusWindow?.attachCloseButton()
             loadingStatusWindow?.setStatus("Inhalt wird automatisch erneut geladen…")
             onReady?()
             return

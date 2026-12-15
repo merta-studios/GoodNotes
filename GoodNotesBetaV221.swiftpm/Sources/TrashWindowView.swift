@@ -231,7 +231,6 @@ final class TrashWindowView: UIView {
         cfg.baseForegroundColor = foreground
         cfg.baseBackgroundColor = AppTheme.surface
         cfg.background.cornerRadius = 12
-        cfg.background.cornerStyle = .continuous
         cfg.background.strokeColor = AppTheme.border
         cfg.background.strokeWidth = 1
         cfg.titleTextAttributesTransformer = .init { incoming in
