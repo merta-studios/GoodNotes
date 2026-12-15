@@ -1965,7 +1965,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
         documents.removeAll { $0.id == id }
         let beforeCount = tabSession.tabs.count
         tabSession.tabs.removeAll { $0.documentID == id }
-        var tabRemoved = beforeCount != tabSession.tabs.count
+        let tabRemoved = beforeCount != tabSession.tabs.count
         if tabRemoved {
             if let active = tabSession.activeTabID,
                !tabSession.tabs.contains(where: { $0.id == active }) {

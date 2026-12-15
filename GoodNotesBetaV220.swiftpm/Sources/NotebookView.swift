@@ -39219,18 +39219,24 @@ extension NotebookView: UITextViewDelegate {
         }
         CATransaction.flush()
 
-        let applyLoaded: ([NotebookPage]) -> Void = { [weak self] loadedPages in
+        let applyLoaded: (LazyDocumentLoadResult) -> Void = { [weak self] result in
             guard let self, self.tabSwitchToken == token else { return }
             guard let curIdx = self.bar1Tabs.firstIndex(where: { $0.id == targetID }) else {
                 UIView.performWithoutAnimation { self.hideTabSwitchBlocker() }
                 self.isSwitchingBar1Tab = false
                 return
             }
+            let loadedPages = result.pages
             self.bar1Tabs[curIdx].pages = self.mergeUserStrokes(from: self.bar1Tabs[curIdx].pages,
                                                                into: loadedPages)
-            self.bar1Tabs[curIdx].hasLoadedPages = true
-            self.pagesAreSyntheticPlaceholder = false
-            DocumentLibraryStore.shared.markDocumentPagesLoaded(targetDocID)
+            // V220 (#1): Notfall-Platzhalter NIE als echte Seiten markieren.
+            self.bar1Tabs[curIdx].hasLoadedPages = !result.usedFallback
+            self.pagesAreSyntheticPlaceholder = result.usedFallback
+            if result.usedFallback {
+                DocumentLibraryStore.shared.markDocumentPagesNotLoaded(targetDocID)
+            } else {
+                DocumentLibraryStore.shared.markDocumentPagesLoaded(targetDocID)
+            }
             if let meta = DocumentLibraryStore.shared.document(withID: targetDocID) {
                 self.bar1Tabs[curIdx].title = meta.name
                 self.bar1Tabs[curIdx].contentRevision = meta.contentRevision
@@ -39274,7 +39280,9 @@ extension NotebookView: UITextViewDelegate {
         }
 
         if alreadyLoaded {
-            DispatchQueue.main.async { applyLoaded(cachedPages) }
+            DispatchQueue.main.async {
+                applyLoaded(LazyDocumentLoadResult(pages: cachedPages, unloadedPageIDs: []))
+            }
         } else {
             // V197 (#5): lazy — sizes first, contents on demand.
             loadDocumentPagesLazy(for: targetDocID,
@@ -39382,10 +39390,15 @@ extension NotebookView: UITextViewDelegate {
                     guard let self else { return }
                     if let ci = self.bar1Tabs.firstIndex(where: { $0.id == tID }) {
                         self.bar1Tabs[ci].pages = self.mergeUserStrokes(from: self.bar1Tabs[ci].pages,
-                                                                        into: loaded)
-                        self.bar1Tabs[ci].hasLoadedPages = true
-                            self.pagesAreSyntheticPlaceholder = false
-                        DocumentLibraryStore.shared.markDocumentPagesLoaded(dID)
+                                                                        into: loaded.pages)
+                        // V220 (#1): Notfall-Platzhalter NIE als echte Seiten markieren.
+                        self.bar1Tabs[ci].hasLoadedPages = !loaded.usedFallback
+                        self.pagesAreSyntheticPlaceholder = loaded.usedFallback
+                        if loaded.usedFallback {
+                            DocumentLibraryStore.shared.markDocumentPagesNotLoaded(dID)
+                        } else {
+                            DocumentLibraryStore.shared.markDocumentPagesLoaded(dID)
+                        }
                         let snap = self.bar1Tabs[ci]
                         if self.activeBar1TabID == tID {
                             UIView.performWithoutAnimation {

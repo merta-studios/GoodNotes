@@ -563,7 +563,11 @@ final class TrashWindowView: UIView {
                         return
                     }
                     remaining.removeFirst()
-                    PageTrashStore.shared.move(id: id, toDocument: targetDocID)
+                    // `move` ist @MainActor (ruft ensureDocumentParentExists auf) — dieser
+                    // Chunk-Tick läuft garantiert auf Main (DispatchQueue.main).
+                    MainActor.assumeIsolated {
+                        PageTrashStore.shared.move(id: id, toDocument: targetDocID)
+                    }
                     DispatchQueue.main.async { step() }
                 }
                 step()
