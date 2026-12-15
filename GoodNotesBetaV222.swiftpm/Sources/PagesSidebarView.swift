@@ -120,7 +120,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     /// durchsuchen" + die grünen Buttons (Inhalt folgt später).
     var showingSearchPlaceholder: Bool = false {
         didSet {
-            guard showingSearchPlaceholder != oldValue else { return }
+            // V222 (#7d): kein `!= oldValue`-Guard mehr — auch ein erneutes Setzen auf
+            // denselben Wert MUSS refreshen (staler Zustand = „öffnet manchmal
+            // Dokument durchsuchen").
             // V221 (#9): „bei Lupe NUR Darstellung (KEINE Suchleiste, KEIN „Alle Seiten",
             // KEIN „Auswählen"); Stand wird nicht gespeichert; V220-P13 griff nicht!" —
             // ROOT CAUSE: updateModeVisibility() läuft bei JEDEM Refresh (update(),
@@ -808,10 +810,14 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     }
 
     private func buildDisplayMenu() -> UIMenu {
-        let actions = PagesDisplayMode.allCases.map { mode in
+        // V222 (#7b): „bei Dokument durchsuchen … Es soll nur eine Auswahl geben:
+        // Normal und Fenster“ — KEIN Groß/Klein mehr („wird es nicht geben“).
+        // „Normal“ = das große Raster (.large), „Fenster“ = das zentrale Fenster.
+        let actions: [PagesDisplayMode] = [.large, .window]
+        let actions2 = actions.map { mode in
             UIAction(
-                title: mode.title,
-                state: displayMode == mode ? .on : .off
+                title: mode == .large ? "Normal" : "Fenster",
+                state: (displayMode == mode || (mode == .large && displayMode == .small)) ? .on : .off
             ) { [weak self] _ in
                 guard let self else { return }
                 guard self.displayMode != mode else { return }
@@ -829,7 +835,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 }
             }
         }
-        return UIMenu(children: actions)
+        return UIMenu(children: actions2)
     }
 
     private func updateModeVisibility() {

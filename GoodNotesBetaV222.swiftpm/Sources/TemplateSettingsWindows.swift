@@ -35,6 +35,13 @@ class TemplateSettingsWindow: UIView {
         CGSize(width: cardWidth, height: cardHeight)
     }
 
+    /// V222 (#6d): „bei diesem Farbpaletten-Fenster links keine Abrundung wie es
+    /// jetzt ist" — die Karte bekommt eine FLACHE linke Kante (Buchrücken-Kante wie
+    /// bei den Notizbuch-Vorschauen), alle anderen Ecken bleiben rund.
+    func setCardFlatLeftEdge() {
+        card.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+    }
+
     init(title: String, width: CGFloat, height: CGFloat, isHosted: Bool = false) {
         cardWidth = width
         cardHeight = height
@@ -1154,19 +1161,26 @@ final class TemplateCoverColorWindow: TemplateSettingsWindow {
 
     private var selectedHex: String
     private var swatchControls: [UIControl] = []
-    private static let cols = 5
-    private static let cell: CGFloat = 30
-    private static let gap: CGFloat = 12
+    private var isCustomSelected = false
+    /// V222 (#6c): „Kreise wie echte, exakte Spalten-/Zeilenanzahl wie im
+    /// Ordner-erstellen-Fenster. Bitte, bitte exakt wie dort." — EXAKT die
+    /// `layoutColorPage`-Regeln (HomeFolderSystem): 8 Spalten, `PenSwatchButton`
+    /// 37×37 mit 23×23-Dot (r11.5), Zeilen-Schritt 48, Rasterbreite
+    /// `min(width - 48, 368)` — 21 `PenPalette.standard`-Kreise + Regenbogenkreis.
+    private static let cols = 8
+    private static let swatchSize: CGFloat = 37
+    private static let rowStep: CGFloat = 48
 
     init(title: String, selectedHex: String, hosted: Bool) {
         self.selectedHex = selectedHex.uppercased()
-        let rows = Int(ceil(Double(PenPalette.standard.count + 1) / Double(TemplateCoverColorWindow.cols)))
-        let inset: CGFloat = 18
+        let items = PenPalette.standard.count + 1
+        let rows = Int(ceil(Double(items) / Double(TemplateCoverColorWindow.cols)))
+        let totalH = CGFloat(rows - 1) * TemplateCoverColorWindow.rowStep + TemplateCoverColorWindow.swatchSize
         super.init(title: title,
-                   width: inset * 2 + CGFloat(TemplateCoverColorWindow.cols) * TemplateCoverColorWindow.cell
-                        + CGFloat(TemplateCoverColorWindow.cols - 1) * TemplateCoverColorWindow.gap,
-                   height: 52 + CGFloat(rows) * (TemplateCoverColorWindow.cell + TemplateCoverColorWindow.gap) + 14,
+                   width: 416,
+                   height: 52 + totalH + 22,
                    isHosted: hosted)
+        setCardFlatLeftEdge()
         buildSwatches()
     }
 
@@ -1178,28 +1192,41 @@ final class TemplateCoverColorWindow: TemplateSettingsWindow {
     }
 
     private func buildSwatches() {
-        for hex in PenPalette.standard {
-            let btn = UIControl()
-            btn.accessibilityLabel = hex
-            btn.layer.cornerRadius = 15
-            btn.layer.cornerCurve = .continuous
-            btn.backgroundColor = PenPalette.color(hex)
-            btn.addAction(UIAction { [weak self] _ in
+        for rawHex in PenPalette.standard {
+            let hex = rawHex.uppercased()
+            // EXAKT der Ordner-erstellen-Swatch (PenSwatchButton 37×37, Dot 23×23).
+            let swatch = PenSwatchButton(frame: CGRect(x: 0, y: 0, width: 37, height: 37))
+            swatch.layer.cornerRadius = 18.5
+            swatch.hoverSurfaceColor = AppTheme.hover.withAlphaComponent(0.16)
+            let dot = UIView(frame: CGRect(x: 7, y: 7, width: 23, height: 23))
+            dot.isUserInteractionEnabled = false
+            dot.backgroundColor = PenPalette.color(hex)
+            dot.layer.cornerRadius = 11.5
+            dot.layer.borderWidth = 0.7
+            dot.layer.borderColor = UIColor.black.withAlphaComponent(0.2).cgColor
+            swatch.addSubview(dot)
+            swatch.dot = dot
+            swatch.accessibilityLabel = hex
+            swatch.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
-                self.selectedHex = hex.uppercased()
+                self.selectedHex = hex
+                self.isCustomSelected = false
                 self.refreshSelection()
                 UISelectionFeedbackGenerator().selectionChanged()
-                self.onSelectHex?(hex.uppercased())
+                self.onSelectHex?(hex)
             }, for: .touchUpInside)
-            contentView.addSubview(btn)
-            swatchControls.append(btn)
+            contentView.addSubview(swatch)
+            swatchControls.append(swatch)
         }
         // Regenbogenkreis (exakt der Lasso-72-Sektor-Kreis) → Apple-Farbwähler.
         let rainbow = UIControl()
         rainbow.accessibilityLabel = "Eigene Farbe wählen"
+        rainbow.layer.cornerRadius = 18.5
+        rainbow.layer.cornerCurve = .continuous
         let iv = UIImageView(image: SharedRainbowCircleRenderer.makeImage(
-            diameter: 30, scale: max(2, traitCollection.displayScale)))
+            diameter: 28, scale: max(2, traitCollection.displayScale)))
         iv.isUserInteractionEnabled = false
+        iv.frame = CGRect(x: 4.5, y: 4.5, width: 28, height: 28)
         rainbow.addSubview(iv)
         rainbow.addAction(UIAction { [weak self] _ in
             UISelectionFeedbackGenerator().selectionChanged()
@@ -1212,14 +1239,14 @@ final class TemplateCoverColorWindow: TemplateSettingsWindow {
 
     private func refreshSelection() {
         let isStandard = PenPalette.standard.contains { $0.uppercased() == selectedHex }
+        isCustomSelected = !isStandard
         for (i, ctrl) in swatchControls.enumerated() {
-            if i < PenPalette.standard.count {
-                let sel = (PenPalette.standard[i].uppercased() == selectedHex)
-                ctrl.layer.borderWidth = sel ? 2.6 : 1
-                ctrl.layer.borderColor = (sel ? AppTheme.penSelection : UIColor.systemGray3).cgColor
+            if let swatch = ctrl as? PenSwatchButton {
+                swatch.isActiveSwatch = (i < PenPalette.standard.count)
+                    && (PenPalette.standard[i].uppercased() == selectedHex)
             } else {
-                ctrl.layer.borderWidth = isStandard ? 0 : 2.6
-                ctrl.layer.borderColor = AppTheme.penSelection.cgColor
+                ctrl.layer.borderWidth = isCustomSelected ? 2.6 : 1
+                ctrl.layer.borderColor = (isCustomSelected ? AppTheme.penSelection : UIColor.systemGray3).cgColor
             }
         }
     }
@@ -1227,18 +1254,25 @@ final class TemplateCoverColorWindow: TemplateSettingsWindow {
     override func layoutContent() {
         let w = contentView.bounds.width
         guard w > 20 else { return }
-        let cols = TemplateCoverColorWindow.cols
-        let cell = TemplateCoverColorWindow.cell
-        let gap = TemplateCoverColorWindow.gap
-        let gridW = CGFloat(cols) * cell + CGFloat(cols - 1) * gap
-        let x0 = floor((w - gridW) * 0.5)
-        for (i, ctrl) in swatchControls.enumerated() {
-            let r = i / cols, c = i % cols
-            ctrl.frame = CGRect(x: x0 + CGFloat(c) * (cell + gap),
-                                y: 6 + CGFloat(r) * (cell + gap),
-                                width: cell, height: cell)
-            if let iv = ctrl.subviews.first as? UIImageView {
-                iv.frame = ctrl.bounds
+        // EXAKT `layoutColorPage` (Ordner erstellen).
+        let columns = TemplateCoverColorWindow.cols
+        let swatchSize = TemplateCoverColorWindow.swatchSize
+        let rowStep = TemplateCoverColorWindow.rowStep
+        let gridW = min(w - 48, 368)
+        let gap = max(2, (gridW - CGFloat(columns) * swatchSize) / CGFloat(columns - 1))
+        let totalItems = swatchControls.count
+        let rows = Int(ceil(Double(totalItems) / Double(columns)))
+        let totalH = CGFloat(rows - 1) * rowStep + swatchSize
+        let startX = round((w - gridW) * 0.5)
+        let startY = max(8, round((contentView.bounds.height - totalH) * 0.42))
+        for (index, ctrl) in swatchControls.enumerated() {
+            let r = index / columns
+            let c = index % columns
+            ctrl.frame = CGRect(x: startX + CGFloat(c) * (swatchSize + gap),
+                                y: startY + CGFloat(r) * rowStep,
+                                width: swatchSize, height: swatchSize)
+            if ctrl.subviews.first is UIImageView {
+                ctrl.subviews.first?.frame = CGRect(x: 4.5, y: 4.5, width: 28, height: 28)
             }
         }
         refreshSelection()

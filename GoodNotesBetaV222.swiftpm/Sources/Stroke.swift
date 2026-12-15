@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import UIKit
+import UniformTypeIdentifiers
 
 // Coordinates are fractions of the A5 page, independent of the current zoom and screen.
 // The model deliberately contains no encoder-to-disk, autosave, import or export yet.
@@ -863,6 +864,64 @@ struct NotebookPage: Codable {
             template: template,
             strokes: [])
     }
+}
+
+// MARK: - GodNotes Advanced (V222 #8)
+
+/// V222 (#8): „GodNotes Advanced" — eigenes Dateiformat OHNE Bilddaten/Pixel:
+/// ein versionierter JSON-Container um die EXAKTEN Seiten-Daten (Striche,
+/// Radieren, Text — alles nach dem Re-Import weiter bearbeitbar). Speichert
+/// EINZELNE Seiten („es wird nur einzelne Seiten gespeichert, nicht ganze
+/// Notizbücher"). Dateiendung: `.godnotesadvanced`.
+struct GodNotesAdvancedFile: Codable {
+    static let currentFormatVersion = 1
+    static let fileExtension = "godnotesadvanced"
+    static let utiIdentifier = "de.mertastudios.goodnotes.advanced"
+
+    let format: String
+    let formatVersion: Int
+    let appVersion: String?
+    let exportedAt: Date?
+    let pages: [NotebookPage]
+
+    init(pages: [NotebookPage]) {
+        self.format = "godnotesadvanced"
+        self.formatVersion = GodNotesAdvancedFile.currentFormatVersion
+        self.appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        self.exportedAt = Date()
+        self.pages = pages
+    }
+
+    /// Encoder EXAKT wie `DocumentLibraryStore.makeEncoder` (ISO8601-Daten,
+    /// NaN/Infinity als String — sonst schlägt das Encoden ganzer Seiten fehl).
+    func encoded() throws -> Data {
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        enc.nonConformingFloatEncodingStrategy = .convertToString(
+            positiveInfinity: "Infinity", negativeInfinity: "-Infinity", nan: "NaN")
+        return try enc.encode(self)
+    }
+
+    static func decode(from data: Data) throws -> GodNotesAdvancedFile {
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        dec.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "Infinity", negativeInfinity: "-Infinity", nan: "NaN")
+        let file = try dec.decode(GodNotesAdvancedFile.self, from: data)
+        guard file.format == "godnotesadvanced" else {
+            throw GodNotesAdvancedError.wrongFormat
+        }
+        return file
+    }
+}
+
+enum GodNotesAdvancedError: Error {
+    case wrongFormat
+}
+
+extension UTType {
+    /// V222 (#8): UTI der `.godnotesadvanced`-Dateien (in Info.plist deklariert).
+    static let godNotesAdvanced = UTType(exportedAs: GodNotesAdvancedFile.utiIdentifier)
 }
 
 // Kept separate from the view so erasing can split a stroke rather than delete

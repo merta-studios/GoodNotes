@@ -173,6 +173,9 @@ final class RoundedActionButton: AccessoryButton {
     /// detail value (the circle in front of "Weiß") instead of before the
     /// option title ("Papierfarbe").
     var swatchBeforeValue = false { didSet { setNeedsLayout() } }
+    /// V222 (#6a): „KEIN Farbcode, nur Farbkreis" — der Swatch sitzt rechts am
+    /// Value-Platz (vor dem Pfeil), auch OHNE Detailtext.
+    var swatchOnlyValue = false { didSet { setNeedsLayout() } }
 
     /// V116 (#8): Shows the selected paper colour as a small circle directly before the
     /// option text (used by "Papierfarbe").
@@ -318,6 +321,14 @@ final class RoundedActionButton: AccessoryButton {
                 let titleW = max(20, detailText.frame.minX - leftX - 8)
                 titleText.frame = CGRect(x: leftX, y: 0, width: titleW, height: bounds.height)
             }
+        } else if swatchOnlyValue && hasLeadingIcon && swatchBeforeValue {
+            // V222 (#6a): Farbkreis am Value-Platz OHNE Text.
+            let iconSize: CGFloat = 18
+            leadingIcon.frame = CGRect(x: rightEdge - iconSize, y: (bounds.height - iconSize) * 0.5,
+                                       width: iconSize, height: iconSize)
+            titleText.frame = CGRect(x: leftX, y: 0,
+                                     width: max(20, leadingIcon.frame.minX - leftX - 10),
+                                     height: bounds.height)
         } else {
             titleText.frame = CGRect(x: leftX, y: 0,
                                      width: max(20, rightEdge - leftX),

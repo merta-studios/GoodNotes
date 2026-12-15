@@ -4912,7 +4912,10 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
         let unavailableRowH: CGFloat = 56
         let showKeep = (selectedFormat == .pdf || selectedFormat == .image)
         let showZip = (selectedFormat == .image)
-        let showUnavailable = (selectedFormat == .goodnotes || selectedFormat == .goodnotesAdvanced)
+        // V222 (#8): „die Option ‚noch nicht verfügbar‘ entfernen" bei GoodNotes
+        // Advanced — JETZT verfügbar. Übrig bleibt die Zeile nur beim normalen
+        // GoodNotes-Typ („den normalen GodNotes-Typ sollst du noch nicht vorbereiten").
+        let showUnavailable = (selectedFormat == .goodnotes)
         var optionH: CGFloat = 0
         if showKeep { optionH += divH + rowH }
         if showZip { optionH += divH + rowH }
@@ -5081,7 +5084,7 @@ final class ExportPagesModalOverlayView: UIView, UITextFieldDelegate {
             keepTemplate: keepTemplateSwitch.isOn,
             asZip: asZipSwitch.isOn,
             pageCount: selectedPageCount)
-        if selectedFormat == .pdf || selectedFormat == .image {
+        if selectedFormat == .pdf || selectedFormat == .image || selectedFormat == .goodnotesAdvanced {
             setExportInProgress(true)
         }
         onConfirm?(request)
