@@ -1130,6 +1130,27 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
         }
     }
 
+    /// V220 (#11): dieselbe Aspect-Fit-Mathematik wie `layoutFittedPreview` im
+    /// Papier-Fenster (MoreTemplatesOverlayView) — gleiche Fläche, gleiche Fit-Regel,
+    /// nur auf das Umschlag-Seitenverhältnis gerechnet.
+    private func fitCoverPreview(in area: CGRect, aspect: CGFloat) {
+        let ratio = max(0.2, aspect)
+        let fitW: CGFloat
+        let fitH: CGFloat
+        if area.width / max(1, area.height) > ratio {
+            fitH = area.height
+            fitW = fitH * ratio
+        } else {
+            fitW = area.width
+            fitH = fitW / ratio
+        }
+        previewShadowWrap.frame = CGRect(
+            x: area.minX + (area.width - fitW) * 0.5,
+            y: area.minY + (area.height - fitH) * 0.5,
+            width: round(fitW), height: round(fitH))
+        previewImageView.frame = previewShadowWrap.bounds
+    }
+
     /// V213 (#7): „es soll exakt wie das Papierfenster sein" — DIESELBE zentrierte
     /// Fenster-Überblendung wie alle anderen Fenster (reiner Opazitäts-Fade, KEIN
     /// Scale-Transform, 0.22/0.16 EaseOut/EaseIn). Vorher: Spring 0.28 + 0.94-Scale.
@@ -2361,43 +2382,47 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
             // Skelett: graue Sektion mit FESTER Höhe (kein springendes heroH), Caption
             // „Umschlag" oben, „Umschlag Einstellungen:" über den Zeilen, Bottom-Type-
             // Label unter der Vorschau auf capY — alles futuraMedium(12.5)/muted.
+            // V215 (#8): „Umschlag-Fenster EXAKT nach dem Papierfenster".
+            // V220 (#11): „alle Abstände, Fenstergröße, Breite, Höhe … auf der richtigen
+            // Höhe wie bei dem Papier Teil", „Text ist zu tief/unten", „Einstellungen
+            // auch auf der richtigen Höhe" — graue Sektion und ALLE Blöcke rechnen
+            // jetzt mit den Formeln des Papier-Fensters (MoreTemplatesOverlayView):
+            //   kompakt: topCapY = 16 + segShift, zentrierter 150×162-Block, unteres
+            //   Einstellungen-Band vertikal mittig, grayH = max(564, topCapY + 222 + band);
+            //   breit: Zweispalter leftColW = min(244, panelW * 0.36), Vorschau 176×204,
+            //   capY-Zentrierung beider Spalten, grayH = max(382, max(260, 22 + rowsTotalH) + 48).
+            // Der grayY-40-Versatz (Ursache „Text ist zu tief/unten") ist weg.
             let rowsTotalH = rowsH + (trayH > 0 ? 10 + trayH : 0)
-            let grayY = segShift + 40
-            let grayH: CGFloat = isCompact
-                ? max(564, 22 + 404 + 46 + 22 + rowsTotalH + 24)
-                : max(382, max(420, rowsTotalH + 48))
-            heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: grayY + grayH)
 
             topCaptionLabel.text = "Umschlag"
             topCaptionLabel.isHidden = false
-            topCaptionLabel.frame = CGRect(x: 0, y: grayY - 32, width: panelW, height: 20)
             bottomTypeLabel.text = selectedCover.title
             bottomTypeLabel.isHidden = false
             settingsTopLabel.text = "Umschlag Einstellungen:"
             settingsTopLabel.isHidden = false
 
             if isCompact {
-                let heroW: CGFloat = 280
-                let heroBoxH: CGFloat = 404
-                let maxPW = heroW - 16
-                let maxPH = heroBoxH - 16
-                var fw = maxPW, fh = fw * aspect
-                if fh > maxPH { fh = maxPH; fw = fh / max(0.2, aspect) }
-                previewShadowWrap.frame = CGRect(x: sidePad + (heroW - fw) * 0.5,
-                                                 y: grayY + 22 + (heroBoxH - fh) * 0.5,
-                                                 width: round(fw), height: round(fh))
-                previewImageView.frame = previewShadowWrap.bounds
-                let capY = grayY + 22 + heroBoxH + 30
-                bottomTypeLabel.frame = CGRect(x: sidePad, y: capY, width: heroW, height: 20)
-                // V219 (#9/#10): „Optionen nicht höhenmittig" — Band mittig im Restbereich.
-                let bandBlockH = (selectedCover.hasEditableSettings ? rowsH : 54) + 22 + 10
-                let restTop = grayY + 22 + heroBoxH + 46
-                let settingsBandTop = restTop
-                    + max(0, round((grayY + grayH - restTop - bandBlockH) * 0.5))
-                settingsTopLabel.frame = CGRect(x: sidePad, y: settingsBandTop - 22,
-                                                width: panelW - sidePad * 2, height: 18)
+                let topCapY: CGFloat = 16 + segShift
+                let settingsBlockH = selectedCover.hasEditableSettings ? (22 + rowsTotalH) : 0
+                let settingsBandH = max(120, settingsBlockH + 24)
+                let grayH: CGFloat = max(564, topCapY + 18 + 8 + 162 + 8 + 18 + 10 + settingsBandH)
+                heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: grayH)
+                let blockH: CGFloat = 18 + 8 + 162 + 8 + 18
+                let settingsBandTop = topCapY + blockH
+                    + max(0, round((grayH - topCapY - blockH - settingsBandH) * 0.5))
+                let blockY = topCapY + max(0, round((settingsBandTop - 10 - topCapY - blockH) * 0.5))
+                topCaptionLabel.frame = CGRect(x: sidePad, y: blockY,
+                                               width: panelW - sidePad * 2, height: 18)
+                let previewArea = CGRect(x: (panelW - 150) * 0.5, y: blockY + 26,
+                                         width: 150, height: 162)
+                fitCoverPreview(in: previewArea, aspect: aspect)
+                bottomTypeLabel.frame = CGRect(x: sidePad, y: previewArea.maxY + 8,
+                                               width: panelW - sidePad * 2, height: 18)
+                let setY = round(settingsBandTop + (settingsBandH - settingsBlockH) * 0.5)
                 if selectedCover.hasEditableSettings {
-                    settingsCard.frame = CGRect(x: sidePad, y: settingsBandTop + 22,
+                    settingsTopLabel.frame = CGRect(x: sidePad, y: setY,
+                                                    width: panelW - sidePad * 2, height: 18)
+                    settingsCard.frame = CGRect(x: sidePad, y: setY + 22,
                                                 width: panelW - sidePad * 2, height: rowsH)
                     layoutSettingsCardRows(rowH: rowH)
                     if trayH > 0 {
@@ -2408,31 +2433,36 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
                                             side: swatchSide, gap: swatchGap)
                     }
                 } else {
-                    lockedNoticeLabel.frame = CGRect(x: sidePad, y: settingsBandTop + 22,
-                                                     width: panelW - sidePad * 2, height: 54)
+                    settingsTopLabel.frame = CGRect(x: sidePad, y: setY,
+                                                    width: panelW - sidePad * 2, height: 0)
+                    lockedNoticeLabel.frame = CGRect(
+                        x: sidePad, y: round(settingsBandTop + (settingsBandH - 54) * 0.5),
+                        width: panelW - sidePad * 2, height: 54)
                 }
             } else {
-                let leftW = (panelW - sidePad * 2 - 22) * 0.44
-                let rightX = sidePad + leftW + 22
+                let leftColW = min(244, round(panelW * 0.36))
+                let rightX = sidePad + leftColW + 18
                 let rightW = panelW - rightX - sidePad
-                let heroW: CGFloat = 238
-                let heroBoxH: CGFloat = 336
-                let maxPW = heroW - 16
-                let maxPH = heroBoxH - 16
-                var fw = maxPW, fh = fw * aspect
-                if fh > maxPH { fh = maxPH; fw = fh / max(0.2, aspect) }
-                previewShadowWrap.frame = CGRect(x: sidePad + (leftW - fw) * 0.5,
-                                                 y: grayY + 22 + (heroBoxH - fh) * 0.5,
-                                                 width: round(fw), height: round(fh))
-                previewImageView.frame = previewShadowWrap.bounds
-                let capY = grayY + 22 + heroBoxH + 30
-                bottomTypeLabel.frame = CGRect(x: sidePad, y: capY, width: leftW, height: 20)
-                // V219 (#9/#10): Optionen-Spalte VERTIKAL MITTIG (vorher oben auf grayY).
-                let settingsBlockH2 = rowsTotalH > 0 ? (22 + rowsTotalH) : (22 + 54)
-                let rightTopY2 = grayY + round((grayH - settingsBlockH2) * 0.5)
-                settingsTopLabel.frame = CGRect(x: rightX, y: rightTopY2,
-                                                width: rightW, height: 18)
+                let grayH: CGFloat = max(382, max(260, 22 + rowsTotalH) + 48)
+                heroGraySection.frame = CGRect(x: 0, y: 0, width: panelW, height: grayH)
+                let previewBoxW = min(176, leftColW - 24)
+                let previewBoxH: CGFloat = 204
+                let leftBlockH: CGFloat = 20 + 8 + previewBoxH + 10 + 18
+                let rightBlockH: CGFloat = max(28, 22 + rowsTotalH)
+                let capY = segShift + round((grayH - segShift - max(leftBlockH, rightBlockH)) * 0.5)
+                topCaptionLabel.frame = CGRect(x: sidePad, y: capY, width: leftColW, height: 20)
+                let previewArea = CGRect(
+                    x: sidePad + (leftColW - previewBoxW) * 0.5,
+                    y: capY + 28,
+                    width: previewBoxW, height: previewBoxH)
+                fitCoverPreview(in: previewArea, aspect: aspect)
+                bottomTypeLabel.frame = CGRect(
+                    x: sidePad, y: previewArea.maxY + 10, width: leftColW, height: 18)
                 if selectedCover.hasEditableSettings {
+                    let settingsBlockH2 = 22 + rowsTotalH
+                    let rightTopY2 = segShift + round((grayH - segShift - settingsBlockH2) * 0.5)
+                    settingsTopLabel.frame = CGRect(x: rightX, y: rightTopY2,
+                                                    width: rightW, height: 18)
                     settingsCard.frame = CGRect(x: rightX, y: rightTopY2 + 22,
                                                 width: rightW, height: rowsH)
                     layoutSettingsCardRows(rowH: rowH)
@@ -2445,7 +2475,8 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
                     }
                 } else {
                     // V219 (#9/#10): auch der Hinweis sitzt höhenmittig.
-                    lockedNoticeLabel.frame = CGRect(x: rightX, y: rightTopY2 + 22,
+                    settingsTopLabel.frame = CGRect(x: rightX, y: 0, width: rightW, height: 0)
+                    lockedNoticeLabel.frame = CGRect(x: rightX, y: round((grayH - 54) * 0.5),
                                                      width: rightW, height: 54)
                 }
             }

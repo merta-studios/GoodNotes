@@ -38,6 +38,12 @@ final class TrashWindowView: UIView {
     private var itemCards: [UUID: TrashItemCard] = [:]
     private var selectionMode = false
     private var selectedIDs: Set<UUID> = []
+    // V220 (#9): Lade-System für lange Papierkorb-Aktionen (Endgültig löschen /
+    // Wiederherstellen / Bewegen) — V216-(#1)-Mechanismus aus dem Import-Flow:
+    // sofort abgedunkelt + Spinner, > 3 s großes Lade-Fenster.
+    private var trashLoadingDim: UIView?
+    private var trashLoadingWork: DispatchWorkItem?
+    private var trashLoadingWindow: LoadingStatusWindowView?
 
     private static let cardW: CGFloat = 150
     private static let cardPreviewH: CGFloat = 112
@@ -390,16 +396,72 @@ final class TrashWindowView: UIView {
 
     /// V213 (#5e): Wiederherstellen — Seiten in ihr Dokument, Notizbücher aus dem
     /// Papierkorb zurück ins Hauptmenü.
+    /// V220 (#9): „Ladesystem: überall wo lange Aktionen (abgedunkelt + Spinner +
+    /// > 3 s Lade-Screen)" — Dimmen + Spinner sofort, danach das große Lade-Fenster.
+    /// Die Aktionen laufen CHUNKED (ein Eintrag pro Runloop-Tick) — so bleiben
+    /// Spinner und Lade-Fenster während der Arbeit lebendig (kein Main-Thread-Block).
+    private func beginTrashLoading(_ title: String) {
+        endTrashLoading()
+        let dim = UIView(frame: bounds)
+        dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        addSubview(dim)
+        bringSubviewToFront(dim)
+        trashLoadingDim = dim
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.color = .white
+        spinner.startAnimating()
+        spinner.center = CGPoint(x: dim.bounds.midX, y: dim.bounds.midY)
+        spinner.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin,
+                                    .flexibleTopMargin, .flexibleBottomMargin]
+        dim.addSubview(spinner)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.trashLoadingDim != nil else { return }
+            let win = LoadingStatusWindowView(frame: self.bounds, title: title,
+                                              showsCloseButton: false)
+            win.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            win.alpha = 0
+            self.addSubview(win)
+            self.bringSubviewToFront(win)
+            win.beginSweeping()
+            UIView.animate(withDuration: 0.2) { win.alpha = 1 }
+            self.trashLoadingWindow = win
+        }
+        trashLoadingWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+    }
+
+    private func endTrashLoading() {
+        trashLoadingWork?.cancel()
+        trashLoadingWork = nil
+        trashLoadingDim?.removeFromSuperview()
+        trashLoadingDim = nil
+        if let win = trashLoadingWindow {
+            trashLoadingWindow = nil
+            win.dismissView()
+        }
+    }
+
     private func restoreEntries(_ ids: [UUID]) {
-        for id in ids {
+        // V220 (#9): Lade-Overlay + ein Eintrag pro Runloop-Tick (Chunking).
+        beginTrashLoading("Wird wiederhergestellt…")
+        var remaining = ids
+        func step() {
+            guard let id = remaining.first else {
+                reloadItems()
+                refreshSelectionChrome()
+                endTrashLoading()
+                return
+            }
+            remaining.removeFirst()
             if entryIsNotebook[id] == true {
                 DocumentLibraryStore.shared.restoreDocumentFromTrash(id: id)
             } else {
                 PageTrashStore.shared.restore(id: id)
             }
+            DispatchQueue.main.async { step() }
         }
-        reloadItems()
-        refreshSelectionChrome()
+        step()
     }
 
     /// V213 (#5e): Endgültig löschen — Seiten aus dem Seiten-Papierkorb, Notizbücher
@@ -407,10 +469,23 @@ final class TrashWindowView: UIView {
     private func purgeEntries(_ ids: [UUID]) {
         let pageIDs = ids.filter { entryIsNotebook[$0] != true }
         let docIDs = ids.filter { entryIsNotebook[$0] == true }
+        // V220 (#9): Lade-Overlay + Chunking — `purgeDocumentPermanently` löscht
+        // Datei-Ordner SYNCHRON (für große Notizbücher = lange Aktion ohne Anzeige).
+        beginTrashLoading("Wird gelöscht…")
         if !pageIDs.isEmpty { PageTrashStore.shared.purge(ids: pageIDs) }
-        for id in docIDs { DocumentLibraryStore.shared.purgeDocumentPermanently(id: id) }
-        reloadItems()
-        refreshSelectionChrome()
+        var remaining = docIDs
+        func step() {
+            guard let id = remaining.first else {
+                reloadItems()
+                refreshSelectionChrome()
+                endTrashLoading()
+                return
+            }
+            remaining.removeFirst()
+            DocumentLibraryStore.shared.purgeDocumentPermanently(id: id)
+            DispatchQueue.main.async { step() }
+        }
+        step()
     }
 
     /// „Bewegen öffnet das Bewegen Fenster mit ‚1 gelöschte Seite'".
@@ -432,13 +507,24 @@ final class TrashWindowView: UIView {
             }
             modal.onConfirmMoveItems = { [weak self, weak modal] targetFolderID in
                 modal?.dismissAnimated {
-                    for id in notebookIDs {
+                    guard let self else { return }
+                    // V220 (#9): Lade-Overlay + Chunking wie Wiederherstellen/Löschen.
+                    self.beginTrashLoading("Wird bewegt…")
+                    var remaining = notebookIDs
+                    func step() {
+                        guard let id = remaining.first else {
+                            DocumentLibraryStore.shared.moveDocuments(Set(notebookIDs),
+                                                                     toParent: targetFolderID)
+                            self.reloadItems()
+                            self.refreshSelectionChrome()
+                            self.endTrashLoading()
+                            return
+                        }
+                        remaining.removeFirst()
                         DocumentLibraryStore.shared.restoreDocumentFromTrash(id: id)
+                        DispatchQueue.main.async { step() }
                     }
-                    DocumentLibraryStore.shared.moveDocuments(Set(notebookIDs),
-                                                             toParent: targetFolderID)
-                    self?.reloadItems()
-                    self?.refreshSelectionChrome()
+                    step()
                 }
             }
             modal.onDismiss = { [weak modal] in
@@ -465,9 +551,22 @@ final class TrashWindowView: UIView {
         modal.singleItemName = ids.count == 1 ? "1 gelöschte Seite" : "\(ids.count) gelöschte Seiten"
         modal.onConfirmMovePages = { [weak self, weak modal] targetDocID in
             modal?.dismissAnimated {
-                for id in ids { PageTrashStore.shared.move(id: id, toDocument: targetDocID) }
-                self?.reloadItems()
-                self?.refreshSelectionChrome()
+                guard let self else { return }
+                // V220 (#9): Lade-Overlay + Chunking wie Wiederherstellen/Löschen.
+                self.beginTrashLoading("Wird bewegt…")
+                var remaining = ids
+                func step() {
+                    guard let id = remaining.first else {
+                        self.reloadItems()
+                        self.refreshSelectionChrome()
+                        self.endTrashLoading()
+                        return
+                    }
+                    remaining.removeFirst()
+                    PageTrashStore.shared.move(id: id, toDocument: targetDocID)
+                    DispatchQueue.main.async { step() }
+                }
+                step()
             }
         }
         modal.onDismiss = { [weak modal] in

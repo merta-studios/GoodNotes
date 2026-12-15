@@ -3090,6 +3090,14 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                                              width: segW2, height: segH2)
             segShift = 14 + segH2 + 12
         }
+        // V220 (#12): „die seitliche Auswahl, wo ich zwischen Papier und Umschlag
+        // wechseln kann, fehlt" — das Segment wurde beim Setup VOR dem grauen Hero
+        // addiert (bodyScrollView: Segment zuerst, heroGraySection danach) und von
+        // ihm verdeckt (opak, y:0…grayH überlappt y:14…46). Beweis: es gibt vorher
+        // KEIN bringSubviewToFront(paperCoverSegment). Jetzt wie im Umschlag-Fenster
+        // (sideSegment, CoverTemplatesFeature) IM Layout nach oben holen — dann liegt
+        // es sichtbar AUF dem grauen Hero (V211: „über Papier und Papier Einstellungen").
+        bodyScrollView.bringSubviewToFront(paperCoverSegment)
         let heroShift: CGFloat = 0
 
         // --- Upper Gray Section (Browse Mode Only) ---

@@ -3714,22 +3714,24 @@ final class ImportModalOverlayView: UIView {
         selectedImportOption = sender
         currentDocButton.isSelectedMode = (sender === currentDocButton)
         pickDocButton.isSelectedMode = (sender === pickDocButton)
-        // V210 (#4): „Wenn man den Typ wechselt dann setzte den Zweiten Schritt zurück"
-        // — Dokument-Auswahl, Einfüge-Modus und Baum-Grün werden geleert.
-        if typeChanged {
-            selectedDocID = nil
-            insertAsPageButton.isSelectedMode = false
-            insertAsImageButton.isSelectedMode = false
-            for (i, row) in docTreeRows.enumerated() where i < treeKind.count {
-                configureTreeRow(row, at: i)
+        // V220 (#6): „Typ-Auswahl bei Einsetzen seit 10 Prompts laggy" — die grüne
+        // Rückmeldung kommt jetzt im NÄCHSTEN Frame; ALLE Hintergrund-Arbeiten
+        // (Zurücksetzen, Chrome, Baum) laufen danach asynchron.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            // V210 (#4): „Wenn man den Typ wechselt dann setzte den Zweiten Schritt zurück"
+            // — Dokument-Auswahl, Einfüge-Modus und Baum-Grün werden geleert.
+            self.selectedDocID = nil
+            self.insertAsPageButton.isSelectedMode = false
+            self.insertAsImageButton.isSelectedMode = false
+            for (i, row) in self.docTreeRows.enumerated() where i < self.treeKind.count {
+                self.configureTreeRow(row, at: i)
             }
+            self.updateImportSelectionChrome()
+            self.updateImportButtonVisibility(commitLayout: false)
+            // V212 (#3a) / V218 (#8): KEIN Auto-Scroll.
+            self.updateStep2(scrollToTitle: false)
         }
-        updateImportSelectionChrome()
-        updateImportButtonVisibility(commitLayout: false)
-        // V212 (#3a): die Auswahl-Optik kommt SOFORT im selben Event; die Baum-Arbeit
-        // läuft im nächsten Runloop-Tick. V218 (#8): „wenn man dort den ersten typ
-        // eines import fensters tippt rutscht das komisch weg" — KEIN Auto-Scroll mehr.
-        updateStep2(scrollToTitle: false)
     }
 
     // MARK: - V208 (#7): Schritt 2
@@ -3737,12 +3739,19 @@ final class ImportModalOverlayView: UIView {
     @objc private func insertTypeTapped(_ sender: UIControl) {
         // V208 (#7c): Typ-Auswahl „Als neue Seite einfügen"/„Als Bild einfügen" — Radio.
         guard sender !== insertAsImageButton || !hasMultipleShareItems else { return }
-        // V219 (#4): Re-Tap auf den schon gewählten Typ = gar nichts („soll da nichts
-        // mehr scrollen" — der alte `alreadySelected`-Wert wurde berechnet, aber nie
-        // verwendet; jetzt wirkt der Guard wirklich).
+        // V219 (#4): Re-Tap auf den schon gewählten Typ = kein Rebuild/Scroll.
+        // V220 (#6): „Manchmal erscheint das mit wo es eingefügt werden soll gar nicht
+        // erst" — der Guard hatte bei vorab gesetzter Auswahl `setStep3Visible` nie
+        // laufen lassen. Jetzt wird Schritt 3/beim Import-Button-Status BEI JEDEM TAP
+        // konsistent gesetzt; nur die schwere Arbeit bleibt beim Re-Tap aus.
         let alreadySelected2 = (sender === insertAsPageButton && insertAsPageButton.isSelectedMode)
             || (sender === insertAsImageButton && insertAsImageButton.isSelectedMode)
-        if alreadySelected2 { return }
+        if alreadySelected2 {
+            setStep3Visible(sender === insertAsPageButton)
+            updateImportSelectionChrome()
+            updateImportButtonVisibility()
+            return
+        }
         insertAsPageButton.isSelectedMode = (sender === insertAsPageButton)
         insertAsImageButton.isSelectedMode = (sender === insertAsImageButton)
         // V211 (#3e): bei „Als neue Seite einfügen" Trennlinie + Schritt 3 „Welche
@@ -3829,10 +3838,12 @@ final class ImportModalOverlayView: UIView {
             // Inhalt aus mehreren Seiten/Bildern besteht.
             insertAsImageButton.alpha = hasMultipleShareItems ? 0.35 : 1.0
             insertAsImageButton.isUserInteractionEnabled = !hasMultipleShareItems
-            if hasMultipleShareItems {
-                insertAsImageButton.isSelectedMode = false
-                insertAsPageButton.isSelectedMode = true
-            }
+            // V220 (#6): „manchmal ist bei Schritt 2 bereits vorgewählt was es sein
+            // soll. Manchmal erscheint das mit wo es eingefügt werden soll gar nicht
+            // erst" — KEINE Vorauswahl mehr (sie verhinderte Schritt 3 über den
+            // Re-Tap-Guard). Der Nutzer wählt selbst, dann erscheint Schritt 3 IMMER.
+            insertAsImageButton.isSelectedMode = false
+            insertAsPageButton.isSelectedMode = false
             for row in docTreeRows { row.isHidden = true }
         } else if selPick {
             step2QuestionLabel.text = "Welches Dokument?"

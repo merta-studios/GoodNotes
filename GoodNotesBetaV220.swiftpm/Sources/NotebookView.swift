@@ -416,6 +416,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var loadingStatusWindowWork: DispatchWorkItem?
     /// V219 (#3): gedämpfter Caret-Pan bei Pencil-Scribble (Stored Property im Class-Body!).
     private var editingCaretEnsureWork: DispatchWorkItem?
+    /// V220 (#1): Hintergrund-Retry für gescheiterte Dokument-Ladevorgänge (Class-Body!).
+    private var documentLoadRetryWork: DispatchWorkItem?
+    /// V220 (#5): Zeitpunkt des letzten Text-Editor-Commits (Class-Body!) — verhindert,
+    /// dass ein unmittelbar folgender Tap die gerade beendete Textbearbeitung wieder
+    /// in den „Text bearbeiten"-Modus zwingt (Race Keyboard-Hide → Tap).
+    private var textEditingLastCommitAt = Date.distantPast
+    /// V220 (#14): 90°-Pan-Snap — „Wenn man in eine bestimmte Richtung streicht,
+    /// rastet für dieses eine Mal das Streichen auf die entsprechende 90°-Achse ein"
+    /// (Class-Body!). Wirkt NUR auf die Delta-Achse (Zoom/Limits bleiben unberührt).
+    private enum PanSnapAxis { case none, horizontal, vertical }
+    private var panSnapAxis: PanSnapAxis = .none
+    private var panSnapStartOffset: CGPoint = .zero
     private var tabSwitchToken: UInt64 = 0
     /// V190 (#1): Blocks capacitive single-finger stylus drawing in `.otherStylus` mode once
     /// a 2-finger zoom/pan begins until EVERY `.direct` finger has lifted off the screen.
@@ -1588,16 +1600,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // At maximum zoom only 10 % of the sheet width remains visible. Derive it
     // from the real viewport instead of assuming the page fills the canvas.
     private var effectiveMaximumZoom: CGFloat {
-        // V219 (#2): „So stark soll das maximale Rein-Zoom-Limit aber jetzt auch
-        // nicht sein … ein bisschen kleiner, aber nicht wieder zu klein" — 10× war
-        // zu stark, 6× (0.30) zu klein. Jetzt 0.125 = 12,5 % der Blattbreite
-        // sichtbar (≙ 8×) — EXAKT das Limit der Zoom-Ansicht
-        // (`ZoomViewState.minBoxWidthNorm` = 0.125, gemeinsam geändert).
-        guard canvasRect.width > 0 else { return 1 / 0.125 }
+        // V220 (#4): „Maximal Reinzoomen: 8x ist zu stark. Ein bisschen kleiner,
+        // aber nicht wieder zu klein (Wehe)" — 8× (0.125) war zu stark, 6× (0.30)
+        // zu klein. Jetzt 0.14 = 14 % der Blattbreite sichtbar (≙ 7×) — gemeinsam
+        // mit `ZoomViewState.minBoxWidthNorm` (0.14) geändert.
+        guard canvasRect.width > 0 else { return 1 / 0.14 }
         // V216 (#3): Referenz ist IMMER die A5-Basisbreite (148 mm) — gleiche
         // Zoom-Tiefe für A5 wie für Arbeitsblätter/A4.
         let referenceWidth = basePageWidth > 1 ? basePageWidth : 560
-        return max(1 / 0.125, canvasRect.width / (referenceWidth * 0.125))
+        return max(1 / 0.14, canvasRect.width / (referenceWidth * 0.14))
     }
 
     private func visibleFitMinimumZoom(forZoom z: CGFloat? = nil, offsetY: CGFloat? = nil) -> CGFloat {
@@ -4022,45 +4033,58 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func refreshImageAddMenu() {
-        let deferred = UIDeferredMenuElement.uncached { [weak self] completion in
+        // V220 (#3): „Einsetze-Optionen: Fenster soll sofort eingeblendet werden …
+        // Clipboard prüft man erst asynchron" — die STANDART-Aktionen stehen sofort im
+        // Menü, nur die „Zwischenablage"-Zeile wird asynchron nachgezogen (der Check
+        // darf das Menü nie mehr aufhalten; „nicht klickbar bis geprüft").
+        var children: [UIMenuElement] = [
+            UIAction(title: "Fotos",
+                     image: scaledMenuAsset("B03ImageGreen", fallbackSymbol: "photo.on.rectangle")) { [weak self] _ in
+                self?.openSystemPhotoPicker()
+            },
+            UIAction(title: "Kamera",
+                     image: scaledMenuAsset("B03CameraGreen", fallbackSymbol: "camera")) { [weak self] _ in
+                self?.openSystemCamera()
+            },
+            UIAction(title: "Dokument scannen",
+                     image: scaledMenuAsset("B03ScanDocumentGreen", fallbackSymbol: "doc.viewfinder")) { [weak self] _ in
+                self?.openDocumentScanner()
+            },
+            UIAction(title: "Dateien",
+                     image: scaledMenuAsset("B03FileGreen", fallbackSymbol: "folder")) { [weak self] _ in
+                self?.openFilesImagePicker()
+            }
+        ]
+        let pasteDeferred = UIDeferredMenuElement.uncached { [weak self] completion in
             guard let self else {
                 completion([])
                 return
             }
-            var actions: [UIAction] = [
-                UIAction(title: "Fotos",
-                         image: self.scaledMenuAsset("B03ImageGreen", fallbackSymbol: "photo.on.rectangle")) { [weak self] _ in
-                    self?.openSystemPhotoPicker()
-                },
-                UIAction(title: "Kamera",
-                         image: self.scaledMenuAsset("B03CameraGreen", fallbackSymbol: "camera")) { [weak self] _ in
-                    self?.openSystemCamera()
-                },
-                UIAction(title: "Dokument scannen",
-                         image: self.scaledMenuAsset("B03ScanDocumentGreen", fallbackSymbol: "doc.viewfinder")) { [weak self] _ in
-                    self?.openDocumentScanner()
-                },
-                UIAction(title: "Dateien",
-                         image: self.scaledMenuAsset("B03FileGreen", fallbackSymbol: "folder")) { [weak self] _ in
-                    self?.openFilesImagePicker()
-                },
-                UIAction(title: "Zwischenablage",
-                         image: self.scaledMenuAsset("B01Paste", fallbackSymbol: "doc.on.clipboard"),
-                         attributes: self.canInsertImageFromClipboard() ? [] : [.disabled]) { [weak self] _ in
-                    self?.insertImageFromClipboard()
-                }
-            ]
-            #if canImport(ImagePlayground)
-            if #available(iOS 18.2, *), ImagePlaygroundViewController.isAvailable {
-                let icon = self.scaledMenuAsset("B03AIImagePlaygroundGreen", fallbackSymbol: "sparkles")
-                actions.append(UIAction(title: "Playground", image: icon) { [weak self] _ in
-                    self?.openImagePlayground()
-                })
+            // V220 (#3): Clipboard-Check läuft ASYNCHRON (auf Main nach dem Menü-Aufbau).
+            // Die „Zwischenablage"-Zeile erscheint also erst, wenn sie klickbar ist —
+            // das Menü selbst ist schon längst offen und reagiert sofort.
+            let pasteIcon = self.scaledMenuAsset("B01Paste", fallbackSymbol: "doc.on.clipboard")
+            DispatchQueue.main.async {
+                let canPaste = self.canInsertImageFromClipboard()
+                completion([
+                    UIAction(title: "Zwischenablage",
+                             image: pasteIcon,
+                             attributes: canPaste ? [] : [.disabled]) { [weak self] _ in
+                        self?.insertImageFromClipboard()
+                    }
+                ])
             }
-            #endif
-            completion(actions)
         }
-        preparedPanelAdd.menu = UIMenu(title: "", children: [deferred])
+        children.append(pasteDeferred)
+        #if canImport(ImagePlayground)
+        if #available(iOS 18.2, *), ImagePlaygroundViewController.isAvailable {
+            let icon = scaledMenuAsset("B03AIImagePlaygroundGreen", fallbackSymbol: "sparkles")
+            children.append(UIAction(title: "Playground", image: icon) { [weak self] _ in
+                self?.openImagePlayground()
+            })
+        }
+        #endif
+        preparedPanelAdd.menu = UIMenu(title: "", children: children)
         preparedPanelAdd.showsMenuAsPrimaryAction = true
     }
 
@@ -12155,6 +12179,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func insertImageFromClipboard() {
+        // V220 (#2): „Aktion Zwischenablage lädt ewig OHNE Ladeanzeige" — abgedunkelter
+        // Screen + Spinner blockieren sofort, >3 s erscheint das große Lade-Fenster
+        // (genau wie bei Export — beginGlobalLoadingOverlay).
+        beginGlobalLoadingOverlay()
+        defer { endGlobalLoadingOverlay() }
         let pb = UIPasteboard.general
         let items = pb.items
         guard items.count == 1, pb.itemProviders.count <= 1 else {
@@ -12752,6 +12781,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         panel.onImportSource = { [weak self] source, position in
             self?.startPageImport(source: source, position: position)
         }
+        panel.onLoadingOverlayChange = { [weak self] show in
+            if show { self?.beginGlobalLoadingOverlay() } else { self?.endGlobalLoadingOverlay() }
+        }
         showPenPanel(panel, from: bar2Right[0], forSelection: false, forBar2Anchor: true)
     }
 
@@ -12782,6 +12814,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
                 panel.onImportSource = { [weak self] source, _ in
             self?.startPageImport(source: source, position: .lastPage)
+        }
+        panel.onLoadingOverlayChange = { [weak self] show in
+            if show { self?.beginGlobalLoadingOverlay() } else { self?.endGlobalLoadingOverlay() }
         }
         let edge: DockEdge? = (sidebarPresentedAsWindow || sidebarPresentedAsSheet) ? nil : .left
         showPenPanel(panel, from: sourceView, forSelection: false, forBar2Anchor: false, preferredEdge: edge)
@@ -13417,42 +13452,56 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func importPagesFromClipboard(at position: PageInsertPosition) {
+        // V220 (#2): „Aktion Zwischenablage lädt ewig OHNE Ladeanzeige" — sofort
+        // blockierendes Overlay + Spinner, >3 s großes Lade-Fenster. Das PDF-Rendering
+        // läuft IM HINTERGRUND (auf Main stünde der Spinner still!), die Übernahme auf Main.
         if hasActiveCopiedPage(), !copiedPages.isEmpty {
+            beginGlobalLoadingOverlay()
+            defer { endGlobalLoadingOverlay() }
             insertNewPages(copiedPages.map { clonedPageCopy(from: $0) }, at: position)
             return
         }
+        beginGlobalLoadingOverlay()
         let pb = UIPasteboard.general
-        var pagesToInsert: [NotebookPage] = []
-        for item in pb.items {
-            if Self.clipboardItemHasVideo(item) || Self.clipboardItemHasGIF(item) { continue }
-            if let pdfData = item[UTType.pdf.identifier] as? Data {
-                let pdfPages = loadImportedPDFPages(fromData: pdfData)
-                if !pdfPages.isEmpty {
-                    pagesToInsert.append(contentsOf: pdfPages)
-                    continue
+        let items = pb.items
+        let fallbackImage = pb.image
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var pagesToInsert: [NotebookPage] = []
+            for item in items {
+                if Self.clipboardItemHasVideo(item) || Self.clipboardItemHasGIF(item) { continue }
+                if let pdfData = item[UTType.pdf.identifier] as? Data {
+                    let pdfPages = Self.renderAllPDFPages(fromData: pdfData)
+                    if !pdfPages.isEmpty {
+                        pagesToInsert.append(contentsOf: pdfPages)
+                        continue
+                    }
+                }
+                if let pdfURL = item[UTType.pdf.identifier] as? URL, pdfURL.isFileURL {
+                    let pdfPages = self?.loadImportedPDFPages(from: pdfURL) ?? []
+                    if !pdfPages.isEmpty {
+                        pagesToInsert.append(contentsOf: pdfPages)
+                        continue
+                    }
+                }
+                if let img = Self.extractStaticImage(from: item) {
+                    pagesToInsert.append(NotebookPage(strokes: [], template: .importedImage(from: img)))
                 }
             }
-            if let pdfURL = item[UTType.pdf.identifier] as? URL, pdfURL.isFileURL {
-                let pdfPages = loadImportedPDFPages(from: pdfURL)
-                if !pdfPages.isEmpty {
-                    pagesToInsert.append(contentsOf: pdfPages)
-                    continue
+            if pagesToInsert.isEmpty,
+               items.allSatisfy({ !Self.clipboardItemHasVideo($0) && !Self.clipboardItemHasGIF($0) }),
+               let fallbackImage {
+                pagesToInsert.append(NotebookPage(strokes: [], template: .importedImage(from: fallbackImage)))
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.endGlobalLoadingOverlay()
+                guard !pagesToInsert.isEmpty else {
+                    self.showNotice("Keine unterstützte Grafik oder PDF in der Zwischenablage")
+                    return
                 }
-            }
-            if let img = Self.extractStaticImage(from: item) {
-                pagesToInsert.append(NotebookPage(strokes: [], template: .importedImage(from: img)))
+                self.insertNewPages(pagesToInsert, at: position)
             }
         }
-        if pagesToInsert.isEmpty,
-           pb.items.allSatisfy({ !Self.clipboardItemHasVideo($0) && !Self.clipboardItemHasGIF($0) }),
-           let fallbackImage = pb.image {
-            pagesToInsert.append(NotebookPage(strokes: [], template: .importedImage(from: fallbackImage)))
-        }
-        guard !pagesToInsert.isEmpty else {
-            showNotice("Keine unterstützte Grafik oder PDF in der Zwischenablage")
-            return
-        }
-        insertNewPages(pagesToInsert, at: position)
     }
 
     private func loadImportedPDFPages(fromData data: Data) -> [NotebookPage] {
@@ -13844,6 +13893,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func setSidebarOpen(_ open: Bool, animated: Bool) {
         guard isSidebarOpen != open else { return }
+        // V220 (#13): „NIE Lupe und Seitenübersicht gleichzeitig" — beim Öffnen der
+        // Seitenleiste (egal welcher Modus) schaltet die Zoomansicht ab (keine Rekursion:
+        // setZoomViewActive(false) triggert den Sidebar-Aufruf nur beim Aktivieren).
+        if open, isZoomViewActive {
+            setZoomViewActive(false, animated: animated)
+        }
         // Cancel any active scroll/inertia/glide BEFORE capturing mostVisiblePageIndex and
         // screen origin so opening the sidebar never triggers a delayed page jump.
         if ownedMotionLink != nil { stopOwnedMotion() }
@@ -21819,6 +21874,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 ownedHasPinchAnchor = false
             }
             ownedPanTouchCount = gesture.numberOfTouches
+            // V220 (#14): 90°-Snap — Startzustand dieser EINEN Geste merken.
+            panSnapAxis = .none
+            panSnapStartOffset = ownedRawOffset
             beginOwnedNavigation()
         case .changed:
             guard ownedNavigationActive else { return }
@@ -21842,8 +21900,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 ownedRebasePan()
                 return
             }
-            let delta = gesture.translation(in: self)
+            var delta = gesture.translation(in: self)
             gesture.setTranslation(.zero, in: self)
+            // V220 (#14): 90°-Pan-Snap — streicht die Geste klar in eine Hauptrichtung,
+            // friert für DIESE Geste die andere Achse ein (nur Delta-Modifikation,
+            // Zoom/Limits/Rubber bleiben unberührt — „mach nicht das Zoom und
+            // Verschiebe-System kaputt!").
+            if panSnapAxis == .none {
+                let totalDx = abs((ownedRawOffset.x - delta.x) - panSnapStartOffset.x)
+                let totalDy = abs((ownedRawOffset.y - delta.y) - panSnapStartOffset.y)
+                if totalDx > 15 || totalDy > 15 {
+                    if totalDy < totalDx * 0.33 {
+                        panSnapAxis = .horizontal
+                    } else if totalDx < totalDy * 0.33 {
+                        panSnapAxis = .vertical
+                    }
+                }
+            }
+            switch panSnapAxis {
+            case .horizontal: delta.y = 0
+            case .vertical: delta.x = 0
+            case .none: break
+            }
             let z = fingerScrollView.zoomScale
             let prevOffset = fingerScrollView.contentOffset
             let prevLimit = ownedLimits(z, prevOffset)
@@ -32075,6 +32153,15 @@ extension NotebookView: UITextViewDelegate {
         textEditorView.delegate = self
         textEditorView.contentInsetAdjustmentBehavior = .never
         textEditorView.contentInset = .zero
+        // V220 (#5): „schreiben mit dem Apple Pencil in Text Feldern ist buggy weil
+        // oben eine weiße Leiste kommt" — die UITextView scrollt bei Scribble intern
+        // (Caret-Follow); der sichtbare Scroll-Indicator/das Rubber-Band zeichnete die
+        // weiße Leiste am oberen Rand. Indikatoren aus, kein vertikales Bounce,
+        // Box wächst ohnehin mit (auto-grow).
+        textEditorView.showsVerticalScrollIndicator = false
+        textEditorView.showsHorizontalScrollIndicator = false
+        textEditorView.alwaysBounceVertical = false
+        textEditorView.alwaysBounceHorizontal = false
         textEditorView.scrollIndicatorInsets = .zero
         textEditorView.contentOffset = .zero
         textEditorView.textContainer.lineFragmentPadding = 0
@@ -32177,6 +32264,11 @@ extension NotebookView: UITextViewDelegate {
     /// V89: Mode 2 — "Textfeld bearbeiten": solid border + ONLY left/right width
     /// handles [6, 7] + top rotation handle + Selection Bar with the 6 text options.
     private func enterTextBoxEdit(for id: UUID) {
+        // V220 (#5): „wenn man aktiv darin schreibt und dann irgendwo klickt … geht es
+        // in den normalen Text bearbeiten Modus" — ein unmittelbar nach einem Commit
+        // eingehender Tap (Race Keyboard-Hide → Tap-Handler) darf die Eingabe NICHT
+        // wieder öffnen; der Nutzer wollte sie BEENDEN.
+        guard Date().timeIntervalSince(textEditingLastCommitAt) > 0.5 else { return }
         guard let stroke = indexedStroke(withID: id), stroke.isText else { return }
         if editingTextStrokeID != nil {
             commitActiveTextEditing(returnIfUnpinned: false)
@@ -34171,9 +34263,11 @@ extension NotebookView: UITextViewDelegate {
             revealTopBarButton,
             // (4) Seitenleiste ÜBER den unteren Sachen (P9):
             pagesSidebar,
-            // (5) Lasso-Auswahlleiste + ALLE schwebenden Fenster ÜBER der
-            //     Seitenleiste (P6/P12: „weggedrückt"-Bug):
-            selectionBar, globeWindow, loadingStatusWindow,
+            // (5) schwebende Fenster + Lasso-Auswahlleiste ÜBER der Seitenleiste
+            //     (P6/P12: „weggedrückt"-Bug). V220 (#7): die Lasso-Bar muss ÜBER dem
+            //     Globe-Fenster liegen (V209/V210: „die Lasso Bar ist noch nicht
+            //     darüber") — globeWindow kommt deshalb VOR selectionBar.
+            globeWindow, selectionBar, loadingStatusWindow,
         ]
         for case let view? in layered where view.superview === self {
             insertSubview(view, aboveSubview: layerAnchor)
@@ -34951,6 +35045,9 @@ extension NotebookView: UITextViewDelegate {
             if editingTextStrokeID != nil {
                 commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
             }
+            // V220 (#13): „NIE Lupe und Seitenübersicht gleichzeitig" — Seitenleiste
+            // (egal ob Seiten- oder Such-Modus) schließt beim Aktivieren der Zoomansicht.
+            if isSidebarOpen { setSidebarOpen(false, animated: animated) }
         }
         isZoomViewActive = active
         isZoomAreaDrawing = false
@@ -37012,6 +37109,9 @@ extension NotebookView: UITextViewDelegate {
     }
 
     private func createAndEditTextBox(at screenPoint: CGPoint) {
+        // V220 (#5): nach einem gerade beendeten Text-Editor-Commit (Tap zum Beenden)
+        // darf derselbe Tap-Nachrichtenfluss NICHT sofort eine neue Box öffnen.
+        guard Date().timeIntervalSince(textEditingLastCommitAt) > 0.5 else { return }
         commitActiveTextEditing(returnIfUnpinned: false)
         clearSelection()
         // V186 (#5): Always initialize brand-new text boxes from the untouched Text Tool defaults.
@@ -37042,6 +37142,8 @@ extension NotebookView: UITextViewDelegate {
 
     private func beginEditingTextStroke(withID id: UUID, newlyCreated: Bool,
                                         tapScreenPoint: CGPoint? = nil) {
+        // V220 (#5): siehe createAndEditTextBox — kein sofortiges Wieder-Öffnen.
+        if !newlyCreated, Date().timeIntervalSince(textEditingLastCommitAt) <= 0.5 { return }
         if editingTextStrokeID == id { return }
         if editingTextStrokeID != nil {
             commitActiveTextEditing(returnIfUnpinned: false)
@@ -37217,10 +37319,10 @@ extension NotebookView: UITextViewDelegate {
             x: inset, y: inset,
             width: max(2, textEditorContainer.bounds.width - inset * 2),
             height: max(2, textEditorContainer.bounds.height - inset * 2))
-        // V219 (#3): bei Pencil-Scribble scrollt UITextView intern nach — der
-        // Innen-Versatz erzeugte die weiße Leiste am oberen Rand. Jedes Layout
-        // setzt die Innen-Position sauber zurück.
-        if textEditorView.contentOffset != .zero {
+        // V219 (#3) / V220 (#5): bei Pencil-Scribble scrollt UITextView intern nach —
+        // ohne Indikatoren/Bounce (siehe oben) ist das harmlos; der Reset fängt nur
+        // echte Anomalien ab (>2.5 pt), damit er nicht mit dem Caret-Follow kämpft.
+        if abs(textEditorView.contentOffset.x) > 2.5 || abs(textEditorView.contentOffset.y) > 2.5 {
             textEditorView.contentOffset = .zero
         }
 
@@ -37271,6 +37373,9 @@ extension NotebookView: UITextViewDelegate {
         textEditorView.resignFirstResponder()
         textEditorContainer.isHidden = true
         textEditorContainer.transform = .identity
+        // V220 (#5): Commit-Zeit merken — direkte Wieder-Öffnungen durch denselben
+        // Tap-/Nachrichten-Flow werden dadurch blockiert (siehe tapReopenedTextEditor).
+        textEditingLastCommitAt = Date()
 
         let trimmed = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
         var keptBoxID: UUID?
@@ -37783,16 +37888,24 @@ extension NotebookView: UITextViewDelegate {
         let docID = bar1Tabs[idx].documentID
         beginGlobalLoadingOverlay()
         // V197 (#5): lazy — sizes first, contents on demand.
-        loadDocumentPagesLazy(for: docID, initialPageIndex: bar1Tabs[idx].activePageIndex) { [weak self] loaded in
+        // V220 (#1): Mit Retry + Notfall-Platzhalter-Schutz (siehe loadPagesWithRetry).
+        loadPagesWithRetry(for: docID, initialPageIndex: bar1Tabs[idx].activePageIndex) { [weak self] result in
             guard let self else { return }
+            let loaded = result.pages
             if let curIdx = self.bar1Tabs.firstIndex(where: { $0.id == targetID }) {
                 let docRev = DocumentLibraryStore.shared.document(withID: docID)?.contentRevision ?? 1
                 self.bar1Tabs[curIdx].pages = self.mergeUserStrokes(from: self.bar1Tabs[curIdx].pages,
                                                                    into: loaded)
-                self.bar1Tabs[curIdx].hasLoadedPages = true
-            self.pagesAreSyntheticPlaceholder = false
+                // V220 (#1): Notfall-Platzhalter NIE als geladen markieren — sonst schreibt
+                // der nächste strukturelle Save die leere A5 über echte Seiten.
+                self.bar1Tabs[curIdx].hasLoadedPages = !result.usedFallback
+                self.pagesAreSyntheticPlaceholder = result.usedFallback
                 // V193 (#15): pages are now real -> auto-save is allowed again for this document.
-                DocumentLibraryStore.shared.markDocumentPagesLoaded(docID)
+                if result.usedFallback {
+                    DocumentLibraryStore.shared.markDocumentPagesNotLoaded(docID)
+                } else {
+                    DocumentLibraryStore.shared.markDocumentPagesLoaded(docID)
+                }
                 self.bar1Tabs[curIdx].contentRevision = docRev
                 let snapshot = self.bar1Tabs[curIdx]
                 UIView.performWithoutAnimation {
@@ -37825,9 +37938,66 @@ extension NotebookView: UITextViewDelegate {
     /// off-screen pages load on demand in their own tempo via `ensureVisiblePagesLoaded`.
     /// `unloadedPageIDs` travels with the tab and is handed to every save so a stub can never
     /// overwrite a real page file (the store skips those writes).
+    /// V220 (#1): „ULTRA KRITISCH … ein einziges Blatt eine leere A5-Seite!!! Mein Hefter
+    /// stand auf dem Spiel" — wenn der Loader nur den NOTFALL-Platzhalter liefert (echter
+    /// Inhalt auf Disk, aber nicht lesbar), wird er NICHT übernommen: erst automatisch
+    /// erneut versuchen (gestaffelt), danach laut melden + Hintergrund-Retry. Die leere
+    /// A5 wird in diesem Fall NIE als Bearbeitungsfläche mit echtem Latch gezeigt.
+    private func loadPagesWithRetry(for docID: UUID,
+                                    initialPageIndex: Int,
+                                    consume: @escaping (LazyDocumentLoadResult) -> Void) {
+        let delays: [Double] = [0.6, 1.8, 4.0]
+        func attempt(_ n: Int) {
+            loadDocumentPagesLazy(for: docID, initialPageIndex: initialPageIndex) { [weak self] result in
+                guard let self else { return }
+                if result.usedFallback {
+                    if n <= delays.count {
+                        NSLog("[NotebookView] Suspicious placeholder load for %@ — retry %d/%ld.",
+                              docID.uuidString, n, delays.count)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delays[n - 1]) { attempt(n + 1) }
+                        return
+                    }
+                    NSLog("[NotebookView] Placeholder load for %@ persisted after retries — showing protected fallback.",
+                          docID.uuidString)
+                    DispatchQueue.main.async {
+                        self.showNotice("Dokument konnte nicht geladen werden — wird automatisch erneut versucht")
+                        self.scheduleDocumentLoadRetry(for: docID, initialPageIndex: initialPageIndex, consume: consume)
+                    }
+                    consume(result)
+                    return
+                }
+                consume(result)
+            }
+        }
+        attempt(1)
+    }
+
+    /// V220 (#1): Hintergrund-Retry nach einem gescheiterten Laden — heilt den Zustand
+    /// automatisch (z. B. nachdem ein paralleler Schreibvorgang die Dateien freigegeben hat).
+    private func scheduleDocumentLoadRetry(for docID: UUID,
+                                           initialPageIndex: Int,
+                                           consume: @escaping (LazyDocumentLoadResult) -> Void) {
+        documentLoadRetryWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.loadDocumentPagesLazy(for: docID, initialPageIndex: initialPageIndex) { [weak self] result in
+                guard let self else { return }
+                if result.usedFallback {
+                    self.scheduleDocumentLoadRetry(for: docID, initialPageIndex: initialPageIndex,
+                                                   consume: consume)
+                    return
+                }
+                NSLog("[NotebookView] Background retry recovered document %@.", docID.uuidString)
+                consume(result)
+            }
+        }
+        documentLoadRetryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)
+    }
+
     private func loadDocumentPagesLazy(for docID: UUID,
                                        initialPageIndex: Int = 0,
-                                       completion: @escaping ([NotebookPage]) -> Void) {
+                                       completion: @escaping (LazyDocumentLoadResult) -> Void) {
         DocumentLibraryStore.shared.loadDocumentPageSkeletons(
             for: docID, initialPageIndex: initialPageIndex, radius: 3) { [weak self] result in
                 if let self {
@@ -37838,7 +38008,7 @@ extension NotebookView: UITextViewDelegate {
                         self.unloadedPageIDs = result.unloadedPageIDs
                     }
                 }
-                completion(result.pages)
+                completion(result)
             }
     }
 
@@ -38062,7 +38232,7 @@ extension NotebookView: UITextViewDelegate {
                 return
             }
             let targetDocID = documentID
-            let finishActivate = { [weak self] (loadedPages: [NotebookPage]) in
+            let finishActivate = { [weak self] (result: LazyDocumentLoadResult) in
                 guard let self,
                       let curIdx = self.bar1Tabs.firstIndex(where: { $0.id == existingID }) else {
                     // V219 (#8): „gar nichts geht mehr … App neu starten" — der
@@ -38072,11 +38242,17 @@ extension NotebookView: UITextViewDelegate {
                     onReady?()
                     return
                 }
+                let loadedPages = result.pages
                 self.bar1Tabs[curIdx].pages = self.mergeUserStrokes(from: self.bar1Tabs[curIdx].pages,
                                                                    into: loadedPages)
-                self.bar1Tabs[curIdx].hasLoadedPages = true
-            self.pagesAreSyntheticPlaceholder = false
-                DocumentLibraryStore.shared.markDocumentPagesLoaded(targetDocID)
+                // V220 (#1): Notfall-Platzhalter NIE als echte Seiten markieren.
+                self.bar1Tabs[curIdx].hasLoadedPages = !result.usedFallback
+                self.pagesAreSyntheticPlaceholder = result.usedFallback
+                if result.usedFallback {
+                    DocumentLibraryStore.shared.markDocumentPagesNotLoaded(targetDocID)
+                } else {
+                    DocumentLibraryStore.shared.markDocumentPagesLoaded(targetDocID)
+                }
                 self.bar1Tabs[curIdx].title = docMeta.name
                 self.bar1Tabs[curIdx].contentRevision = docMeta.contentRevision
                 let snap = self.bar1Tabs[curIdx]
@@ -38115,12 +38291,15 @@ extension NotebookView: UITextViewDelegate {
                !bar1Tabs[existingIdx].pages.isEmpty,
                DocumentLibraryStore.shared.arePagesFullyLoaded(targetDocID) {
                 let cached = bar1Tabs[existingIdx].pages
-                DispatchQueue.main.async { finishActivate(cached) }
+                DispatchQueue.main.async {
+                    finishActivate(LazyDocumentLoadResult(pages: cached, unloadedPageIDs: []))
+                }
             } else {
                 // V197 (#5): lazy — sizes first, contents on demand.
-                loadDocumentPagesLazy(for: targetDocID,
-                                      initialPageIndex: bar1Tabs[existingIdx].activePageIndex) { loaded in
-                    finishActivate(loaded)
+                // V220 (#1): Mit Retry + Notfall-Platzhalter-Schutz.
+                loadPagesWithRetry(for: targetDocID,
+                                   initialPageIndex: bar1Tabs[existingIdx].activePageIndex) { result in
+                    finishActivate(result)
                 }
             }
             return
@@ -38163,7 +38342,7 @@ extension NotebookView: UITextViewDelegate {
         DocumentLibraryStore.shared.markDocumentPagesNotLoaded(documentID)
         persistTabSessionToStore(broadcast: true, immediate: true)
 
-        let presentLoaded = { [weak self] (loadedPages: [NotebookPage]) in
+        let presentLoaded = { [weak self] (result: LazyDocumentLoadResult) in
             guard let self,
                   let curIdx = self.bar1Tabs.firstIndex(where: { $0.id == newTabID }) else {
                 // V219 (#8): siehe finishActivate — Sperre IMMER freigeben.
@@ -38171,11 +38350,17 @@ extension NotebookView: UITextViewDelegate {
                 onReady?()
                 return
             }
+            let loadedPages = result.pages
             self.bar1Tabs[curIdx].pages = self.mergeUserStrokes(from: self.bar1Tabs[curIdx].pages,
                                                                into: loadedPages)
-            self.bar1Tabs[curIdx].hasLoadedPages = true
-            self.pagesAreSyntheticPlaceholder = false
-            DocumentLibraryStore.shared.markDocumentPagesLoaded(documentID)
+            // V220 (#1): Notfall-Platzhalter NIE als echte Seiten markieren.
+            self.bar1Tabs[curIdx].hasLoadedPages = !result.usedFallback
+            self.pagesAreSyntheticPlaceholder = result.usedFallback
+            if result.usedFallback {
+                DocumentLibraryStore.shared.markDocumentPagesNotLoaded(documentID)
+            } else {
+                DocumentLibraryStore.shared.markDocumentPagesLoaded(documentID)
+            }
             self.bar1Tabs[curIdx].activePageIndex = max(0, min(loadedPages.count - 1, startPage))
             let snap = self.bar1Tabs[curIdx]
             UIView.performWithoutAnimation {
@@ -38185,7 +38370,12 @@ extension NotebookView: UITextViewDelegate {
                 self.applyBar1TabState(snap)
                 self.restoreBar1TabToolOverlays(from: snap)
                 // Open closed documents fully zoomed out on `lastClosedPageIndex`!
-                self.snapToFullyZoomedOutPage(snap.activePageIndex)
+                // V220 (#8): „Hintergrund/Neu-Öffnen/Abschließen → andere Seite/
+                // verrutscht. Position bleibt" — der Snap ÜBERSCHRIEB die gespeicherte
+                // Position. Nur anwenden, wenn es KEINE eigene gespeicherte gibt.
+                if !snap.hasCustomViewport {
+                    self.snapToFullyZoomedOutPage(snap.activePageIndex)
+                }
                 self.isApplyingTabRestore = false
                 if let ci = self.bar1Tabs.firstIndex(where: { $0.id == newTabID }) {
                     self.bar1Tabs[ci].hasCustomViewport = true
@@ -38213,11 +38403,14 @@ extension NotebookView: UITextViewDelegate {
 
         beginGlobalLoadingOverlay()
         if let preloadedPages, !preloadedPages.isEmpty {
-            DispatchQueue.main.async { presentLoaded(preloadedPages) }
+            DispatchQueue.main.async {
+                presentLoaded(LazyDocumentLoadResult(pages: preloadedPages, unloadedPageIDs: []))
+            }
         } else {
             // V197 (#5): lazy — sizes first, contents on demand.
-            loadDocumentPagesLazy(for: documentID, initialPageIndex: startPage) { loaded in
-                presentLoaded(loaded)
+            // V220 (#1): Mit Retry + Notfall-Platzhalter-Schutz.
+            loadPagesWithRetry(for: documentID, initialPageIndex: startPage) { result in
+                presentLoaded(result)
             }
         }
     }
@@ -38362,6 +38555,10 @@ extension NotebookView: UITextViewDelegate {
 
     /// V190 (#13): Never writes mid-stroke! Debounces dirty per-page saves on a serial background queue.
     private func scheduleAutoSave(dirtyPageIDs: Set<UUID>?, structural: Bool) {
+        // V220 (#1): „Was wäre wohl passiert wenn ich auf der leeren Seite was geändert
+        // hätte!!!" — solange die Seiten SYNTHETISCHER Notfall-Platzhalter sind, wird
+        // gar nicht erst gepuffert/geschrieben (siehe pagesAreSyntheticPlaceholder).
+        if pagesAreSyntheticPlaceholder { return }
         // V217 (Speicher-Audit): „Muss sofort nach dem Zeichnen speichern" — die alte
         // `hasLoadedPages`-Bedingung ließ Zeichnungen auf noch ladenden Dokumenten
         // STILLSCHWEIGEND fallen (Pending wurde sogar geleert). Jetzt wird IMMER gepuffert;
@@ -38383,6 +38580,12 @@ extension NotebookView: UITextViewDelegate {
     }
 
     func flushAutoSaveNow() {
+        // V220 (#1): Nie eine Placeholder-Übernahme speichern (siehe scheduleAutoSave).
+        if pagesAreSyntheticPlaceholder {
+            pendingAutoSaveStructural = false
+            pendingAutoSaveDirtyPageIDs.removeAll()
+            return
+        }
         pendingAutoSaveWork?.cancel()
         pendingAutoSaveWork = nil
         guard pendingAutoSaveStructural || !pendingAutoSaveDirtyPageIDs.isEmpty else { return }
@@ -38419,6 +38622,8 @@ extension NotebookView: UITextViewDelegate {
             // V197 (#5): never overwrite a not-yet-loaded lazy stub over a real page file.
             unloadedPageIDs: unloadedPageIDs,
             refreshPage0Thumbnail: refreshThumb,
+            // V220 (#1): absichern — doppelte Wehre schaden nicht.
+            snapshotIsPlaceholder: pagesAreSyntheticPlaceholder,
             sourceWindowID: windowInstanceID
         )
         if let meta = DocumentLibraryStore.shared.document(withID: docID),
