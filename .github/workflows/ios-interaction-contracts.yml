@@ -1,5 +1,8 @@
 name: iOS interaction contracts
 on:
+  # V221: manueller Re-Trigger, wenn macOS-arm64-Runner-Kapazität den Job
+  # wieder „not acquired after multiple attempts" killt (3× geschehen).
+  workflow_dispatch:
   push:
     branches:
       - main
