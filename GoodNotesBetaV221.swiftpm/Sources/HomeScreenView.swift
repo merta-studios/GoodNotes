@@ -3659,7 +3659,9 @@ final class ImportModalOverlayView: UIView {
         // V204 (#8c): Apple-Lade-Spinner mittig während der Share-Inhalt-Analyse.
         activitySpinner.color = AppTheme.ink
         activitySpinner.hidesWhenStopped = true
-        panelClip.addSubview(activitySpinner)
+        // V221 (#5): „Spinner+Abdunklung VOR das Fenster (aktuell dahinter)" — der
+        // Spinner hängt jetzt ÜBER dem Fenster (self-Ebene), nicht mehr darin/dahinter.
+        addSubview(activitySpinner)
 
         // V205 (#9): Fehler-Body EXAKT wie „In Text umwandeln" — Statuszeile + Okay
         // direkt im Panel (kein innerer Rahmen), wie dort: Label zentriert, 22 pt Abstand,
@@ -3777,9 +3779,9 @@ final class ImportModalOverlayView: UIView {
         positionLastButton.isSelectedMode = (sender === positionLastButton)
         updateImportSelectionChrome()
         // V213 (#3d): nach der Schritt-3-Wahl taucht der grüne Import-Button darunter auf.
-        // V216 (G2): NICHT mehr zu ihm hin scrollen („Beim anklicken von Sachen bei
-        // welcher Seite scrollt es fixe das").
-        updateImportButtonVisibility()
+        // V221 (#5): NUR hier („als neue Seite" NACH Schritt 3) wird runter gescrollt —
+        // V216 (G2) hatte den Scroll komplett entfernt, gewünscht ist er nur in DIESEM Fall.
+        updateImportButtonVisibility(scrollToButton: true)
     }
 
     /// V211 (#3g): erscheinende/verschwindende Inhalte schön überblenden statt hart
@@ -3979,8 +3981,9 @@ final class ImportModalOverlayView: UIView {
             // V211 (#3c): „Nachdem man Dokument auswählt scrollt automatisch leicht hoch,
             // sodass der Titel von Schritt 2 ganz oben im Fenster ist."
             if selectedDocID != nil {
-                // V213 (#3d): grüner Import-Button unter dem Baum + zu ihm hin scrollen.
-                updateImportButtonVisibility(scrollToButton: true)
+                // V221 (#5): NUR bei „als neue Seite" nach Schritt 3 wird gescrollt —
+                // beim Dokument-Wählen bleibt das Fenster stehen.
+                updateImportButtonVisibility()
             } else {
                 updateImportButtonVisibility()
             }
@@ -4197,6 +4200,15 @@ final class ImportModalOverlayView: UIView {
             setNeedsLayout()
             layoutIfNeeded()
         }
+        // V221 (#5): „NUR bei Schritt 2 ‚als neue Seite hinzufügen' nach Schritt 3 mit
+        // runter scrollen" — sanft nach unten zum grünen Import-Button; in allen
+        // anderen Fällen bleibt das Fenster stehen (kein Scroll).
+        if scrollToButton {
+            let maxOffset = max(0, docTreeScroll.contentSize.height - docTreeScroll.bounds.height)
+            if maxOffset > 0, abs(docTreeScroll.contentOffset.y - maxOffset) > 1 {
+                docTreeScroll.setContentOffset(CGPoint(x: 0, y: maxOffset), animated: true)
+            }
+        }
     }
 
     /// V216 (#1): Apple-Spinner dreht > 3 s → Lade-Fenster wie beim Export (mit Kreuz).
@@ -4260,13 +4272,17 @@ final class ImportModalOverlayView: UIView {
         importCancelled = false
         // V218 (#3): „Während dem importieren kann man andere Sachen machen" — die
         // gesamte Fensterfläche ist bis zum Ende gesperrt (nur das Lade-Fenster bleibt).
-        importBlockerView.backgroundColor = .clear
+        // V221 (#5): die Sperre IST die Abdunklung — sichtbar VOR dem Fenster.
+        importBlockerView.backgroundColor = UIColor.black.withAlphaComponent(0.32)
         importBlockerView.isHidden = false
         importBlockerView.frame = bounds
         if importBlockerView.superview !== self {
             addSubview(importBlockerView)
         }
         bringSubviewToFront(importBlockerView)
+        // V221 (#5): Spinner + Abdunklung VOR das Fenster, das große Lade-Fenster
+        // darüber (Escape-Kreuz bleibt bedienbar).
+        bringSubviewToFront(activitySpinner)
         if let w = importLoadingWindow { bringSubviewToFront(w) }
         importButton.isEnabled = false
         importButton.alpha = 0.55
@@ -4430,8 +4446,10 @@ final class ImportModalOverlayView: UIView {
         questionLabel.frame = CGRect(x: sidePad + 28 + 12, y: badgeY - 3,
                                      width: max(60, side - sidePad * 2 - 40), height: 34)
 
-        // V204 (#8c): Spinner mittig im Panel.
-        activitySpinner.center = CGPoint(x: panelClip.bounds.midX, y: panelClip.bounds.midY)
+        // V204 (#8c): Spinner mittig im Panel — V221 (#5): self-Ebene, Koordinaten
+        // des Panel-Clips konvertieren (Spinner liegt VOR dem Fenster).
+        activitySpinner.center = convert(CGPoint(x: panelClip.bounds.midX, y: panelClip.bounds.midY),
+                                         from: panelClip)
 
         // V205 (#9a/#12): zwei Typ-Auswahl-Karten nebeneinander (Design wie
         // EraserModeChoice), Auswahl löst weiterhin nichts aus (nur Schritt 1).
@@ -4541,7 +4559,8 @@ final class ImportModalOverlayView: UIView {
         panelClip.bringSubviewToFront(titleLabel)
         panelClip.bringSubviewToFront(closeButton)
         panelClip.bringSubviewToFront(headerDivider)
-        panelClip.bringSubviewToFront(activitySpinner)
+        // V221 (#5): Spinner liegt auf self-Ebene VOR dem Fenster.
+        bringSubviewToFront(activitySpinner)
         panelClip.bringSubviewToFront(failureStatusLabel)
         panelClip.bringSubviewToFront(okayButton)
 

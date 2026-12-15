@@ -4114,6 +4114,23 @@ final class LoadingStatusWindowView: UIView {
         onClose?()
     }
 
+    /// V221 (#1): Nachgerüstetes Escape-Kreuz — das Fenster erscheint zunächst ohne Kreuz
+    /// (normaler Lade-Fall), im Notfall-Dauer-Ladezustand kann sich der Nutzer befreien,
+    /// während der Hintergrund-Retry weiterläuft (kein Stuck-Screen, nie eine leere
+    //  Seite als scheinbarer Dokument-Inhalt).
+    func attachCloseButton() {
+        guard closeButton.superview == nil else { return }
+        let xCfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)
+        closeButton.setImage(UIImage(systemName: "xmark", withConfiguration: xCfg), for: .normal)
+        closeButton.tintColor = .white
+        closeButton.backgroundColor = .systemRed
+        closeButton.layer.cornerCurve = .continuous
+        closeButton.accessibilityLabel = "Abbrechen"
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        card.addSubview(closeButton)
+        setNeedsLayout()
+    }
+
     func dismissView() {
         sweepLink?.invalidate()
         sweepLink = nil

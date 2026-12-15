@@ -1138,3 +1138,109 @@ final class TemplateCloseUpPreview: UIView {
         ctx.strokePath()
     }
 }
+
+// MARK: - V221 (#8): Umschlag-Farbfenster („Farbe 1/2/3")
+
+/// V221 (#8): „Farb-Reihe → Fenster darunter EXAKT wie Größe/Ausrichtung-Fenster,
+/// aussendend wie Pen-Palette, ABER ohne seitliche Auswahl, ohne Einstellungen-Knopf
+/// oben links, ohne Plus unten rechts; stattdessen Regenbogenkreis → Apple-Farbwähler;
+/// Farben = generelle Standard-Farbpalette (NICHT Pen-Palette); Referenz:
+/// Ordner-Erstellen-Fenster." — gehostetes `TemplateSettingsWindow` (Pen-Bubble-Shell)
+/// mit `PenPalette.standard` (exakt die Ordner-Erstellen-Regel) + dem Lasso-72-Sektor-
+/// Regenbogenkreis (`SharedRainbowCircleRenderer`) → `UIColorPickerViewController`.
+final class TemplateCoverColorWindow: TemplateSettingsWindow {
+    var onSelectHex: ((String) -> Void)?
+    var onPickCustomColor: (() -> Void)?
+
+    private var selectedHex: String
+    private var swatchControls: [UIControl] = []
+    private static let cols = 5
+    private static let cell: CGFloat = 30
+    private static let gap: CGFloat = 12
+
+    init(title: String, selectedHex: String, hosted: Bool) {
+        self.selectedHex = selectedHex.uppercased()
+        let rows = Int(ceil(Double(PenPalette.standard.count + 1) / Double(TemplateCoverColorWindow.cols)))
+        let inset: CGFloat = 18
+        super.init(title: title,
+                   width: inset * 2 + CGFloat(TemplateCoverColorWindow.cols) * TemplateCoverColorWindow.cell
+                        + CGFloat(TemplateCoverColorWindow.cols - 1) * TemplateCoverColorWindow.gap,
+                   height: 52 + CGFloat(rows) * (TemplateCoverColorWindow.cell + TemplateCoverColorWindow.gap) + 14,
+                   isHosted: hosted)
+        buildSwatches()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(title:selectedHex:hosted:)") }
+
+    func updateSelection(hex: String) {
+        selectedHex = hex.uppercased()
+        refreshSelection()
+    }
+
+    private func buildSwatches() {
+        for hex in PenPalette.standard {
+            let btn = UIControl()
+            btn.accessibilityLabel = hex
+            btn.layer.cornerRadius = 15
+            btn.layer.cornerCurve = .continuous
+            btn.backgroundColor = PenPalette.color(hex)
+            btn.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                self.selectedHex = hex.uppercased()
+                self.refreshSelection()
+                UISelectionFeedbackGenerator().selectionChanged()
+                self.onSelectHex?(hex.uppercased())
+            }, for: .touchUpInside)
+            contentView.addSubview(btn)
+            swatchControls.append(btn)
+        }
+        // Regenbogenkreis (exakt der Lasso-72-Sektor-Kreis) → Apple-Farbwähler.
+        let rainbow = UIControl()
+        rainbow.accessibilityLabel = "Eigene Farbe wählen"
+        let iv = UIImageView(image: SharedRainbowCircleRenderer.makeImage(
+            diameter: 30, scale: max(2, traitCollection.displayScale)))
+        iv.isUserInteractionEnabled = false
+        rainbow.addSubview(iv)
+        rainbow.addAction(UIAction { [weak self] _ in
+            UISelectionFeedbackGenerator().selectionChanged()
+            self?.onPickCustomColor?()
+        }, for: .touchUpInside)
+        contentView.addSubview(rainbow)
+        swatchControls.append(rainbow)
+        refreshSelection()
+    }
+
+    private func refreshSelection() {
+        let isStandard = PenPalette.standard.contains { $0.uppercased() == selectedHex }
+        for (i, ctrl) in swatchControls.enumerated() {
+            if i < PenPalette.standard.count {
+                let sel = (PenPalette.standard[i].uppercased() == selectedHex)
+                ctrl.layer.borderWidth = sel ? 2.6 : 1
+                ctrl.layer.borderColor = (sel ? AppTheme.penSelection : UIColor.systemGray3).cgColor
+            } else {
+                ctrl.layer.borderWidth = isStandard ? 0 : 2.6
+                ctrl.layer.borderColor = AppTheme.penSelection.cgColor
+            }
+        }
+    }
+
+    override func layoutContent() {
+        let w = contentView.bounds.width
+        guard w > 20 else { return }
+        let cols = TemplateCoverColorWindow.cols
+        let cell = TemplateCoverColorWindow.cell
+        let gap = TemplateCoverColorWindow.gap
+        let gridW = CGFloat(cols) * cell + CGFloat(cols - 1) * gap
+        let x0 = floor((w - gridW) * 0.5)
+        for (i, ctrl) in swatchControls.enumerated() {
+            let r = i / cols, c = i % cols
+            ctrl.frame = CGRect(x: x0 + CGFloat(c) * (cell + gap),
+                                y: 6 + CGFloat(r) * (cell + gap),
+                                width: cell, height: cell)
+            if let iv = ctrl.subviews.first as? UIImageView {
+                iv.frame = ctrl.bounds
+            }
+        }
+        refreshSelection()
+    }
+}

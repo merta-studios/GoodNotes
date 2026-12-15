@@ -372,6 +372,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var pages: [NotebookPage]
         /// False when restored lazily from `open_tabs_v1.json` (or sibling window) — loaded on demand.
         var hasLoadedPages: Bool = true
+        /// V221 (#1): true wenn `pages` der SYNTHETISCHEN Notfall-Platzhalter (leeres Blatt)
+        /// ist. PRO TAB statt prozess-global — der alte globale Flag wurde beim Tab-Wechsel
+        /// vergiftet (Tab B setzte ihn zurück, Tab A wurde dann als „echt" gespeichert).
+        var isPlaceholderSheet: Bool = false
         /// V197 (#5): pages still to be filled by lazy loading (skeleton stubs).
         var unloadedPageIDs: Set<UUID> = []
         /// True once the user has an active open-tab viewport (`pan`/`zoom`) to restore verbatim.
@@ -422,12 +426,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// dass ein unmittelbar folgender Tap die gerade beendete Textbearbeitung wieder
     /// in den „Text bearbeiten"-Modus zwingt (Race Keyboard-Hide → Tap).
     private var textEditingLastCommitAt = Date.distantPast
-    /// V220 (#14): 90°-Pan-Snap — „Wenn man in eine bestimmte Richtung streicht,
-    /// rastet für dieses eine Mal das Streichen auf die entsprechende 90°-Achse ein"
-    /// (Class-Body!). Wirkt NUR auf die Delta-Achse (Zoom/Limits bleiben unberührt).
-    private enum PanSnapAxis { case none, horizontal, vertical }
-    private var panSnapAxis: PanSnapAxis = .none
-    private var panSnapStartOffset: CGPoint = .zero
+    /// V221 (#10): 90°-Pan-Snap (V220 #14) RÜCKGÄNIG (aus Zoom-Bereich UND Zoom-Ansicht).
+    /// Neu NUR im Zoombereich: solange die breiteste Seite rausgezoomt zwischen den
+    /// iPad-Rändern passt, gibt es AUSSCHLIESSLICH vertikales Verschieben; sobald die
+    /// Seitenbreite nicht mehr passt, ist das Verschieben frei in alle Richtungen.
+    /// Die Zoom-Ansicht bleibt komplett frei („mach nicht das Zoom und Verschiebe-
+    /// System kaputt!"). Wirkt wie V220 nur als Delta-Modifikation in `handleOwnedPan`.
+    private var panIsVerticallyLocked: Bool {
+        guard !isZoomViewActive else { return false }
+        let widest = documentLayout.contentSize.width
+        return widest > 0 && widest * fingerScrollView.zoomScale <= canvasRect.width + 1
+    }
     private var tabSwitchToken: UInt64 = 0
     /// V190 (#1): Blocks capacitive single-finger stylus drawing in `.otherStylus` mode once
     /// a 2-finger zoom/pan begins until EVERY `.direct` finger has lifted off the screen.
@@ -540,7 +549,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V218 (#1): Arbeits-Seiten sind der synthetische Ein-Platzhalter aus
     /// `applyBar1TabState` (noch keine echten Seiten geladen) — Tab-Saves daraus
     /// markieren `hasLoadedPages` nie wahr.
-    private var pagesAreSyntheticPlaceholder = false
+    /// V221 (#1): pro-Tab statt global. True = das Arbeits-`pages`-Array ist der
+    /// synthetische Notfall-Platzhalter und darf nie gespeichert oder als Inhalt
+    /// behandelt werden (die Wahrheit steckt in `Bar1TabItem.isPlaceholderSheet`).
+    private var pagesAreSyntheticPlaceholder: Bool {
+        guard let idx = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }) else { return false }
+        return bar1Tabs[idx].isPlaceholderSheet
+    }
     private var hasZoomViewBeenActivated = false
     /// V152 (P2 #4): Width (doc-normalized) of the page the return lines currently
     /// belong to. Same width on navigation -> the lines stay; different width -> reset.
@@ -4118,7 +4133,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         pencilGesture: Bool = false, keepActiveTextEdit: Bool = false) {
         guard scrubOriginal == nil else { return }
         if editingTextStrokeID != nil && !keepActiveTextEdit {
-            commitActiveTextEditing(returnIfUnpinned: false)
+            // V221 (#4): „ALLE Fälle in den normalen Textfeld-Modus" — Tool-Knopf während
+            // des Tippens: sauberer Commit, danach Textfeld-Bearbeiten (.textBoxEdit),
+            // nie Weiter-Tippen und nie bloß Deselektieren.
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
         }
         // V92: Manually switching to any drawing/eraser/lasso tool outside the active
         // text creation flow expires the ephemeral Red Pin immediately.
@@ -4938,7 +4956,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func clearPage(at index: Int) {
         guard pages.indices.contains(index), !pages[index].strokes.isEmpty else { return }
         if editingTextStrokeID != nil {
-            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
         }
         if !selectedIDs.isEmpty { clearSelection() }
         let before = pages[index].strokes
@@ -4981,7 +4999,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func deleteObjects(in categories: Set<PageObjectCategory>, onPageAt index: Int) {
         guard !categories.isEmpty, pages.indices.contains(index) else { return }
         if editingTextStrokeID != nil {
-            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
         }
         if !selectedIDs.isEmpty { clearSelection() }
         let before = pages[index].strokes
@@ -8239,7 +8257,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                    (penPanel != nil && penBubble.frame.contains(point)) {
                     return
                 }
-                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
                 return
             }
             if !selectedIDs.isEmpty {
@@ -8255,6 +8273,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // V92 Red Pin: clearing a `.textBoxEdit` selection that originated from
                 // the pinned Text tool returns immediately to `.text` (keeping Pin active).
                 if !selectionContains(end) {
+                    // V221 (#4): „Klick aufs Blatt entfernt aktuell die ganze Auswahl (falsch) …
+                    // ALLE Fälle in den normalen Textfeld-Modus" — ein Papier-Tap lässt eine
+                    // Textbox-Auswahl NICHT verschwinden, sondern stellt den normalen
+                    // Textfeld-Bearbeiten-Modus (.textBoxEdit) her.
+                    if textSelectionMode == .textBoxEdit || textSelectionMode == .textEdit,
+                       selectedIDs.count == 1,
+                       let bid = selectedIDs.first, indexedStroke(withID: bid)?.isText == true {
+                        enterTextBoxEdit(for: bid)
+                        return
+                    }
                     let returnToText = textSelectionMode == .textBoxEdit &&
                         returnToTextToolWhenCleared && isTextToolPinned
                     clearSelection()
@@ -10561,14 +10589,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .screenshot:
             // V191 (#10): Commit live text edits so screenshot captures latest text.
             if let editID = editingTextStrokeID, selectedIDs.contains(editID) {
-                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
             }
             showSelectionScreenshot()
         case .aiAssistant:
             // V216 (G3): „KI-Assistent" in der …-Auswahl — öffnet das Weltkugel-Fenster
             // (falls zu), geht zum KI-Assistenten und hängt die Auswahl als Bild an.
             if let editID = editingTextStrokeID, selectedIDs.contains(editID) {
-                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
             }
             let snapshot = renderSelectionSnapshot()
             if globeWindow == nil {
@@ -10583,7 +10611,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .copy, .cut:
             // V191 (#10): Commit live text edits before copying/cutting.
             if let editID = editingTextStrokeID, selectedIDs.contains(editID) {
-                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
             }
             var copied: [InkStroke] = []
             if let tableStroke = selectedTableStroke, let td = tableStroke.tableData {
@@ -10795,7 +10823,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V187 (#12): Dismiss active text editor & keyboard cleanly when deleting the currently
             // edited text box via the Lasso selection bar so the orphan cursor/box disappears immediately.
             if let editID = editingTextStrokeID, selectedIDs.contains(editID) {
-                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
             }
             page.strokes.removeAll { selectedIDs.contains($0.id) ||
                 ($0.noteParent.map { selectedIDs.contains($0) } ?? false) }
@@ -10924,7 +10952,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let targetIDs = Set(selectedStrokes.filter { $0.isImage || $0.isText }.map(\.id))
             guard !targetIDs.isEmpty else { return }
             if editingTextStrokeID != nil {
-                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
             }
             for i in page.strokes.indices where targetIDs.contains(page.strokes[i].id) {
                 page.strokes[i].isLocked = true
@@ -12593,11 +12621,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if let globe = globeWindow {
             globeWindow = nil
             updateBar2NavIcons()  // V207 (#10b/c): Hover aus, Icon zurück auf Schwarz.
+            // V221 (#6): „Wiederöffnung stellt ALLE Zustände wieder her (Größe, Position,
+            // Modus, eingeklappt)" — das Fenster wird NUR VERSTECKT, nie entfernt.
             UIView.animate(withDuration: 0.16, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
                 globe.alpha = 0
             } completion: { _ in
-                globe.removeFromSuperview()
+                globe.isHidden = true
+                globe.alpha = 1
             }
             worldSelectedTile.alpha = 0
             worldSelectedTile.transform = .identity
@@ -12606,10 +12637,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V209 (#8c): Das Fenster lebt jetzt in NOTEBOOK-Hierarchie — so liegen
         // Lasso-Bar (`selectionBar`), Bar 3 (`floatingBar`) und die Apple-Pencil-Squeeze-Bar
         // (`squeezeRing`) wieder ÜBER dem Fenster (V206-Ausnahme aufgehoben).
-        let globe = GlobeWindowView.present(in: self, reset: true)
+        // V221 (#6): reset = false — beim Wiederöffnen bleiben Größe/Position/Modus/
+        // Einklappung erhalten (nur allererste Öffnung setzt den Standard-Rahmen).
+        let globe = GlobeWindowView.present(in: self, reset: false)
         globe.alpha = 0
         globe.onClose = { [weak self] in
             self?.toggleGlobeWindow()
+        }
+        // V221 (#6): „Lasso-Bar IMMER über dem Fenster" — nach jedem Layout des
+        // Fensters heilt `enforceCanvasOverlayZOrder` die Z-Ordnung.
+        globe.onEnsureZOrder = { [weak self] in
+            self?.enforceCanvasOverlayZOrder()
         }
         globeWindow = globe
         worldSelectedTile.alpha = 1
@@ -13160,7 +13198,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard pages.count > 1, pages.indices.contains(index) else { return }
         cancelActiveScrollAnimationsForDocumentMutation()
         if editingTextStrokeID != nil {
-            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
         }
         if !selectedIDs.isEmpty { clearSelection() }
 
@@ -13324,7 +13362,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               pages.indices.contains(destinationIndex) else { return }
         cancelActiveScrollAnimationsForDocumentMutation()
         if editingTextStrokeID != nil {
-            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
         }
         if !selectedIDs.isEmpty { clearSelection() }
 
@@ -16825,7 +16863,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard pages.indices.contains(activePageIndex) else { return }
         cancelActiveScrollAnimationsForDocumentMutation()
         if editingTextStrokeID != nil {
-            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
         }
         if !selectedIDs.isEmpty { clearSelection() }
 
@@ -17144,7 +17182,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         cancelActiveScrollAnimationsForDocumentMutation()
         if editingTextStrokeID != nil {
-            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
         }
         if !selectedIDs.isEmpty { clearSelection() }
 
@@ -17507,7 +17545,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if entering {
             // Commit any live editing, clear selections, dismiss popovers & squeeze ring.
             if editingTextStrokeID != nil {
-                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
             }
             if !selectedIDs.isEmpty { clearSelection() }
             if isRulerVisible { setRulerVisible(false, animated: true) }
@@ -19221,7 +19259,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V218 (#5): „klick außerhalb … geht in den normalen Text bearbeiten Modus.
             // Das soll nicht so sein" — ein Tap außerhalb beendet die Eingabe SAUBER
             // (Commit) und bleibt im Text-Tool — KEIN Wechsel in den Box-Bearbeiten-Modus.
-            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
             return
         }
         if preparedTool == .table {
@@ -19278,6 +19316,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 return
             }
             if !selectionContains(point) {
+                // V221 (#4): siehe Pencil-Pfad — Papier-Tap: Textbox bleibt im normalen
+                // Textfeld-Bearbeiten-Modus (.textBoxEdit), KEINE Voll-Deselektierung.
+                if textSelectionMode == .textBoxEdit || textSelectionMode == .textEdit,
+                   selectedIDs.count == 1,
+                   let bid = selectedIDs.first, indexedStroke(withID: bid)?.isText == true {
+                    enterTextBoxEdit(for: bid)
+                    return
+                }
                 let returnToText = textSelectionMode == .textBoxEdit &&
                     returnToTextToolWhenCleared && isTextToolPinned
                 clearSelection()
@@ -19590,7 +19636,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let clamped = max(0, min(pages.count - 1, newIndex))
         if clamped != activePageIndex {
             if editingTextStrokeID != nil {
-                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
             }
             if !selectedIDs.isEmpty { clearSelection() }
             // V112: Clear any leftover live/handoff overlays from the outgoing page BEFORE moving
@@ -19948,7 +19994,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         cancelPaperMotionForGesture()
         if editingTextStrokeID != nil {
-            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
         }
         if !selectedIDs.isEmpty { clearSelection() }
 
@@ -19982,7 +20028,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         remapHistoryForPageInsertion(at: insertIndex, count: count)
 
         pages.insert(contentsOf: newPages, at: insertIndex)
-        pagesAreSyntheticPlaceholder = false
+        // V221 (#1): echte Nutzer-Seiten — der Tab ist kein reiner Platzhalter mehr
+        // (Saves wieder erlaubt), `hasLoadedPages` bleibt aber unangetastet, bis die
+        // echten Dokumentseiten geladen sind (sonst early-returned der Loader nie).
+        if let ai = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }) {
+            bar1Tabs[ai].isPlaceholderSheet = false
+        }
         pageRevisions.insert(contentsOf: Array(repeating: 0, count: count), at: insertIndex)
         lastDocumentPageCount = pages.count
         documentTemplateVersion &+= 1
@@ -21874,9 +21925,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 ownedHasPinchAnchor = false
             }
             ownedPanTouchCount = gesture.numberOfTouches
-            // V220 (#14): 90°-Snap — Startzustand dieser EINEN Geste merken.
-            panSnapAxis = .none
-            panSnapStartOffset = ownedRawOffset
             beginOwnedNavigation()
         case .changed:
             guard ownedNavigationActive else { return }
@@ -21902,26 +21950,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             var delta = gesture.translation(in: self)
             gesture.setTranslation(.zero, in: self)
-            // V220 (#14): 90°-Pan-Snap — streicht die Geste klar in eine Hauptrichtung,
-            // friert für DIESE Geste die andere Achse ein (nur Delta-Modifikation,
-            // Zoom/Limits/Rubber bleiben unberührt — „mach nicht das Zoom und
-            // Verschiebe-System kaputt!").
-            if panSnapAxis == .none {
-                let totalDx = abs((ownedRawOffset.x - delta.x) - panSnapStartOffset.x)
-                let totalDy = abs((ownedRawOffset.y - delta.y) - panSnapStartOffset.y)
-                if totalDx > 15 || totalDy > 15 {
-                    if totalDy < totalDx * 0.33 {
-                        panSnapAxis = .horizontal
-                    } else if totalDx < totalDy * 0.33 {
-                        panSnapAxis = .vertical
-                    }
-                }
-            }
-            switch panSnapAxis {
-            case .horizontal: delta.y = 0
-            case .vertical: delta.x = 0
-            case .none: break
-            }
+            // V221 (#10): 90°-Pan-Snap RÜCKGÄNIG — neu NUR die Fit-Regel: passt die
+            // breiteste Seite rausgezoomt zwischen die iPad-Ränder, ist das Verschieben
+            // ausschließlich vertikal; sonst frei (nur Delta-Modifikation, Zoom/Limits/
+            // Rubber bleiben unberührt). Die Zoom-Ansicht bleibt komplett frei.
+            if panIsVerticallyLocked { delta.x = 0 }
             let z = fingerScrollView.zoomScale
             let prevOffset = fingerScrollView.contentOffset
             let prevLimit = ownedLimits(z, prevOffset)
@@ -21964,7 +21997,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let v = gesture.velocity(in: self)
             let limit = ownedLimits(fingerScrollView.zoomScale, ownedRawOffset)
             ownedVelocity = gesture.state == .ended ? CGPoint(
-                x: ownedRubberVelocity(-v.x, raw: ownedRawOffset.x,
+                x: panIsVerticallyLocked ? 0 : ownedRubberVelocity(-v.x, raw: ownedRawOffset.x,
                                        target: limit.x, dimension: canvasRect.width),
                 y: ownedRubberVelocity(-v.y, raw: ownedRawOffset.y,
                                        target: limit.y, dimension: canvasRect.height)) : .zero
@@ -28381,7 +28414,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         (penPanel != nil && penBubble.frame.contains(location))
                     if !onControls {
                         // V218 (#5): Tap außerhalb = sauber beenden, KEIN Box-Bearbeiten-Modus.
-                        commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+                        commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
                         continue
                     }
                 }
@@ -32263,12 +32296,16 @@ extension NotebookView: UITextViewDelegate {
 
     /// V89: Mode 2 — "Textfeld bearbeiten": solid border + ONLY left/right width
     /// handles [6, 7] + top rotation handle + Selection Bar with the 6 text options.
-    private func enterTextBoxEdit(for id: UUID) {
+    private func enterTextBoxEdit(for id: UUID, fromCommit: Bool = false) {
         // V220 (#5): „wenn man aktiv darin schreibt und dann irgendwo klickt … geht es
         // in den normalen Text bearbeiten Modus" — ein unmittelbar nach einem Commit
         // eingehender Tap (Race Keyboard-Hide → Tap-Handler) darf die Eingabe NICHT
         // wieder öffnen; der Nutzer wollte sie BEENDEN.
-        guard Date().timeIntervalSince(textEditingLastCommitAt) > 0.5 else { return }
+        // V221 (#4): die Sperre gilt nur für TAP-Wiederöffnungen — der Übergang aus dem
+        // Commit selbst („ALLE Fälle in den normalen Textfeld-Modus") ist IMMER erlaubt.
+        if !fromCommit {
+            guard Date().timeIntervalSince(textEditingLastCommitAt) > 0.5 else { return }
+        }
         guard let stroke = indexedStroke(withID: id), stroke.isText else { return }
         if editingTextStrokeID != nil {
             commitActiveTextEditing(returnIfUnpinned: false)
@@ -32338,6 +32375,13 @@ extension NotebookView: UITextViewDelegate {
     /// Alignment, LineSpacing, Format) cleanly in BOTH `.textEdit` (live UITextView)
     /// AND `.textBoxEdit`!
     private func handleSelectionTextAction(_ action: SelectionAction) {
+        // V221 (#4): „manche Knöpfe tippen weiter in der Textbox (falsch) — ALLE Fälle in
+        // den normalen Textfeld-Modus" — jede Text-Aktion beendet die laufende Eingabe
+        // sauber (Commit) und stellt den Textfeld-Bearbeiten-Modus her; die Formatierung
+        // wirkt anschließend auf die Auswahl (beide Modi unterstützt, s. V91).
+        if editingTextStrokeID != nil {
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+        }
         let targets = selectedStrokes.filter(\.isText)
         guard !targets.isEmpty,
               let primaryData = targets.first?.textData,
@@ -34315,7 +34359,24 @@ extension NotebookView: UITextViewDelegate {
         if let blocker = tabSwitchBlockerView, blocker.superview === self, !blocker.isHidden {
             bringSubviewToFront(blocker)
         }
-        // V207 (#4): Biss-Clips nach jeder Z-Order-Heilung erneuern.
+        // V221 (#2): „Spinning Lade Icon … nur manchmal richtig" — bei laufendem
+        // globalen Lade-Overlay gehören Blocker UND Lade-Fenster garantiert über alles
+        // (Content, Panels, Modale). Das Lade-Fenster OBEN über dem Blocker, sonst
+        // frisst der Blocker die Taps des Escape-Kreuzes.
+        if isGlobalLoadingOverlayActive {
+            if let blocker = tabSwitchBlockerView, blocker.superview === self, !blocker.isHidden {
+                bringSubviewToFront(blocker)
+            }
+            if let win = loadingStatusWindow, win.superview === self {
+                bringSubviewToFront(win)
+            }
+        }
+        // V221 (#6): „Fenster darf bei Start/Multitasking-Größenänderung nie hinter den
+        // Rand geraten" — bei jeder Z-Ordnungs-Heilung mitbegrenzen.
+        if let globe = globeWindow, globe.superview === self {
+            globe.clampFullyOnScreen()
+        }
+        // V207 (#4): Biss-Clips nach jeder Z-Ordnung-Heilung erneuern.
         updateBar3CornerClips()
     }
 
@@ -35043,7 +35104,7 @@ extension NotebookView: UITextViewDelegate {
             }
             if !selectedIDs.isEmpty { clearSelection() }
             if editingTextStrokeID != nil {
-                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
             }
             // V220 (#13): „NIE Lupe und Seitenübersicht gleichzeitig" — Seitenleiste
             // (egal ob Seiten- oder Such-Modus) schließt beim Aktivieren der Zoomansicht.
@@ -37435,7 +37496,7 @@ extension NotebookView: UITextViewDelegate {
         // - If empty (deleted) & Red Pin is active: return immediately to `.text` tool!
         if enterTextBoxEditOnCommit, let keptBoxID, indexedStroke(withID: keptBoxID) != nil {
             if penSelectionOnly && penPanel != nil { closePenPanel(animated: false) }
-            enterTextBoxEdit(for: keptBoxID)
+            enterTextBoxEdit(for: keptBoxID, fromCommit: true)
             return
         }
 
@@ -37524,7 +37585,7 @@ extension NotebookView: UITextViewDelegate {
         if wasEditingText && notification.name == UIResponder.keyboardWillHideNotification {
             // V218 (#5): auch beim Wegblenden der Tastatur kein erzwungener
             // Box-Bearbeiten-Modus — sauberer Commit.
-            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
             return
         }
         if !selectedIDs.isEmpty { layoutSelectionControls() }
@@ -37879,14 +37940,15 @@ extension NotebookView: UITextViewDelegate {
             completion?()
             return
         }
-        if bar1Tabs[idx].hasLoadedPages && !bar1Tabs[idx].pages.isEmpty {
+        if bar1Tabs[idx].hasLoadedPages && !bar1Tabs[idx].pages.isEmpty
+            && !bar1Tabs[idx].isPlaceholderSheet {
             rebuildBar1TabViews()
             completion?()
             return
         }
         let targetID = bar1Tabs[idx].id
         let docID = bar1Tabs[idx].documentID
-        beginGlobalLoadingOverlay()
+        beginDocumentLoadingOverlay()
         // V197 (#5): lazy — sizes first, contents on demand.
         // V220 (#1): Mit Retry + Notfall-Platzhalter-Schutz (siehe loadPagesWithRetry).
         loadPagesWithRetry(for: docID, initialPageIndex: bar1Tabs[idx].activePageIndex) { [weak self] result in
@@ -37899,7 +37961,7 @@ extension NotebookView: UITextViewDelegate {
                 // V220 (#1): Notfall-Platzhalter NIE als geladen markieren — sonst schreibt
                 // der nächste strukturelle Save die leere A5 über echte Seiten.
                 self.bar1Tabs[curIdx].hasLoadedPages = !result.usedFallback
-                self.pagesAreSyntheticPlaceholder = result.usedFallback
+                self.bar1Tabs[curIdx].isPlaceholderSheet = result.usedFallback
                 // V193 (#15): pages are now real -> auto-save is allowed again for this document.
                 if result.usedFallback {
                     DocumentLibraryStore.shared.markDocumentPagesNotLoaded(docID)
@@ -37925,8 +37987,7 @@ extension NotebookView: UITextViewDelegate {
                 }
             }
             DispatchQueue.main.async {
-                self.endGlobalLoadingOverlay()
-                completion?()
+                self.finishDocumentLoading(result: result, onReady: completion)
             }
         }
     }
@@ -38247,7 +38308,7 @@ extension NotebookView: UITextViewDelegate {
                                                                    into: loadedPages)
                 // V220 (#1): Notfall-Platzhalter NIE als echte Seiten markieren.
                 self.bar1Tabs[curIdx].hasLoadedPages = !result.usedFallback
-                self.pagesAreSyntheticPlaceholder = result.usedFallback
+                self.bar1Tabs[curIdx].isPlaceholderSheet = result.usedFallback
                 if result.usedFallback {
                     DocumentLibraryStore.shared.markDocumentPagesNotLoaded(targetDocID)
                 } else {
@@ -38279,16 +38340,17 @@ extension NotebookView: UITextViewDelegate {
                 }
                 self.persistTabSessionToStore(broadcast: true, immediate: true)
                 DispatchQueue.main.async {
-                    self.endGlobalLoadingOverlay()
-                    onReady?()
+                    self.finishDocumentLoading(result: result, onReady: onReady)
                 }
             }
-            beginGlobalLoadingOverlay()
+            beginDocumentLoadingOverlay()
             // V195 (#15): Only reuse the in-memory pages when the store confirms they are this
             // document's complete page set; otherwise read from disk (the placeholder sheet that a
             // lazy restore leaves in `pages` must never be handed back to the editor).
+            // V221 (#1): zusätzlich darf das Blatt kein synthetischer Platzhalter sein.
             if bar1Tabs[existingIdx].hasLoadedPages,
                !bar1Tabs[existingIdx].pages.isEmpty,
+               !bar1Tabs[existingIdx].isPlaceholderSheet,
                DocumentLibraryStore.shared.arePagesFullyLoaded(targetDocID) {
                 let cached = bar1Tabs[existingIdx].pages
                 DispatchQueue.main.async {
@@ -38306,12 +38368,14 @@ extension NotebookView: UITextViewDelegate {
         }
 
         // Previously closed document -> append new tab to the END of Bar 1,
-        // restore ONLY `lastClosedPageIndex`, and open FULLY ZOOMED OUT!
+        // and open FULLY ZOOMED OUT on the LAST page of the document!
         let newTabID = UUID()
-        // V195 (#15): "Closed tab" contract — the reopened notebook starts FULLY ZOOMED OUT on the
-        // page that was last focused. `lastClosedPageIndex` is written by `closeBar1Tab`, so it is
-        // authoritative here; `pageCount` is only a safety clamp.
-        let startPage = max(0, min(max(0, docMeta.pageCount - 1), docMeta.lastClosedPageIndex))
+        // V221 (#3): NEUE Spec — „beim öffnen der Dokumente ohne im Hintergrund gespeicherten
+        // Tab landet man passend rausgezoomt zu der Seite auf der letzten Seite des Dokuments."
+        // (V195/V220 nahmen `lastClosedPageIndex` — landete „mitten in der Mitte des Dokuments",
+        // während die Seitenleiste Seite 1 behauptete.) Jetzt IMMER die letzte Seite, so weit
+        // rausgezoomt wie möglich (`snapToFullyZoomedOutPage` in `presentLoaded`).
+        let startPage = max(0, docMeta.pageCount - 1)
         let newItem = Bar1TabItem(
             id: newTabID,
             documentID: documentID,
@@ -38355,7 +38419,7 @@ extension NotebookView: UITextViewDelegate {
                                                                into: loadedPages)
             // V220 (#1): Notfall-Platzhalter NIE als echte Seiten markieren.
             self.bar1Tabs[curIdx].hasLoadedPages = !result.usedFallback
-            self.pagesAreSyntheticPlaceholder = result.usedFallback
+            self.bar1Tabs[curIdx].isPlaceholderSheet = result.usedFallback
             if result.usedFallback {
                 DocumentLibraryStore.shared.markDocumentPagesNotLoaded(documentID)
             } else {
@@ -38396,12 +38460,11 @@ extension NotebookView: UITextViewDelegate {
             }
             self.persistTabSessionToStore(broadcast: false, immediate: true)
             DispatchQueue.main.async {
-                self.endGlobalLoadingOverlay()
-                onReady?()
+                self.finishDocumentLoading(result: result, onReady: onReady)
             }
         }
 
-        beginGlobalLoadingOverlay()
+        beginDocumentLoadingOverlay()
         if let preloadedPages, !preloadedPages.isEmpty {
             DispatchQueue.main.async {
                 presentLoaded(LazyDocumentLoadResult(pages: preloadedPages, unloadedPageIDs: []))
@@ -38443,6 +38506,45 @@ extension NotebookView: UITextViewDelegate {
         flushAutoSaveNow()
     }
 
+    // MARK: - V221 (#1) Dokument-Lade-Overlay (Notfall-Platzhalter-Phase)
+
+    /// V221 (#1): Escape-Status — der Nutzer hat das Lade-Fenster geschlossen, während
+    /// der Hintergrund-Retry weiterläuft (kein Stuck-Screen).
+    private var documentLoadOverlayEscaped = false
+    /// V221 (#1): sobald wahr, bekommt das große Lade-Fenster ein Escape-Kreuz.
+    private var loadingOverlayEscapeEnabled = false
+
+    /// Wie `beginGlobalLoadingOverlay()`, aber für Dokument-Ladevorgänge: setzt die
+    /// Notfall-Zustände zurück.
+    private func beginDocumentLoadingOverlay() {
+        documentLoadOverlayEscaped = false
+        loadingOverlayEscapeEnabled = false
+        beginGlobalLoadingOverlay()
+    }
+
+    /// V221 (#1): „Bedenke dass das einen Moment bitte über dem spinning lade Icon ist"
+    /// — solange nur der Notfall-Platzhalter vorliegt, BLEIBT das Overlay sichtbar
+    /// (Spinner/dimmed oben, kein sichtbares leeres Blatt als scheinbarer Inhalt) und
+    /// der Hintergrund-Retry läuft weiter. Erst echte Seiten beenden das Overlay.
+    private func finishDocumentLoading(result: LazyDocumentLoadResult, onReady: (() -> Void)?) {
+        if result.usedFallback {
+            loadingOverlayEscapeEnabled = true
+            loadingStatusWindow?.attachCloseButton { [weak self] in
+                self?.documentLoadOverlayEscaped = true
+                self?.endGlobalLoadingOverlay()
+            }
+            loadingStatusWindow?.setStatus("Inhalt wird automatisch erneut geladen…")
+            onReady?()
+            return
+        }
+        loadingOverlayEscapeEnabled = false
+        if !documentLoadOverlayEscaped {
+            endGlobalLoadingOverlay()
+        }
+        documentLoadOverlayEscaped = false
+        onReady?()
+    }
+
     // MARK: - V190 (#12) Shared Centered Apple Loading Overlay
 
     func beginGlobalLoadingOverlay() {
@@ -38461,11 +38563,19 @@ extension NotebookView: UITextViewDelegate {
                 guard let self, self.isGlobalLoadingOverlayActive else { return }
                 let win = LoadingStatusWindowView(frame: self.bounds,
                                                   title: "Wird geladen…",
-                                                  showsCloseButton: false)
+                                                  // V221 (#1): im Notfall-Dauer-Ladezustand
+                                                  // mit Escape-Kreuz (s. finishDocumentLoading).
+                                                  showsCloseButton: self.loadingOverlayEscapeEnabled)
                 win.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 win.alpha = 0
                 self.addSubview(win)
                 self.bringSubviewToFront(win)
+                if self.loadingOverlayEscapeEnabled {
+                    win.onClose = { [weak self] in
+                        self?.documentLoadOverlayEscaped = true
+                        self?.endGlobalLoadingOverlay()
+                    }
+                }
                 win.beginSweeping()
                 UIView.animate(withDuration: 0.2) { win.alpha = 1 }
                 self.loadingStatusWindow = win
@@ -38701,7 +38811,7 @@ extension NotebookView: UITextViewDelegate {
                 snap.activePageIndex = activePageIndex
                 snap.pan = pan
                 snap.zoom = zoom
-                snap.sidebarVisible = isSidebarOpen
+                snap.sidebarVisible = isSidebarOpen && sidebarContentMode == .pages
             snap.searchSidebarVisible = isSidebarOpen && sidebarContentMode == .search
             snap.searchSidebarQuery = pagesSidebar.searchQuery
                 snap.isRulerVisible = isRulerVisible
@@ -38748,7 +38858,9 @@ extension NotebookView: UITextViewDelegate {
               payload.sourceWindowID != windowInstanceID else { return }
         guard let idx = bar1Tabs.firstIndex(where: { $0.documentID == payload.documentID }) else { return }
         if bar1Tabs[idx].id != activeBar1TabID {
-            if bar1Tabs[idx].hasLoadedPages {
+            // V221 (#1): leere Payloads nie übernehmen — sie würden den echten Inhalt
+            // einer unsichtbaren A5-Seite ersetzen.
+            if bar1Tabs[idx].hasLoadedPages, !payload.pages.isEmpty {
                 bar1Tabs[idx].pages = payload.pages
                 bar1Tabs[idx].contentRevision = payload.revision
                 bar1Tabs[idx].activePageIndex = min(max(0, payload.pages.count - 1), bar1Tabs[idx].activePageIndex)
@@ -38769,10 +38881,16 @@ extension NotebookView: UITextViewDelegate {
         isApplyingRemoteSync = true
         defer { isApplyingRemoteSync = false }
 
+        // V221 (#1): Ein leerer Sync-Payload DARF den sichtbaren Seiten-Inhalt nie
+        // ersetzen („ein einziges Blatt eine leere A5"), nur echte Seiten übernehmen.
+        guard !payload.pages.isEmpty else {
+            NSLog("[NotebookView] Ignoring empty remote sync for %@.", payload.documentID.uuidString)
+            return
+        }
         let oldPan = pan
         let oldZoom = zoom
         let oldPageID = pages.indices.contains(activePageIndex) ? pages[activePageIndex].id : nil
-        pages = payload.pages.isEmpty ? [NotebookPage(strokes: [], template: .defaultBlankA5)] : payload.pages
+        pages = payload.pages
         if let oldPageID, let mapped = pages.firstIndex(where: { $0.id == oldPageID }) {
             activePageIndex = mapped
         } else {
@@ -38785,6 +38903,7 @@ extension NotebookView: UITextViewDelegate {
         bar1Tabs[activeIdx].pages = pages
         bar1Tabs[activeIdx].contentRevision = payload.revision
         bar1Tabs[activeIdx].hasLoadedPages = true
+        bar1Tabs[activeIdx].isPlaceholderSheet = false
         DocumentLibraryStore.shared.markDocumentPagesLoaded(payload.documentID)
         documentTemplateVersion &+= 1
         pageRenderCache.invalidateAll()
@@ -38852,14 +38971,16 @@ extension NotebookView: UITextViewDelegate {
         savedBackgroundViewport = nil
         // V190 (#14): Restore exact pre-background pan & zoom whenever bounds remained the same
         // (eliminates subtle iPadOS app-switcher snapshot shift/zoom drift).
-        guard abs(bounds.width - snap.boundsSize.width) < 1.5,
-              abs(bounds.height - snap.boundsSize.height) < 1.5,
-              pages.indices.contains(snap.activePageIndex) else { return }
+        // V221 (#3): „beim schließen der App in den Hintergrund und wieder öffnen ist manchmal
+        // ganz weit nach unten links gerutscht" — (a) bei geänderten Bounds (Multitasking!)
+        // wurde das Restore GANZ weggelassen, (b) der Pan kam ungeclampt zurück. Jetzt wird
+        // IMMER wiederhergestellt (Pan geclampt gegen das aktuelle Layout, Zoom ohnehin).
+        guard pages.indices.contains(snap.activePageIndex) else { return }
         UIView.performWithoutAnimation {
             self.activePageIndex = snap.activePageIndex
             self.zoom = min(max(self.effectiveMinimumZoom, snap.zoom), self.effectiveMaximumZoom)
-            self.pan = snap.pan
-            self.gesturePan = snap.pan
+            self.pan = self.constrained(snap.pan)
+            self.gesturePan = self.pan
             self.syncFingerScrollViewGeometry()
             self.layoutMetalCanvasHost()
             self.updatePencilKitSurfaceGeometry()
@@ -38870,14 +38991,12 @@ extension NotebookView: UITextViewDelegate {
         // V191 (#15): Re-assert exact pre-background viewport after iPadOS settles layout.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
             guard let self, !self.isAppInBackground,
-                  abs(self.bounds.width - snap.boundsSize.width) < 1.5,
-                  abs(self.bounds.height - snap.boundsSize.height) < 1.5,
                   self.pages.indices.contains(snap.activePageIndex) else { return }
             UIView.performWithoutAnimation {
                 self.activePageIndex = snap.activePageIndex
                 self.zoom = min(max(self.effectiveMinimumZoom, snap.zoom), self.effectiveMaximumZoom)
-                self.pan = snap.pan
-                self.gesturePan = snap.pan
+                self.pan = self.constrained(snap.pan)
+                self.gesturePan = self.pan
                 self.syncFingerScrollViewGeometry()
                 self.layoutMetalCanvasHost()
                 self.updatePencilKitSurfaceGeometry()
@@ -38917,14 +39036,17 @@ extension NotebookView: UITextViewDelegate {
         // `pagesAreSyntheticPlaceholder` präzise — das Manifest/Dateien sichert ohnehin
         // `flushAutoSaveNow` (V217).
         bar1Tabs[idx].pages = pages
-        bar1Tabs[idx].hasLoadedPages = !pagesAreSyntheticPlaceholder && !pages.isEmpty
+        // V221 (#1): `hasLoadedPages` ist ALLEIN Sache der Lade-Konsumenten — hier nie
+        // hochstufen (der alte `!pagesAreSyntheticPlaceholder`-Wert erlaubte es einem
+        // Vergiftungsfall, einen Platzhalter-Tab als „geladen" zu frisieren).
+        bar1Tabs[idx].hasLoadedPages = bar1Tabs[idx].hasLoadedPages && !pages.isEmpty
         bar1Tabs[idx].unloadedPageIDs = unloadedPageIDs // V197 (#5): lazy-load bookkeeping
         bar1Tabs[idx].activePageIndex = activePageIndex
         bar1Tabs[idx].undoStack = undoStack
         bar1Tabs[idx].redoStack = redoStack
         bar1Tabs[idx].pan = pan
         bar1Tabs[idx].zoom = zoom
-        bar1Tabs[idx].sidebarVisible = isSidebarOpen
+        bar1Tabs[idx].sidebarVisible = isSidebarOpen && sidebarContentMode == .pages
         bar1Tabs[idx].searchSidebarVisible = isSidebarOpen && sidebarContentMode == .search
         bar1Tabs[idx].searchSidebarQuery = pagesSidebar.searchQuery
         // V185 (#10): Persist independent per-tab Zoom View and Ruler states.
@@ -38951,8 +39073,11 @@ extension NotebookView: UITextViewDelegate {
         // wird pro Dokument mitgespeichert und wiederhergestellt.
         sidebarContentMode = search ? .search : .pages
         pagesSidebar.showingSearchPlaceholder = search
-        if isSidebarOpen != visible {
-            setSidebarOpen(visible, animated: false)
+        // V221 (#9): Die Lupe IST eine sichtbare Leiste — `visible` allein (nur der
+        // Seiten-Modus) hätte den Such-Stand verschwinden lassen.
+        let shouldOpen = visible || search
+        if isSidebarOpen != shouldOpen {
+            setSidebarOpen(shouldOpen, animated: false)
         } else {
             syncSidebarTiles()
         }
@@ -39085,7 +39210,7 @@ extension NotebookView: UITextViewDelegate {
         // V197 (#5): restore this document's lazy-load bookkeeping.
         unloadedPageIDs = item.unloadedPageIDs
         if editingTextStrokeID != nil {
-            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: false)
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
         }
         if !selectedIDs.isEmpty { clearSelection() }
         dismissAllOpenPopovers(animated: false, restorePreparedTool: true)
@@ -39108,14 +39233,18 @@ extension NotebookView: UITextViewDelegate {
             // `saveActiveBar1TabState()` refuse to treat this array as the document, and
             // `ensureActiveRestoredTabLoaded()` replaces it with the real pages.
             pages = [NotebookPage(strokes: [])]
-            pagesAreSyntheticPlaceholder = true
+            if let ti = bar1Tabs.firstIndex(where: { $0.id == item.id }) {
+                bar1Tabs[ti].isPlaceholderSheet = true
+            }
             if restoredWithoutPages {
                 NSLog("[NotebookView] Placeholder sheet shown for %@ — waiting for the real pages.",
                       item.documentID.uuidString)
             }
         } else {
             // V218 (#1): echte Seiten im Arbeits-Array — Tab-Saves dürfen sie retten.
-            pagesAreSyntheticPlaceholder = restoredWithoutPages
+            if let ti = bar1Tabs.firstIndex(where: { $0.id == item.id }) {
+                bar1Tabs[ti].isPlaceholderSheet = restoredWithoutPages
+            }
         }
         activePageIndex = max(0, min(pages.count - 1, item.activePageIndex))
         pageRevisions = Array(repeating: 1, count: pages.count)
@@ -39130,8 +39259,12 @@ extension NotebookView: UITextViewDelegate {
         let newActiveSize = displaySize(for: tpl)
         if newActiveSize.width > 1 { pageSize = newActiveSize }
         activePaperTemplateView.frame = CGRect(origin: .zero, size: pageSize)
-        zoom = item.zoom
-        pan = item.pan
+        // V221 (#3): „bei manchen war es ganz weit nach unten links gerutscht" — Pan/Zoom
+        // IMMER gegen das aktuelle Dokument-Layout begrenzen. Ein veralteter/garbage Pan
+        // (andere Layout-Größe, Mid-Animation gesichert) darf die Ansicht nie aus dem
+        // Dokument schleudern.
+        zoom = min(max(item.zoom, effectiveMinimumZoom), effectiveMaximumZoom)
+        pan = constrained(item.pan)
         gesturePan = pan
         syncFingerScrollViewGeometry()
 
@@ -39159,16 +39292,23 @@ extension NotebookView: UITextViewDelegate {
         ensureVisiblePagesLoaded()
         // V219 (#6): Nach-Assert — spätere Layout-/Render-Läufe dürfen die wieder
         // hergestellte Position NICHT überschreiben („total verrutscht"-Restfall).
-        let targetPan = item.pan
-        let targetZoom = item.zoom
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if abs(self.zoom - targetZoom) > 0.0005 { self.zoom = targetZoom }
-            if self.pan != targetPan {
-                self.pan = targetPan
-                self.gesturePan = targetPan
+        // V221 (#3): „man landet mitten in der Mitte des Dokuments" — der Nach-Assert zwang
+        // den Pan ungeprüft auf den GESPEICHERTEN Wert zurück und überschrieb damit
+        // `snapToFullyZoomedOutPage` (bei neu geöffneten Tabs ist der gespeicherte Pan .zero!).
+        // Jetzt: (a) nur bei wirklich gespeichertem Viewport (`hasCustomViewport`), damit der
+        // Rauszoom-Snap frischer Öffnungen unangetastet bleibt, (b) IMMER geclampt.
+        if item.hasCustomViewport {
+            let targetPan = constrained(item.pan)
+            let targetZoom = min(max(item.zoom, effectiveMinimumZoom), effectiveMaximumZoom)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if abs(self.zoom - targetZoom) > 0.0005 { self.zoom = targetZoom }
+                if self.pan != targetPan {
+                    self.pan = targetPan
+                    self.gesturePan = targetPan
+                }
+                self.syncFingerScrollViewGeometry()
             }
-            self.syncFingerScrollViewGeometry()
         }
     }
 
@@ -39231,7 +39371,7 @@ extension NotebookView: UITextViewDelegate {
                                                                into: loadedPages)
             // V220 (#1): Notfall-Platzhalter NIE als echte Seiten markieren.
             self.bar1Tabs[curIdx].hasLoadedPages = !result.usedFallback
-            self.pagesAreSyntheticPlaceholder = result.usedFallback
+            self.bar1Tabs[curIdx].isPlaceholderSheet = result.usedFallback
             if result.usedFallback {
                 DocumentLibraryStore.shared.markDocumentPagesNotLoaded(targetDocID)
             } else {
@@ -39393,7 +39533,7 @@ extension NotebookView: UITextViewDelegate {
                                                                         into: loaded.pages)
                         // V220 (#1): Notfall-Platzhalter NIE als echte Seiten markieren.
                         self.bar1Tabs[ci].hasLoadedPages = !loaded.usedFallback
-                        self.pagesAreSyntheticPlaceholder = loaded.usedFallback
+                        self.bar1Tabs[ci].isPlaceholderSheet = loaded.usedFallback
                         if loaded.usedFallback {
                             DocumentLibraryStore.shared.markDocumentPagesNotLoaded(dID)
                         } else {

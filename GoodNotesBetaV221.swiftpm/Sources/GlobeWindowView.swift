@@ -39,9 +39,13 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private var browserProgressObservation: NSKeyValueObservation?
     private let browserStartHTML = """
         <!doctype html><html><head><meta name="viewport"
-        content="width=device-width, initial-scale=1"></head>
+        content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
+        <style>
+        body { background:#f6f7f9; color:#3a3a3c; }
+        @media (prefers-color-scheme: dark) { body { background:#1c1c1e; color:#e5e5ea; } }
+        </style></head>
         <body style="margin:0;display:flex;align-items:center;justify-content:center;
-        height:100vh;background:#f6f7f9;font-family:-apple-system,sans-serif;color:#3a3a3c">
+        height:100vh;font-family:-apple-system,sans-serif">
         <div style="text-align:center;padding:24px">
         <div style="font-size:44px">🌐</div>
         <div style="font-size:17px;font-weight:600;margin-top:10px">Web-Bereich</div>
@@ -99,6 +103,17 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private let grabberGlyph = UIImageView()
 
     var onClose: (() -> Void)?
+
+    // V221 (#6): YouTube-Einklappung — „Pfeil-nach-oben mittig über Video" (Klick →
+    // Ränder direkt ans Video, oben eingeklappt mit Pfeil-nach-unten) + Zustände für
+    // die Wiederherstellung und die Z-Ordnungs-Garantie (Lasso-Bar IMMER oben).
+    private let videoCollapseButton = UIButton(type: .system)
+    private let videoExpandButton = UIButton(type: .system)
+    private var videoCollapsed = false
+    private var preVideoCollapseFrame: CGRect = .zero
+    /// V221 (#6): „Lasso-Bar IMMER über dem Fenster" — der Host (NotebookView) heilt
+    /// nach JEDEM Layout des Fensters die Z-Ordnung (Lasso-Bar/Squeeze-Bar darüber).
+    var onEnsureZOrder: (() -> Void)?
 
     private var initialFrame: CGRect = .zero
     private var panStartFrame: CGRect = .zero
@@ -239,6 +254,22 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         browserShowBarButton.isHidden = true
         detailView.addSubview(browserShowBarButton)
 
+        // V221 (#6): YouTube-Einklapp-Chips (Design wie der Pfeil-nach-unten-Chip).
+        for (btn, sym, sel) in [(videoCollapseButton, "chevron.up", #selector(videoCollapseTapped)),
+                                (videoExpandButton, "chevron.down", #selector(videoExpandTapped))] {
+            btn.setImage(UIImage(systemName: sym,
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)),
+                for: .normal)
+            btn.tintColor = UIColor.white.withAlphaComponent(0.95)
+            btn.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+            btn.layer.borderWidth = 1
+            btn.layer.borderColor = UIColor.white.withAlphaComponent(0.45).cgColor
+            btn.layer.cornerRadius = 0
+            btn.addTarget(self, action: sel, for: .touchUpInside)
+            btn.isHidden = true
+            detailView.addSubview(btn)
+        }
+
         browserGoButton.setImage(UIImage(systemName: "arrow.right",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)), for: .normal)
         browserReloadButton.setImage(UIImage(systemName: "arrow.clockwise",
@@ -283,6 +314,25 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
         browserWebView.navigationDelegate = self
         browserWebView.allowsBackForwardNavigationGestures = true
+        browserWebView.backgroundColor = .clear
+        browserWebView.isOpaque = false
+        browserWebView.underPageBackgroundColor = .clear
+        // V221 (#6): „externe Links im hiesigen Browser halten" — target=_blank/window.open
+        // wird hier abgefangen (siehe `webView(_:createWebViewFor:...)`) und IMMER im
+        // eigenen Mini-Browser geladen.
+        // V221 (#6): „Websites an Dark/Hell-Mode anpassen" — `color-scheme` sorgt dafür,
+        // dass Formulare/Scrollbars/`prefers-color-scheme`-Seiten dem System-Modus folgen.
+        let schemeScript = WKUserScript(source: """
+            (function() {
+              var m = document.createElement('meta');
+              m.name = 'color-scheme'; m.content = 'light dark';
+              (document.head || document.documentElement).appendChild(m);
+              var s = document.createElement('style');
+              s.textContent = ':root { color-scheme: light dark; }';
+              (document.head || document.documentElement).appendChild(s);
+            })();
+            """, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        browserWebView.configuration.userContentController.addUserScript(schemeScript)
         browserWebView.isHidden = true
         detailView.addSubview(browserWebView)
         browserProgressObservation = browserWebView.observe(\.estimatedProgress) { [weak self] web, _ in
@@ -382,7 +432,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         closeButton.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
         closeButton.setTitleColor(UIColor.white.withAlphaComponent(0.85), for: .normal)
         closeButton.setTitleColor(UIColor.white, for: .highlighted)
-        closeButton.backgroundColor = .clear
+        // V221 (#6): „Resizer + ✕ an tatsächliche Hintergrundfarbe anpassen" — beide
+        // bekommen die echte Fensterfläche als Chip-Hintergrund, damit sie über JEDEM
+        // Website-Inhalt lesbar bleiben (helle Seiten ließen die weißen Glyphen verschwinden).
+        closeButton.backgroundColor = UIColor(white: 0.17, alpha: 0.92)
         closeButton.layer.cornerRadius = 0
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         addSubview(closeButton)
@@ -390,7 +443,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // V219 (#5): „Resize-Griff unten rechts nicht sichtbar" — höherer Kontrast
         // (dezent dunkler Klick-Hintergrund, Rand 0,5, helles Glyph) + wird in
         // `layoutSubviews` garantiert nach vorn geholt.
-        resizeGrabber.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        // V221 (#6): siehe ✕ — Chip in der tatsächlichen Hintergrundfarbe des Fensters.
+        resizeGrabber.backgroundColor = UIColor(white: 0.17, alpha: 0.92)
         resizeGrabber.layer.borderWidth = 1
         resizeGrabber.layer.borderColor = UIColor.white.withAlphaComponent(0.5).cgColor
         addSubview(resizeGrabber)
@@ -418,6 +472,15 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    // V221 (#6): „Websites an Dark/Hell-Mode anpassen" — Over-Scroll-/Unterseiten-
+    // Flächen folgen dem System-Modus (die Seiten selbst via `color-scheme`-Script).
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        let dark = traitCollection.userInterfaceStyle == .dark
+        browserWebView.underPageBackgroundColor =
+            dark ? UIColor(white: 0.11, alpha: 1) : UIColor(white: 0.96, alpha: 1)
+    }
 
     /// V208 (#9b): Ziehen NICHT überall (Inhalt/Karte/Greifer bleiben frei).
     /// V211 (#5): „man kann es nicht zuverlässig verschieben" — die Zone ist jetzt das
@@ -461,10 +524,14 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// Lasso-Bar, Bar 3 und Squeeze-Bar darüber liegen können — nicht mehr auf UIWindow-Ebene.
     static func present(in host: UIView, reset: Bool) -> GlobeWindowView {
         if let existing = host.subviews.compactMap({ $0 as? GlobeWindowView }).first {
+            // V221 (#6): „Wiederöffnung stellt ALLE Zustände wieder her (Größe, Position,
+            // Modus, eingeklappt)" — das Fenster wird beim Schließen nur VERSTECKT, nie
+            // zerstört; hier bleibt also alles erhalten (nur Sichtbarkeit + On-Screen).
+            existing.isHidden = false
             if reset {
                 existing.frame = existing.initialFrame
-                existing.clampFullyOnScreen()
             }
+            existing.clampFullyOnScreen()
             host.bringSubviewToFront(existing)
             return existing
         }
@@ -543,8 +610,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             browserAddressField.frame = CGRect(x: bx, y: rowY,
                                                width: max(60, browserReloadButton.frame.minX - 6 - bx),
                                                height: btnSide)
-            // V219 (#5): „Pfeil-nach-unten nicht gut sichtbar" — größer (46×32).
-            browserShowBarButton.frame = CGRect(x: round((w - 46) * 0.5), y: 8, width: 46, height: 32)
+            // V221 (#6): „Pfeil-nach-unten-Button weiter oben + richtig klein" —
+            // kompakter Chip (30×20) direkt unter der oberen Kante, mittig.
+            browserShowBarButton.frame = CGRect(x: round((w - 30) * 0.5), y: 5, width: 30, height: 20)
             let rowH = btnSide + 8
             let barY: CGFloat = browserBarHidden ? 52 - rowH : (rowY + btnSide + 8)
             for v in [browserBackButton as UIView, browserForwardButton, browserReloadButton,
@@ -560,7 +628,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         if !chatInputTextView.isHidden {
             let backSideL: CGFloat = 30
             // V218 (#9): „Chats"-Button direkt unter dem Zurück-Button.
-            chatMenuButton.frame = CGRect(x: 8, y: 8 + backSideL + 8, width: 58, height: 30)
+            // V221 (#6): „Menü-Button quadratisch" — 30×30 wie alle anderen Knöpfe.
+            chatMenuButton.frame = CGRect(x: 8, y: 8 + backSideL + 8, width: 30, height: 30)
             // V218 (#9): „Wie kann ich dir helfen?" NUR beim KI-Assistenten.
             chatHelpLabel.frame = CGRect(x: 0, y: round(h * 0.5) - 20, width: w, height: 40)
             chatHelpLabel.isHidden = !chatAttachments.isEmpty
@@ -593,29 +662,61 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             }
             // V219 (#5): Sidebar = Slide + Fade (Alpha/Transform steuert
             // `applyChatSidebarState`, das Layout setzt NUR Frames — nie isHidden-Pops).
-            let sbW = max(150, floor(w * 0.5))
+            // V221 (#6): „Seitenleiste IMMER gleiche Breite, über unteren Bereich
+            // (Plus/TextBox) hinweg" — konstante Breite (220 pt, nur bei winzigen
+            // Fenstern begrenzt) und volle Höhe über der Eingabezeile.
+            let sbW = max(150, min(220, floor(w * 0.8)))
             chatSidebarView.frame = CGRect(x: 0, y: 0, width: sbW, height: h)
-            chatSidebarTitle.frame = CGRect(x: 14, y: 8 + 30 + 12, width: sbW - 28 - 34, height: 24)
-            chatSidebarCloseButton.frame = CGRect(x: sbW - 12 - 30, y: 8 + 30 + 9, width: 30, height: 30)
+            chatSidebarTitle.frame = CGRect(x: 14, y: 8 + 30 + 12, width: sbW - 28, height: 24)
+            // V221 (#6): „Seitenleiste offen → Menü bleibt, KEIN ✕ (Pfeil-zurück regelt)"
+            // — das ✕ der Seitenleiste entfällt; der Hamburger bleibt sichtbar und
+            // bedienbar (liegt ÜBER der Seitenleiste), der Zurück-Knopf schließt sie.
+            chatSidebarCloseButton.isHidden = true
             chatSidebarDim.frame = CGRect(x: sbW, y: 0,
                                           width: max(0, w - sbW), height: h)
             detailView.bringSubviewToFront(chatSidebarDim)
             detailView.bringSubviewToFront(chatSidebarView)
+            detailView.bringSubviewToFront(chatMenuButton)
         }
         if playerView.isHidden {
             playerView.frame = CGRect(x: pad, y: topY + 144, width: w - pad * 2,
                                       height: max(0, h - topY - 144 - pad))
+            videoCollapseButton.isHidden = true
+            videoExpandButton.isHidden = true
         } else {
             videoPromptLabel.isHidden = true
             videoLinkField.isHidden = true
             playButton.isHidden = true
-            playerView.frame = CGRect(x: pad, y: topY, width: w - pad * 2,
-                                      height: max(0, h - topY - pad))
+            if videoCollapsed {
+                // V221 (#6): „Ränder direkt ans Video" — das Fenster liegt auf dem
+                // Video-Rect, der Player füllt es komplett aus.
+                playerView.frame = CGRect(x: 0, y: 0, width: w, height: h)
+                videoCollapseButton.isHidden = true
+                videoExpandButton.isHidden = false
+                videoExpandButton.frame = CGRect(x: round((w - 30) * 0.5), y: 5,
+                                                 width: 30, height: 20)
+            } else {
+                playerView.frame = CGRect(x: pad, y: topY, width: w - pad * 2,
+                                          height: max(0, h - topY - pad))
+                // V221 (#6): „Pfeil-nach-oben mittig über Video".
+                videoCollapseButton.isHidden = false
+                videoCollapseButton.frame = CGRect(
+                    x: round((playerView.frame.midX - 15)), y: playerView.frame.minY + 5,
+                    width: 30, height: 20)
+                videoExpandButton.isHidden = true
+            }
         }
+        // V221 (#6): „während jeder Einklappung (Web+YouTube) KEIN Pfeil-zurück-Button".
+        backButton.isHidden = (!browserWebView.isHidden && browserBarHidden)
+            || (!playerView.isHidden && videoCollapsed)
         // V219 (#5): ✕ und Resize-Greifer liegen GARANTIERT obenauf (Greifer sonst
         // unter WebView-Inhalt = „nicht sichtbar"-Eindruck).
         bringSubviewToFront(closeButton)
         bringSubviewToFront(resizeGrabber)
+        // V221 (#6): „Lasso-Bar IMMER über dem Fenster" — der Host heilt die Z-Ordnung
+        // nach JEDEM Layout (sonst liegt das Fenster nach eigenen bringSubviewToFront-
+        // Läufen über der Lasso-Bar).
+        onEnsureZOrder?()
     }
 
     // MARK: - V219 (#5): Tastatur-Vermeidung
@@ -642,8 +743,25 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         guard let frameEnd = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
         guard superview != nil else { return }
         let screenFrame = superview!.convert(frameEnd, from: nil)
-        let overlap = max(0, frame.maxY - screenFrame.minY)
-        applyKeyboardShift(overlap > 0 ? (overlap + 10) : 0, note: note)
+        let kbTop = screenFrame.minY
+        // V221 (#6): „Fenster nur so viel hoch, dass die TEXTBOX über der Tastatur ist" —
+        // Ziel ist die AKTIVE Textbox (Chat-Box, Video-Link, Adressfeld), nicht das ganze
+        // Fenster. Gerechnet wird mit der UNGESCHOBENEN Lage (aktuelle Verschiebung
+        // rausgerechnet), sonst pendelt das Fenster bei jedem Tastatur-Event.
+        let field: UIView?
+        if !chatInputTextView.isHidden, chatInputTextView.isFirstResponder {
+            field = chatInputTextView
+        } else if !videoLinkField.isHidden, videoLinkField.isFirstResponder {
+            field = videoLinkField
+        } else if !browserAddressField.isHidden, browserAddressField.isFirstResponder {
+            field = browserAddressField
+        } else {
+            field = nil
+        }
+        let targetMaxY = field.map { $0.convert($0.bounds, to: superview!).maxY + keyboardShiftY }
+            ?? (frame.maxY + keyboardShiftY)
+        let needed = max(0, targetMaxY - kbTop + 10)
+        applyKeyboardShift(needed, note: note)
     }
 
     private func applyKeyboardShift(_ shift: CGFloat, note: Notification) {
@@ -793,6 +911,29 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         browserForwardButton.isEnabled = webView.canGoForward
         browserBackButton.alpha = webView.canGoBack ? 1 : 0.45
         browserForwardButton.alpha = webView.canGoForward ? 1 : 0.45
+    }
+
+    // V221 (#6): „externe Links im hiesigen Browser halten" — neue Fenster/`_blank`-
+    // Ziele werden in DERSEM WKWebView geladen statt außerhalb der App.
+    func webView(_ webView: WKWebView, createWebViewFor configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction,
+                 windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+            webView.load(URLRequest(url: url))
+        }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        // Standard-URL-Schemata (tel:, mailto: …) bleiben dem System überlassen —
+        // alles andere läuft IMMER im hiesigen Browser.
+        if let url = navigationAction.request.url, let scheme = url.scheme?.lowercased(),
+           !["http", "https", "about", "blob", "data"].contains(scheme) {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -982,6 +1123,39 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         }
     }
 
+    // V221 (#6): „Pfeil-nach-oben mittig über Video (Klick → Ränder direkt ans Video,
+    // oben eingeklappt mit Pfeil-nach-unten)".
+    @objc private func videoCollapseTapped() {
+        guard !videoCollapsed, superview != nil else { return }
+        preVideoCollapseFrame = frame
+        let playerRect = playerView.convert(playerView.bounds, to: superview!)
+        videoCollapsed = true
+        UIView.animate(withDuration: 0.24, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+            self.frame = playerRect
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+        }
+    }
+
+    @objc private func videoExpandTapped() {
+        guard videoCollapsed else { return }
+        videoCollapsed = false
+        var target = preVideoCollapseFrame
+        if let superview {
+            target.size.width = min(target.size.width, superview.bounds.width)
+            target.size.height = min(target.size.height, superview.bounds.height)
+            target.origin.x = max(0, min(target.origin.x, superview.bounds.width - target.size.width))
+            target.origin.y = max(0, min(target.origin.y, superview.bounds.height - target.size.height))
+        }
+        UIView.animate(withDuration: 0.24, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+            self.frame = target
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+        }
+    }
+
     @objc private func chatMenuTapped() {
         chatSidebarVisible.toggle()
         applyChatSidebarState(animated: true)
@@ -1113,6 +1287,11 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             videoPromptLabel.isHidden = false
             videoLinkField.isHidden = false
             playButton.isHidden = false
+            // V221 (#6): Einklapp-Zustand beim Verlassen sauber zurücksetzen.
+            if videoCollapsed {
+                videoCollapsed = false
+                frame = preVideoCollapseFrame
+            }
             setNeedsLayout()
             return
         }
@@ -1194,15 +1373,19 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         clampFullyOnScreen()
     }
 
-    private func clampFullyOnScreen() {
+    func clampFullyOnScreen() {
         guard let superview else { return }
         var f = frame
         f.size.width = min(f.size.width, superview.bounds.width)
         f.size.height = min(f.size.height, superview.bounds.height)
         f.origin.x = max(0, min(f.origin.x, superview.bounds.width - f.size.width))
         f.origin.y = max(0, min(f.origin.y, superview.bounds.height - f.size.height))
-        frame = f
-        setNeedsLayout()
+        // V221 (#6): „Fenster darf bei Start/Multitasking-Größenänderung nie hinter den
+        // Rand geraten" — NUR bei tatsächlicher Änderung setzen (sonst Endlos-Layout).
+        if frame != f {
+            frame = f
+            setNeedsLayout()
+        }
     }
 }
 

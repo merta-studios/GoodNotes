@@ -1293,13 +1293,41 @@ final class DocumentLibraryStore: @unchecked Sendable {
         // fine (one blank sheet), but for a document that already HAS files on disk this is a
         // read error — the blank sheet must never be saved over the real content, so the load
         // latch stays closed and every structural write for it is refused.
-        if documentHasPersistedContent(documentID) {
-            NSLog("[DocumentLibraryStore] Document %@ has content on disk but nothing was readable — refusing to treat it as blank.",
-                  documentID.uuidString)
-            return ([NotebookPage(strokes: [], template: .defaultBlankA5)], true)
-        } else {
+        // V221 (#1): „EIN EINZIGES BLATT EINE EINZIGE LEERE A5 SEITE!!! Mein Hefter stand
+        // auf dem Spiel" — der alte `else`-Zweig hielt JEDE Lese-/Listen-Störung für „neues
+        // leeres Notizbuch" (isFallback = false + `markDocumentPagesLoaded` = Latch OFFEN).
+        // Ein transienter Lesefehler (z.B. direkt nach dem Update) machte die Notfall-A5 zur
+        // „echten" Seite — die Anzeige fror auf der leeren Seite ein UND der nächste
+        // Struktur-Save konnte das echte Dokument per Orphan-Sweep überschreiben. JETZT gilt
+        // „neu" NUR bei SICHER verifizierter Abwesenheit — jeder Fehler bleibt geschützter
+        // Platzhalter (Latch ZU, nie speicherbar, Auto-Retry läuft weiter).
+        if verifiedNoPersistedContent(documentID) {
             markDocumentPagesLoaded(documentID)
             return ([NotebookPage(strokes: [], template: .defaultBlankA5)], false)
+        }
+        NSLog("[DocumentLibraryStore] Document %@ unreadable — refusing to treat it as blank.",
+              documentID.uuidString)
+        return ([NotebookPage(strokes: [], template: .defaultBlankA5)], true)
+    }
+
+    /// V221 (#1): true NUR wenn die Abwesenheit von Inhalt SICHER VERIFIZIERT ist:
+    /// keine Manifest-Datei, UND der Seiten-Ordner existiert nicht (wirklich neu) bzw.
+    /// wurde erfolgreich gelistet und enthält keine Seiten-Datei. Jeder Listen-/Lesefehler
+    /// liefert false (= unbekannt → geschützter Platzhalter statt „leeres Notizbuch").
+    private func verifiedNoPersistedContent(_ documentID: UUID) -> Bool {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: manifestURL(for: documentID).path) { return false }
+        let pDir = pagesFolderURL(for: documentID)
+        if !fm.fileExists(atPath: pDir.path) {
+            // Ordner existiert nicht = wirklich neues Dokument (Anlage-Flow).
+            return true
+        }
+        do {
+            let files = try fm.contentsOfDirectory(at: pDir, includingPropertiesForKeys: nil)
+            return !files.contains { $0.pathExtension == "json" }
+        } catch {
+            // Listung fehlgeschlagen = UNBEKANNT, nicht „neu".
+            return false
         }
     }
 
