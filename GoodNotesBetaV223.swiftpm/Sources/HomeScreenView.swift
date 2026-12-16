@@ -3716,24 +3716,22 @@ final class ImportModalOverlayView: UIView {
         selectedImportOption = sender
         currentDocButton.isSelectedMode = (sender === currentDocButton)
         pickDocButton.isSelectedMode = (sender === pickDocButton)
-        // V220 (#6): „Typ-Auswahl bei Einsetzen seit 10 Prompts laggy" — die grüne
-        // Rückmeldung kommt jetzt im NÄCHSTEN Frame; ALLE Hintergrund-Arbeiten
-        // (Zurücksetzen, Chrome, Baum) laufen danach asynchron.
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            // V210 (#4): „Wenn man den Typ wechselt dann setzte den Zweiten Schritt zurück"
-            // — Dokument-Auswahl, Einfüge-Modus und Baum-Grün werden geleert.
-            self.selectedDocID = nil
-            self.insertAsPageButton.isSelectedMode = false
-            self.insertAsImageButton.isSelectedMode = false
-            for (i, row) in self.docTreeRows.enumerated() where i < self.treeKind.count {
-                self.configureTreeRow(row, at: i)
-            }
-            self.updateImportSelectionChrome()
-            self.updateImportButtonVisibility(commitLayout: false)
-            // V212 (#3a) / V218 (#8): KEIN Auto-Scroll.
-            self.updateStep2(scrollToTitle: false)
+        // V223 (#2): „Typ-Auswahlen ruckeln/sind langsam" — die leichte Arbeit läuft
+        // jetzt SOFORT in der Tap-Welle zusammen mit dem grünen Zustand (kein
+        // Next-Frame-Hop, keine zweite Animationswelle). Nur die schwere Baum-Arbeit
+        // bleibt in `updateStep2`/`updateStep2AndRefresh` asynchron deferred.
+        // V210 (#4): „Wenn man den Typ wechselt dann setzte den Zweiten Schritt zurück"
+        // — Dokument-Auswahl, Einfüge-Modus und Baum-Grün werden geleert.
+        selectedDocID = nil
+        insertAsPageButton.isSelectedMode = false
+        insertAsImageButton.isSelectedMode = false
+        for (i, row) in docTreeRows.enumerated() where i < treeKind.count {
+            configureTreeRow(row, at: i)
         }
+        updateImportSelectionChrome()
+        updateImportButtonVisibility(commitLayout: false)
+        // V212 (#3a) / V218 (#8): KEIN Auto-Scroll.
+        updateStep2(scrollToTitle: false)
     }
 
     // MARK: - V208 (#7): Schritt 2
@@ -3796,6 +3794,18 @@ final class ImportModalOverlayView: UIView {
         }
         setNeedsLayout()
         layoutIfNeeded()
+        // V223 (#2): „Klick in Schritt 2 → Schritt 3 erscheint → wird immer noch nicht
+        // runtergescrollt" — BEI JEDEM Erscheinen von Schritt 3 an das Ende scrollen
+        // (dieselbe Formel wie `updateImportButtonVisibility`, inkl. contentInset-
+        // Reserve — sonst landet man 88 pt zu hoch).
+        if visible {
+            let maxOffset = max(0, docTreeScroll.contentSize.height
+                                   + docTreeScroll.contentInset.bottom
+                                   - docTreeScroll.bounds.height)
+            if maxOffset > 0, abs(docTreeScroll.contentOffset.y - maxOffset) > 1 {
+                docTreeScroll.setContentOffset(CGPoint(x: 0, y: maxOffset), animated: true)
+            }
+        }
         UIView.animate(withDuration: 0.24, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             views.forEach { $0.alpha = visible ? 1 : 0 }

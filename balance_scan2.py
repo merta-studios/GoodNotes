@@ -11,7 +11,7 @@ v2-Fixes ggü. v1:
 """
 import re, sys, os
 
-ROOT = "GoodNotesBetaV222.swiftpm/Sources"
+ROOT = "GoodNotesBetaV223.swiftpm/Sources"
 FILES = [
     "NotebookView.swift",
     "DocumentLibraryStore.swift",

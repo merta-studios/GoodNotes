@@ -425,11 +425,17 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         detailView.addSubview(chatAttachmentsBar)
 
         // V216 (G3): „Chats:"-Seitenleiste (hellerer Bereich von links, erstmal leer).
-        chatSidebarView.backgroundColor = UIColor(white: 1, alpha: 0.08)
+        // V223 (#8): „Chat Seitenleiste NICHT transparent, muss ÜBER allem liegen,
+        // nicht dahinter" — opake Fläche (kein Durchschimmer-Alpha), in `layoutSubviews`
+        // garantiert über dem Chat-Inhalt.
+        chatSidebarView.backgroundColor = UIColor(white: 0.115, alpha: 1)
         chatSidebarView.layer.borderWidth = 1
         chatSidebarView.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
         chatSidebarView.isHidden = true
         detailView.addSubview(chatSidebarView)
+        // V223 (#8): „diese Chatverläufe einfach nicht speichern" — es gibt bewusst
+        // KEINE Persistenz für Gespräche (weder UserDefaults noch Dateien); die Liste
+        // bleibt für diese Sitzung im Speicher.
         chatSidebarTitle.text = "Chats:"
         chatSidebarTitle.font = AppTheme.futuraDemi(15)
         chatSidebarTitle.textColor = UIColor.white.withAlphaComponent(0.85)
@@ -535,6 +541,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             // V221 (#6): „Wiederöffnung stellt ALLE Zustände wieder her (Größe, Position,
             // Modus, eingeklappt)" — das Fenster wird beim Schließen nur VERSTECKT, nie
             // zerstört; hier bleibt also alles erhalten (nur Sichtbarkeit + On-Screen).
+            // V223 (#8): „das Fenster poppt so rein … weicher einblenden" — alpha 0
+            // VOR dem Unhide, damit kein Vollbild-Frame blitzt; der Caller faded ein.
+            existing.alpha = 0
             existing.isHidden = false
             if reset {
                 existing.frame = existing.initialFrame
@@ -701,7 +710,11 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             // (Plus/TextBox) hinweg" — konstante Breite (220 pt, nur bei winzigen
             // Fenstern begrenzt) und volle Höhe über der Eingabezeile.
             let sbW = max(150, min(220, floor(w * 0.8)))
-            chatSidebarView.frame = CGRect(x: 0, y: 0, width: sbW, height: h)
+            // V223 (#8): „Button-Spam → Sidebar verrutscht nach rechts" — ROOT CAUSE:
+            // `frame` auf eine view MIT slide-transform ist undefined und kumuliert bei
+            // Layouts mitten in der Animation. bounds/center sind transform-sicher.
+            chatSidebarView.bounds = CGRect(x: 0, y: 0, width: sbW, height: h)
+            chatSidebarView.center = CGPoint(x: sbW * 0.5, y: h * 0.5)
             chatSidebarTitle.frame = CGRect(x: 14, y: 8 + 30 + 12, width: sbW - 28, height: 24)
             // V221 (#6): „Seitenleiste offen → Menü bleibt, KEIN ✕ (Pfeil-zurück regelt)"
             // — das ✕ der Seitenleiste entfällt; der Hamburger bleibt sichtbar und
@@ -709,9 +722,13 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             chatSidebarCloseButton.isHidden = true
             chatSidebarDim.frame = CGRect(x: sbW, y: 0,
                                           width: max(0, w - sbW), height: h)
+            // V223 (#8): „sie muss über allem liegen, nicht dahinter" — Sidebar als
+            // Letztes nach vorn (über Chat-Verlauf/Eingabezeile/Anhänge).
             detailView.bringSubviewToFront(chatSidebarDim)
             detailView.bringSubviewToFront(chatSidebarView)
-            detailView.bringSubviewToFront(chatMenuButton)
+            if !chatSidebarVisible {
+                detailView.bringSubviewToFront(chatMenuButton)
+            }
         }
         if playerView.isHidden {
             playerView.frame = CGRect(x: pad, y: topY + 144, width: w - pad * 2,
@@ -1134,8 +1151,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func chatSidebarDimTapped() {
-        // V219 (#5): Dim-Tap = Close-Weg 2.
-        closeChatSidebar(animated: true)
+        // V223 (#8): „geschlossen werden soll diese Chat Seitenleiste nur noch mit dem
+        // Zurück Knopf da oben" — Dim-Tap schließt NICHT mehr.
     }
 
     @objc private func browserHideBarTapped() {
@@ -1188,7 +1205,13 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func chatMenuTapped() {
-        chatSidebarVisible.toggle()
+        // V223 (#8): „dieser Hamburger Knopf … ein Knopf zum Umschalten, also zum
+        // Anzeigen und Verbergen, soll es nicht geben" + „wenn man den Knopf mehrmals
+        // schnell hintereinander drückt, dann rutscht die Sidebar immer mehr nach
+        // rechts" — der Knopf ÖFFNET nur (kein Toggle, spamfest), und bei offener
+        // Sidebar verschwindet er komplett. Schließen = NUR der Zurück-Knopf.
+        guard !chatSidebarVisible else { return }
+        chatSidebarVisible = true
         applyChatSidebarState(animated: true)
     }
 
@@ -1207,6 +1230,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     private func applyChatSidebarState(animated: Bool) {
         let visible = chatSidebarVisible
+        // V223 (#8): „der Menüknopf ist auch weg und auszublenden … einfach komplett
+        // verschwindet" — bei offener Sidebar ist der Hamburger weg.
+        chatMenuButton.isHidden = visible
         let apply = {
             self.chatSidebarView.alpha = visible ? 1 : 0
             self.chatSidebarView.transform = visible
@@ -1342,6 +1368,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // MARK: - Close
 
     @objc private func closeTapped() {
+        // V223 (#8): „Tastatur bleibt auch nach Schließen des Globe-Fensters offen"
+        // — beim Schließen wird IMMER die Texteingabe beendet.
+        endEditing(true)
         onClose?()
     }
 

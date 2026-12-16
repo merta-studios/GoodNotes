@@ -73,8 +73,9 @@ final class TrashWindowView: UIView {
         closeButton.isHidden = true
 
         // V214 (#4): Liquid-Glass-Buttons überall im Papierkorb.
+        // V223 (#3): „Alle auswählen/Alle abwählen … und das Ankreuz-Icon haben".
         Self.applyLiquidGlass(to: selectButton, title: "Alle auswählen",
-                              imageName: "B04SelectGreen", foreground: AppTheme.ink)
+                              imageName: "checkmark.circle", foreground: AppTheme.ink)
         selectButton.addTarget(self, action: #selector(selectTapped), for: .touchUpInside)
         deselectAllButton.addTarget(self, action: #selector(deselectAllTapped), for: .touchUpInside)
         selectCheckButton.addTarget(self, action: #selector(doneTapped), for: .touchUpInside)
@@ -97,6 +98,9 @@ final class TrashWindowView: UIView {
         panelClip.addSubview(doneButton)
 
         headerDivider.backgroundColor = AppTheme.border
+        // V223 (#3): „unter diesen Optionen soll keine zweite Trennlinie sein" — die
+        // Settings-Seite hat bereits ihre eigene; die Papierkorb-Linie entfällt.
+        headerDivider.isHidden = true
         panelClip.addSubview(headerDivider)
 
         // V211 (#6): „die Sachen im Papierkorb kann man nicht anklicken" — UIControl-
@@ -331,23 +335,36 @@ final class TrashWindowView: UIView {
         // umwandeln." — DER BUTTON morpht selbst (grün, prominentes Glas, Häkchen);
         // der separate Häkchen-Knopf entfällt.
         if selectionMode {
+            // V223 (#3): „wenn man ihn anklickt, sollte er ein grüner Kreis werden,
+            // sich verformen" — die Kapsel schrumpft zum Kreis (Layout: Breite = Höhe).
             Self.applyLiquidGlass(to: selectButton, title: "", imageName: nil,
                                   foreground: .white, prominent: true)
             selectButton.setImage(UIImage(systemName: "checkmark",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)),
                 for: .normal)
         } else {
-            Self.applyLiquidGlass(to: selectButton, title: "Auswählen",
-                                  imageName: "B04SelectGreen", foreground: AppTheme.ink)
+            Self.applyLiquidGlass(to: selectButton, title: "Alle auswählen",
+                                  imageName: "checkmark.circle", foreground: AppTheme.ink)
             selectButton.setImage(nil, for: .normal)
+        }
+        // V223 (#3): „links die vier Buttons, da stehen alle Texte in zwei Zeilen …
+        // mach das auch besser" — kompaktere Innenabstände + max. zwei Zeilen.
+        for b in [selectButton, deselectAllButton, restoreButton, moveButton, purgeButton] {
+            guard var cfg = b.configuration else { continue }
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 9, bottom: 8, trailing: 9)
+            cfg.imagePadding = 5
+            b.configuration = cfg
+            b.titleLabel?.numberOfLines = 2
+            b.titleLabel?.textAlignment = .center
+            b.titleLabel?.lineBreakMode = .byWordWrapping
         }
         selectButton.isHidden = false
         selectCheckButton.isHidden = true
         deselectAllButton.isHidden = !selectionMode
-        // V222 (#5b): „dieser mit der Schrift komisch gestaltet … bitte neu gestalten"
-        // — Abwählen bekommt ein Icon + saubere Glaskapsel wie alle anderen.
-        Self.applyLiquidGlass(to: deselectAllButton, title: "Abwählen",
-                              imageName: "xmark.circle", foreground: AppTheme.ink)
+        // V223 (#3): „Abwählen und Auswählen soll Alle auswählen und Alle abwählen
+        // heißen und das Ankreuz-Icon haben".
+        Self.applyLiquidGlass(to: deselectAllButton, title: "Alle abwählen",
+                              imageName: "checkmark.circle", foreground: AppTheme.ink)
         deselectAllButton.isEnabled = !selectedIDs.isEmpty
         deselectAllButton.alpha = selectedIDs.isEmpty ? 0.45 : 1
         // Optionen nur im Auswahl-Modus; KEINE zweite Trennlinie darunter (G4).
@@ -365,6 +382,14 @@ final class TrashWindowView: UIView {
         // V218 (#13): „überall Animationen (Rutschen)" — die Options-Buttons gleiten
         // beim Öffnen des Auswahlmodus weich ein, die Karte morpht (Feder).
         setNeedsLayout()
+        if !selectionMode {
+            // V223 (#3): Zurück zum breiten „Alle auswählen"-Slot — ebenfalls weich.
+            UIView.animate(withDuration: 0.26, delay: 0,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0.4,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutIfNeeded()
+            }
+        }
         if selectionMode {
             let optionButtons = [deselectAllButton as UIView, restoreButton, moveButton, purgeButton]
             for v in optionButtons {
@@ -374,6 +399,8 @@ final class TrashWindowView: UIView {
             UIView.animate(withDuration: 0.34, delay: 0,
                            usingSpringWithDamping: 0.82, initialSpringVelocity: 0.6,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
+                // V223 (#3): der Select-Slot morpht mit (Kapsel ↔ Kreis).
+                self.layoutIfNeeded()
                 for v in optionButtons {
                     v.transform = .identity
                     v.alpha = v === self.deselectAllButton && self.selectedIDs.isEmpty ? 0.45 : 1
@@ -673,22 +700,24 @@ final class TrashWindowView: UIView {
         headerBar.frame = CGRect(x: 0, y: 0, width: panelW, height: headerH)
         headerDivider.frame = CGRect(x: 0, y: headerH, width: panelW,
                                      height: 1.0 / max(1, traitCollection.displayScale))
-        let rowY: CGFloat = 13
-        let barH: CGFloat = 40
+        let rowY: CGFloat = 11
+        let barH: CGFloat = 44
         // V218 (#13): EINE Options-Zeile — [Abwählen][Wiederherstellen][Bewegen]
         // [Endgültig löschen] … [Auswählen/Häkchen-Karte]. ALLE Felder GLEICH breit,
         // einzeiliger Text mit Icon, KEINE zweite Trennlinie, „Auswählen" rechts aber
         // NICHT zu breit (fester, kompakter Slot).
-        let selectSlotW: CGFloat = 128
-        let selectX = panelW - 20 - selectSlotW
-        selectButton.frame = CGRect(x: selectX, y: rowY, width: selectSlotW - 44, height: barH)
-        selectCheckButton.frame = CGRect(x: selectX + selectSlotW - 38,
-                                         y: rowY + (barH - 38) * 0.5,
-                                         width: 38, height: 38)
+        // V223 (#3): „Auswählen breiter … weiter rechts an den Rand … soll ein grüner
+        // Kreis werden, sich verformen" — breiter Slot am rechten Rand; im Auswahl-
+        // Modus morpht die Kapsel zum KREIS (Breite = Höhe).
+        let selectSlotW: CGFloat = 172
+        let selectW: CGFloat = selectionMode ? barH : selectSlotW
+        selectButton.frame = CGRect(x: panelW - 16 - selectW, y: rowY,
+                                    width: selectW, height: barH)
+        selectCheckButton.frame = .zero
         doneButton.frame = .zero
         // Gleich breite Slots: Abwählen | Wiederherstellen | Bewegen | Endgültig löschen.
-        let optX: CGFloat = 20
-        let optW = max(60, selectX - 12 - optX)
+        let optX: CGFloat = 16
+        let optW = max(60, (panelW - 16 - selectSlotW - 12) - optX)
         let slotW = floor(optW / 4)
         deselectAllButton.frame = CGRect(x: optX, y: rowY, width: slotW, height: barH)
         selectionBar.frame = CGRect(x: optX + slotW, y: rowY,
@@ -705,14 +734,14 @@ final class TrashWindowView: UIView {
         emptyLabel.frame = CGRect(x: 0, y: emptyCenterY + 62, width: panelW, height: 24)
         emptyCaptionLabel.frame = CGRect(x: 0, y: emptyCenterY + 88, width: panelW, height: 20)
 
-        // V216 (G4): Raster IMMER 4 Spalten, QUADRATISCHE Felder (kein weißer
-        // Hintergrund — transparent grau, Hintergrund nur bei Hover/Klick).
+        // V223 (#3): „mach generell alles größer, und zwar drei Spalten" — 3 Spalten
+        // mit größeren, leicht hochformatigen Feldern (mehr Platz für Vorschau + Name).
         let pad: CGFloat = 18
         let spacing: CGFloat = 16
         let availW = panelW - pad * 2
-        let cols = 4
+        let cols = 3
         let cellW = floor((availW - spacing * CGFloat(cols - 1)) / CGFloat(cols))
-        let cellH = cellW
+        let cellH = floor(cellW * 1.12)
         for (i, entryID) in entryOrder.enumerated() {
             guard let card = itemCards[entryID] else { continue }
             let col = i % cols
@@ -735,8 +764,6 @@ final class TrashItemCard: UIControl {
     private let previewBox = UIView()
     private let previewImage = UIImageView()
     private let nameLabel = UILabel()
-    /// V221 (#7): Typ-Bildunterschrift („Seite"/„Notizbuch").
-    private let typeCaptionLabel = UILabel()
     // V215 (#5): „Ankreuzen wie typische App-Checks" — der app-typische
     // SelectionCircleBadge (wie im Papier-/Umschlag-Fenster), kein eigener Badge.
     private let checkCircle = SelectionCircleBadge()
@@ -751,7 +778,6 @@ final class TrashItemCard: UIControl {
         // Kante) bleibt FLACH, alle anderen Ecken rund.
         previewBox.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         nameLabel.text = notebook.name
-        typeCaptionLabel.text = "Notizbuch"
         DocumentLibraryStore.shared.loadThumbnail(for: notebook) { [weak self] _, img in
             self?.previewImage.image = img
         }
@@ -762,7 +788,6 @@ final class TrashItemCard: UIControl {
         super.init(frame: .zero)
         commonCardSetup()
         nameLabel.text = item.name
-        typeCaptionLabel.text = "Seite"
 
         // Vorschau asynchron rendern (Vorlage + Ink) — wie die Notizbuch-Thumbnails.
         let strokes = item.page.strokes
@@ -813,12 +838,7 @@ final class TrashItemCard: UIControl {
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.numberOfLines = 1
         addSubview(nameLabel)
-        // V221 (#7): Typ-Bildunterschrift („Seite"/„Notizbuch") in `AppTheme.muted`.
-        typeCaptionLabel.font = AppTheme.futuraMedium(10)
-        typeCaptionLabel.textColor = AppTheme.muted
-        typeCaptionLabel.textAlignment = .center
-        typeCaptionLabel.numberOfLines = 1
-        addSubview(typeCaptionLabel)
+        // V223 (#3): „KEIN Typ-Text (Seite/Notizbuch) unter den Einträgen".
         checkCircle.isHidden = true
         checkCircle.browseSelectedStyle = false
         checkCircle.respectsExternalHidden = true
@@ -838,9 +858,14 @@ final class TrashItemCard: UIControl {
         // sondern mittig unten auf der Vorschau (wie ueberall in der App).
         checkCircle.isHidden = !visible
         checkCircle.isChecked = selected
-        // V221 (#7): Auswahl = grüner Ring um die Vorschau (app-typischer Auswahl-Look).
-        previewBox.layer.borderWidth = selected ? 2.5 : 1
-        previewBox.layer.borderColor = (selected ? AppTheme.penSelection : AppTheme.border).cgColor
+        // V223 (#3): „statt einen grünen Rand beim Ankreuzen, mach den Hintergrund
+        // grün gefärbt, wie bei den anderen Auswahlen" — grünes Hintergrund-Overlay.
+        highlightOverlay.backgroundColor = selected
+            ? AppTheme.penSelection.withAlphaComponent(0.24)
+            : UIColor.systemGray.withAlphaComponent(0.22)
+        highlightOverlay.alpha = selected ? 1 : 0
+        previewBox.layer.borderWidth = 1
+        previewBox.layer.borderColor = AppTheme.border.cgColor
     }
 
     @objc private func tapped() {
@@ -861,23 +886,21 @@ final class TrashItemCard: UIControl {
     override func layoutSubviews() {
         super.layoutSubviews()
         highlightOverlay.frame = bounds
-        // V222 (#5f): „Nicht oben rechts der Kreis, sondern mittig unten wie bisher"
-        // — EXAKT die Seitenleisten-Geometrie: 24 pt, 6 pt ueber dem Vorschau-Unterrand,
-        // horizontal mittig auf der Vorschau.
-        checkCircle.frame = CGRect(x: previewBox.frame.midX - 12,
-                                   y: previewBox.frame.maxY - 30,
-                                   width: 24, height: 24)
         // A5-Porträt-Verhältnis (0,72) — Vorschau mittig über dem Namen.
-        // V215 (#5): Box HÖHEN-getrieben (füllt die Zellhöhe, A5-Porträt 0,72) —
-        // vorher breiten-getrieben = „zusammengequetscht".
-        let boxH = min(bounds.height - 40, floor((bounds.width - 16) / 0.72))
+        // V223 (#3): „alles größer" — die Box füllt die größere Zelle, Name darunter.
+        let boxH = min(bounds.height - 34, floor((bounds.width - 16) / 0.72))
         let boxW = floor(boxH * 0.72)
         previewBox.frame = CGRect(x: floor((bounds.width - boxW) * 0.5), y: 8,
                                   width: boxW, height: boxH)
         previewImage.frame = previewBox.bounds
-        let nameY = 8 + boxH + 5
-        nameLabel.frame = CGRect(x: 4, y: nameY, width: bounds.width - 8, height: 15)
-        typeCaptionLabel.frame = CGRect(x: 4, y: nameY + 15, width: bounds.width - 8, height: 12)
+        // V223 (#3): „Ankreuz-Haken mittig unten in der Vorschau" — der Badge-Frame
+        // wird NACH `previewBox.frame` gesetzt; vorher las er das STALE Frame der
+        // vorherigen Layout-Runde (Haken nie mittig unten).
+        checkCircle.frame = CGRect(x: previewBox.frame.midX - 12,
+                                   y: previewBox.frame.maxY - 30,
+                                   width: 24, height: 24)
+        let nameY = 8 + boxH + 6
+        nameLabel.frame = CGRect(x: 4, y: nameY, width: bounds.width - 8, height: 18)
     }
 }
 
