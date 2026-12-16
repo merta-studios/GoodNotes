@@ -141,7 +141,8 @@ final class AIChatService {
     var dayRemainingFraction: Double {
         var remaining = 0.0
         var limit = 0.0
-        for (_, var st) in keyStates {
+        for (_, st) in keyStates {
+            var st = st
             st.rollDayIfNeeded()
             let totals = st.bindingDayTotals
             remaining += totals.remaining
@@ -182,10 +183,12 @@ final class AIChatService {
                 }
             }
             // Rotation: erschöpfte Keys wechseln; alle erschöpft → nicht senden.
-            guard let (keyName, keyValue) = self.nextUsableKey(now: Date()) else {
+            guard let pair = self.nextUsableKey(now: Date()) else {
                 DispatchQueue.main.async { completion(.failure("Alle Keys sind aktuell erschöpft.")) }
                 return
             }
+            let keyName = pair.name
+            let keyValue = pair.value
             var messages: [AIChatMessage] = [AIChatMessage(role: "system", content: Self.personality)]
             messages.append(contentsOf: history)
             if let err = self.lastErrorContext {
