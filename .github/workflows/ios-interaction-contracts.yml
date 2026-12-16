@@ -53,12 +53,17 @@ jobs:
           set -uo pipefail
           FAIL=0
           for source in "$SWIFTPM_DIR"/Sources/*.swift; do
-            ERR=$(xcrun swiftc -parse "$source" 2>&1)
-            if [ $? -ne 0 ]; then
+            ERR=$(xcrun swiftc -parse "$source" 2>&1) || CODE=$?
+            CODE=${CODE:-0}
+            if [ "$CODE" -ne 0 ]; then
               FAIL=1
-              MSG=$(echo "$ERR" | grep -m 4 "error:" | tr '\n' ' ' | cut -c1-300)
-              echo "::error file=${source}::swiftc -parse: ${MSG}"
+              RAW=$(printf '%s' "$ERR" | tr -d '%' | tr '\n' ' ' | cut -c1-240)
+              ERRS=$(printf '%s' "$ERR" | grep -o 'error:.*' | tr -d '%' | tr '\n' ' ' | cut -c1-240)
+              if [ -z "$ERRS" ]; then ERRS="(keine error:-Zeile, exit $CODE)"; fi
+              echo "::error::PARSE $source :: $ERRS"
+              echo "::notice::RAW $source :: $RAW"
             fi
+            CODE=0
           done
           exit $FAIL
       - name: Typecheck and diagnose all iOS app sources
