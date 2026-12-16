@@ -8251,7 +8251,7 @@ final class SettingsModalOverlayView: UIView {
     }
 
     /// V224 (#6): Klick auf einen Key-Namen = sofortige Lösch-Bestätigung.
-    @objc private func aiKeyRowTapped(_ sender: UIControl) {
+    @objc private func aiKeyRowTapped(_ sender: RoundedActionButton) {
         onInteraction?(sender, sender.wasPressedByPencil)
         guard let name = sender.accessibilityLabel, !name.isEmpty else { return }
         let alert = UIAlertController(

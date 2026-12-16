@@ -998,7 +998,7 @@ final class TrashActionMenuView: UIView {
     private let panel = UIView()
     private let titleLabel = UILabel()
     private let closeButton = GlassCloseButton(frame: .zero)
-    private var rows: [(UIButton, () -> Void)] = []
+    private var rows: [(button: UIButton, action: () -> Void)] = []
 
     init(ids: [UUID], showsMove: Bool) {
         super.init(frame: .zero)

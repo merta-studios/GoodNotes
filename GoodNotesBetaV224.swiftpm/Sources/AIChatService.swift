@@ -220,6 +220,12 @@ final class AIChatService {
         var text: String
     }
 
+    /// Eigener Outcome-Typ (Swifts `Result` verlangt `Error`-konformen Failure).
+    private enum ChatRequestOutcome {
+        case success(ChatResponse)
+        case failure(String)
+    }
+
     /// Minimaler Request zum Auslesen der Limits eines Keys (erster Sync).
     private func performProbeRequest(keyName: String) {
         guard let keyValue = AIProviderKeyStore.keyValue(named: keyName) else { return }
@@ -232,7 +238,7 @@ final class AIChatService {
 
     private func performChatRequest(keyName: String, keyValue: String,
                                     messages: [AIChatMessage], maxTokens: Int,
-                                    completion: @escaping (Result<ChatResponse, String>) -> Void) {
+                                    completion: @escaping (ChatRequestOutcome) -> Void) {
         guard let url = URL(string: "https://api.groq.com/openai/v1/chat/completions") else {
             completion(.failure("Ungültige API-Adresse."))
             return
