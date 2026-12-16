@@ -354,11 +354,16 @@ struct TableDragOutcome {
     let updatedStrokes: [InkStroke]
     let updatedTable: TableData
     let updatedWidthMM: Double
-    /// Non-nil when a green divider dot is dragged past its preceding line (column/row > 1),
-    /// indicating releasing now will delete that column or row.
+    /// Non-nil while a green divider dot is dragged INTO the red fade zone (from the
+    /// minimum-size limit toward the preceding line) — V225 (#3a).
     let deleteHighlightRect: CGRect?
+    /// Non-nil only when the drag has crossed the PRECEDING line (V225 (#3a): „erst wenn
+    /// man die vorherige Spalte oder Zeile überschreitet") — releasing now deletes.
     let deleteAxis: TableDividerDot.Axis?
     let deleteCellIndex: Int?
+    /// V225 (#3a): „vom Limit aus bis dahin soll … die rote Markierung umso weiter man da
+    /// ist, immer mehr eingeblendet werden" — 0 am Limit … 1 an der vorherigen Linie.
+    var deleteProgress: CGFloat = 0
 }
 
 enum TableGeometry {
@@ -1309,10 +1314,18 @@ enum TableGeometry {
             let updated = applyTableAndCellShifts(newTable: newTable,
                                                   newWidthMM: session.initialWidthMM,
                                                   session: session)
-            // Drag-to-Delete trigger: as soon as the column reaches its minimum width (and > 1 col),
-            // keep the column at minW and highlight it red; releasing there deletes the column.
-            let triggersDelete = initT.canRemoveColumn && rawX <= minTargetX + 1e-5
-            let deleteRect: CGRect? = triggersDelete
+            // V225 (#3a): „Das soll aber nicht so direkt beim Limit überschreiten passieren,
+            // sondern wenn man die vorherige Spalte … überschreitet. Und vom Limit aus bis
+            // dahin soll schon mal die rote Markierung umso weiter man da ist, immer mehr
+            // eingeblendet werden." — Fade-Zone ab dem Limit (minTargetX): Progress 0 → 1
+            // bis zur VORHERIGEN Linie (prevX); gelöscht wird erst beim Überschreiten
+            // dieser Linie (rawX <= prevX). Die Spalte bleibt bei minW geklemmt.
+            let inFadeZone = initT.canRemoveColumn && rawX <= minTargetX + 1e-5
+            let triggersDelete = initT.canRemoveColumn && rawX <= prevX + 1e-5
+            let fadeProgress: CGFloat = inFadeZone
+                ? max(0, min(1, (minTargetX - rawX) / max(1e-6, minTargetX - prevX)))
+                : 0
+            let deleteRect: CGRect? = inFadeZone
                 ? CGRect(x: prevX, y: initB.minY, width: minW, height: initB.height)
                 : nil
             return TableDragOutcome(
@@ -1321,7 +1334,8 @@ enum TableGeometry {
                 updatedWidthMM: session.initialWidthMM,
                 deleteHighlightRect: deleteRect,
                 deleteAxis: triggersDelete ? .vertical : nil,
-                deleteCellIndex: triggersDelete ? (c - 1) : nil)
+                deleteCellIndex: triggersDelete ? (c - 1) : nil,
+                deleteProgress: fadeProgress)
 
         case .horizontal:
             let r = dot.lineIndex // 1...rowCount
@@ -1365,8 +1379,14 @@ enum TableGeometry {
             let updated = applyTableAndCellShifts(newTable: newTable,
                                                   newWidthMM: session.initialWidthMM,
                                                   session: session)
-            let triggersDelete = initT.canRemoveRow && rawY <= minTargetY + 1e-5
-            let deleteRect: CGRect? = triggersDelete
+            // V225 (#3a): siehe Vertical — Fade-Zone ab dem Limit (minTargetY), Löschen
+            // erst beim Überschreiten der vorherigen Zeile (rawY <= prevY).
+            let inFadeZone = initT.canRemoveRow && rawY <= minTargetY + 1e-5
+            let triggersDelete = initT.canRemoveRow && rawY <= prevY + 1e-5
+            let fadeProgress: CGFloat = inFadeZone
+                ? max(0, min(1, (minTargetY - rawY) / max(1e-6, minTargetY - prevY)))
+                : 0
+            let deleteRect: CGRect? = inFadeZone
                 ? CGRect(x: initB.minX, y: prevY, width: initB.width, height: minH)
                 : nil
             return TableDragOutcome(
@@ -1375,7 +1395,8 @@ enum TableGeometry {
                 updatedWidthMM: session.initialWidthMM,
                 deleteHighlightRect: deleteRect,
                 deleteAxis: triggersDelete ? .horizontal : nil,
-                deleteCellIndex: triggersDelete ? (r - 1) : nil)
+                deleteCellIndex: triggersDelete ? (r - 1) : nil,
+                deleteProgress: fadeProgress)
         }
     }
 
@@ -1484,9 +1505,19 @@ enum TableGeometry {
         guard let idx = strokes.firstIndex(where: { $0.id == tableID }),
               let table = strokes[idx].tableData,
               table.canAddColumn else { return nil }
-        let obstacles = outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
         let curB = table.bounds
         let addW = table.lastColumnWidth
+        // V225 (#3b): „fügt man eine Zeile oder Spalte ein, sollte das System automatisch
+        // eine erstellen in die Richtung, die die Inhalte, die dort rechts stören,
+        // vielleicht aufgefangen bekommt in ein Feld, weil der Benutzer zuerst geschrieben
+        // hat und dann die Tabelle erweitern wollte. Das funktioniert aber aktuell nicht."
+        // Inhalte, die VOLLSTÄNDIG im neuen Spalten-Streifen liegen, sind KEINE Hindernisse:
+        // die Tabelle wächst darüber, die Striche werden per `ownedCellGroup` (geometrisch)
+        // automatisch Zell-Inhalt der neuen Spalte. Nur nicht-auffangbare Außen-Inhalte
+        // bremsen weiter (Auto-Rutschen / „Kein Platz"-Meldung wie V224-5).
+        let captureStrip = CGRect(x: curB.maxX, y: curB.minY, width: addW, height: curB.height)
+        let obstacles = outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
+            .filter { !captureStrip.contains($0) }
         var grownCols = table.columnPositions
         grownCols.append(curB.maxX + addW)
 
@@ -1527,9 +1558,13 @@ enum TableGeometry {
         guard let idx = strokes.firstIndex(where: { $0.id == tableID }),
               let table = strokes[idx].tableData,
               table.canAddRow else { return nil }
-        let obstacles = outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
         let curB = table.bounds
         let addH = table.lastRowHeight
+        // V225 (#3b): siehe `appendColumn` — Inhalte im neuen Zeilen-Streifen werden
+        // aufgefangen (Zell-Inhalt) statt die Erweiterung zu blockieren.
+        let captureStrip = CGRect(x: curB.minX, y: curB.maxY, width: curB.width, height: addH)
+        let obstacles = outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
+            .filter { !captureStrip.contains($0) }
         var grownRows = table.rowPositions
         grownRows.append(curB.maxY + addH)
 

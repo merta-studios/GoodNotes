@@ -5696,6 +5696,10 @@ final class SettingsModalOverlayView: UIView {
     private let aiProviderChoiceScroll = BubbleScrollView()
     private let aiProviderNoneButton = RoundedActionButton(frame: .zero)
     private let aiProviderGroqButton = RoundedActionButton(frame: .zero)
+    // V225 (#5a): Trennlinie zwischen „Keiner" und „Groq".
+    private let aiProviderChoiceDivider = UIView()
+    // V225 (#5f): verbundene Gruppe „API-Key hinzufügen" + „Alle Keys löschen".
+    private let aiAddDeleteDivider = UIView()
     private let aiKeysScroll = BubbleScrollView()
     private let aiKeysTutorialLabel = UILabel()
     private let aiAddKeyButton = RoundedActionButton(frame: .zero)
@@ -6320,31 +6324,50 @@ final class SettingsModalOverlayView: UIView {
         aiProviderGroqButton.addTarget(self, action: #selector(aiProviderGroqTapped(_:)),
                                        for: .touchUpInside)
         aiProviderChoiceScroll.addSubview(aiProviderGroqButton)
+        // V225 (#5a): „Trennlinie ‚Keiner'/'Groq' fehlt" — Haarlinie wie zwischen
+        // „Anbieter" und "API-Keys".
+        aiProviderChoiceDivider.backgroundColor = AppTheme.border
+        aiProviderChoiceDivider.isUserInteractionEnabled = false
+        aiProviderChoiceScroll.addSubview(aiProviderChoiceDivider)
 
         aiKeysTutorialLabel.font = AppTheme.futuraMedium(12.5)
         aiKeysTutorialLabel.textColor = AppTheme.muted
         aiKeysTutorialLabel.textAlignment = .left
         aiKeysTutorialLabel.numberOfLines = 0
-        aiKeysTutorialLabel.text = "Was ist ein API-Key?\nEin API-Key ist wie ein Passwort: Damit fragt die App bei Groq (deinem KI-Anbieter) Antworten für dich an. Den Key bekommst du kostenlos auf der Groq-Website.\n\nWas ist ein Ablaufdatum?\nEin API-Key läuft irgendwann ab – dieses Feld kannst du aber einfach frei lassen. Das Ablaufdatum ist egal.\n\nBrauche ich einen Namen?\nJa, ein Name ist nötig – egal welchen du wählst. So erkennst du deine Keys später in der Liste wieder."
+        // V225 (#5d): „kein Ablaufdatum = für immer benutzbar" (nicht „Das Ablaufdatum
+        // ist egal"). V225 (#5e): „mehr KIs = mehr Nutzungs-Limit, verschlüsselt, nie
+        // wieder angezeigt (auch FAQ oben darunter)" — neuer FAQ-Eintrag unter den
+        // bestehenden.
+        aiKeysTutorialLabel.text = "Was ist ein API-Key?\nEin API-Key ist wie ein Passwort: Damit fragt die App bei Groq (deinem KI-Anbieter) Antworten für dich an. Den Key bekommst du kostenlos auf der Groq-Website.\n\nWas ist ein Ablaufdatum?\nEin API-Key kann ein Ablaufdatum haben. Lässt du das Feld frei, hat der Key KEIN Ablaufdatum – er ist dann für immer benutzbar.\n\nBrauche ich einen Namen?\nJa, ein Name ist nötig – egal welchen du wählst. So erkennst du deine Keys später in der Liste wieder.\n\nBrauche ich mehrere Keys?\nMehr API-Keys bedeuten ein höheres Nutzungs-Limit. Deine Keys werden verschlüsselt gespeichert und nie wieder angezeigt."
         aiKeysScroll.addSubview(aiKeysTutorialLabel)
+        // V225 (#5f): „‚Alle Keys löschen' unten nicht abgerundet + mit ‚API-Key
+        // hinzufügen' kombiniert/verbunden" — beide sind JETZT eine verbundene Gruppe:
+        // [API-Key hinzufügen (oben, gerundet)] / [Alle Keys löschen (unten, gerundet)]
+        // mit Haarlinie dazwischen.
         aiAddKeyButton.setLabel("API-Key hinzufügen", destructive: false)
         aiAddKeyButton.setLeadingIcon(UIImage(systemName: "plus",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
         aiAddKeyButton.showsArrow = false
         aiAddKeyButton.usesFullPillCorners = true
         aiAddKeyButton.customCornerRadius = 22
+        aiAddKeyButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         aiAddKeyButton.addTarget(self, action: #selector(aiAddKeyTapped(_:)),
                                  for: .touchUpInside)
         aiKeysScroll.addSubview(aiAddKeyButton)
+        aiAddDeleteDivider.backgroundColor = AppTheme.border
+        aiAddDeleteDivider.isUserInteractionEnabled = false
+        aiKeysScroll.addSubview(aiAddDeleteDivider)
         aiKeysCountLabel.font = AppTheme.futuraMedium(12)
         aiKeysCountLabel.textColor = AppTheme.muted
         aiKeysCountLabel.textAlignment = .left
         aiKeysCountLabel.numberOfLines = 0
         aiKeysScroll.addSubview(aiKeysCountLabel)
+        // V225 (#5f): Bottom-Zeile der verbundenen Gruppe — „unten nicht abgerundet"
+        // war der Bug (alte Maskierung hatte nur oben gerundet); jetzt unten gerundet.
         configureGroupedButton(aiDeleteAllKeysButton,
                                title: "Alle Keys löschen",
                                showsArrow: false,
-                               maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
+                               maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
         aiDeleteAllKeysButton.setLabel("Alle Keys löschen", destructive: true)
         aiDeleteAllKeysButton.addTarget(self, action: #selector(aiDeleteAllKeysTapped(_:)),
                                         for: .touchUpInside)
@@ -7619,22 +7642,27 @@ final class SettingsModalOverlayView: UIView {
         aiProviderRowButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
         aiProviderKeysDivider.frame = CGRect(x: pad, y: 20 + rowH - 0.5, width: listW, height: 0.6)
         aiProviderKeysRowButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
-        aiProviderEmptyLabel.frame = CGRect(x: pad + 16, y: 20 + rowH * 2 + 24,
+        // V225 (#5c): „Beschreibung zu tief" — bei „Keiner" (API-Keys-Zeile ausgeblendet)
+        // rückt die Beschreibung direkt unter die sichtbare Zeile nach oben.
+        let aiRowsVisible = aiProviderKeysRowButton.isHidden ? 1 : 2
+        aiProviderEmptyLabel.frame = CGRect(x: pad + 16, y: 20 + rowH * CGFloat(aiRowsVisible) + 12,
                                             width: listW - 32, height: 72)
         aiProviderScroll.contentSize = CGSize(width: w,
-                                              height: max(h + 1, 20 + rowH * 2 + 24 + 72 + 24))
+                                              height: max(h + 1, 20 + rowH * CGFloat(aiRowsVisible) + 12 + 72 + 24))
         aiProviderNoneButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
         aiProviderGroqButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
+        // V225 (#5a): Haarlinie zwischen „Keiner" und "Groq".
+        aiProviderChoiceDivider.frame = CGRect(x: pad, y: 20 + rowH - 0.5, width: listW, height: 0.6)
         aiProviderChoiceScroll.contentSize = CGSize(width: w,
                                                     height: max(h + 1, 20 + rowH * 2 + 24))
         let tutH = ceil(aiKeysTutorialLabel.sizeThatFits(
             CGSize(width: listW - 32, height: 400)).height)
         aiKeysTutorialLabel.frame = CGRect(x: pad + 16, y: 22, width: listW - 32, height: tutH)
-        let aiY = aiKeysTutorialLabel.frame.maxY + 16
-        aiAddKeyButton.frame = CGRect(x: pad + 16, y: aiY, width: listW - 32, height: 50)
+        // V225 (#5c): „Beschreibung zu tief" — die Beschreibung (Count-Label) wandert
+        // DIREKT unter die FAQ nach oben (lag vorher unter dem Add-Key-Button).
         let cntH = ceil(aiKeysCountLabel.sizeThatFits(
             CGSize(width: listW - 32, height: 120)).height)
-        aiKeysCountLabel.frame = CGRect(x: pad + 16, y: aiAddKeyButton.frame.maxY + 14,
+        aiKeysCountLabel.frame = CGRect(x: pad + 16, y: aiKeysTutorialLabel.frame.maxY + 16,
                                         width: listW - 32, height: max(18, cntH))
         // V224 (#6d): Key-Namen-Liste (Klick = Lösch-Bestätigung) + Limits-Hinweis.
         var keyListY = aiKeysCountLabel.frame.maxY + 12
@@ -7643,7 +7671,11 @@ final class SettingsModalOverlayView: UIView {
             keyListY += 44 + 6
         }
         aiLimitsHintLabel.frame = CGRect(x: pad + 16, y: keyListY + 2, width: listW - 32, height: 20)
-        let delY = aiLimitsHintLabel.frame.maxY + 12
+        // V225 (#5f): verbundene Gruppe [API-Key hinzufügen | Alle Keys löschen] UNTEN.
+        let grpY = aiLimitsHintLabel.frame.maxY + 12
+        aiAddKeyButton.setRestingFrame(CGRect(x: pad, y: grpY, width: listW, height: rowH))
+        aiAddDeleteDivider.frame = CGRect(x: pad, y: grpY + rowH - 0.5, width: listW, height: 0.6)
+        let delY = grpY + rowH
         aiDeleteAllKeysButton.setRestingFrame(CGRect(x: pad, y: delY, width: listW, height: rowH))
         // V224 (#6e): die „Zurücksetzen"-Zeile entfällt.
         aiKeysScroll.contentSize = CGSize(width: w,
@@ -8155,25 +8187,43 @@ final class SettingsModalOverlayView: UIView {
         // es erst bei aktivem Anbieter (Groq); bei „Keiner" ist das System deaktiviert.
         aiProviderKeysRowButton.isHidden = !isGroq
         aiProviderKeysDivider.isHidden = !isGroq
+        // V225 (#5b): „bei ‚Keiner': Option nicht abgerundet" — bleibt die API-Keys-Zeile
+        // allein (Anbieter „Keiner"), wird die Option UNTEN mitgerundet statt eckig
+        // in der Luft zu hängen.
+        aiProviderRowButton.layer.maskedCorners = isGroq
+            ? [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            : [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+               .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         aiProviderEmptyLabel.isHidden = isGroq
         aiProviderEmptyLabel.text = "Der KI-Assistent ist deaktiviert. Wähle unter „Anbieter“ „Groq“, um API-Keys zu hinterlegen."
         aiProviderNoneButton.showsCheckmark = !isGroq
         aiProviderGroqButton.showsCheckmark = isGroq
         let names = AIProviderKeyStore.keyNames()
         let count = names.count
+        // V225 (#5e): „mehr KIs = mehr Nutzungs-Limit, verschlüsselt, nie wieder angezeigt".
         aiKeysCountLabel.text = count == 0
-            ? "Noch keine Keys gespeichert. Die Keys werden verschlüsselt gespeichert und nie wieder angezeigt."
-            : "\(count) von 10 Keys gespeichert. Tippe auf einen Namen, um genau diesen Key zu löschen."
-        // V224 (#6d): Key-Namen-Liste neu aufbauen (Klick = Lösch-Bestätigung).
+            ? "Noch keine Keys gespeichert. Mehr API-Keys bringen mehr Nutzungslimit. Die Keys werden verschlüsselt gespeichert und nie wieder angezeigt."
+            : "\(count) von 10 Keys gespeichert. Mehr API-Keys bringen mehr Nutzungslimit. Die Keys werden verschlüsselt gespeichert und nie wieder angezeigt. Tippe auf einen Namen, um genau diesen Key zu löschen."
+        // V224 (#6d) / V225 (#6a): Key-Namen-Liste neu aufbauen (Klick = Lösch-Bestätigung)
+        // — echte Optionen MIT Hintergrund wie alle anderen Options-Zeilen, rechts das
+        // Erstelldatum des Keys.
+        let creationDates = AIProviderKeyStore.keyCreationDates()
+        let dateFmt = DateFormatter()
+        dateFmt.locale = Locale(identifier: "de_DE")
+        dateFmt.dateStyle = .medium
+        dateFmt.timeStyle = .none
         for row in aiKeyListRows { row.removeFromSuperview() }
         aiKeyListRows = []
         for name in names {
             let row = RoundedActionButton()
-            row.restingColor = AppTheme.surface
+            row.restingColor = AppTheme.modeRest
             row.hoverSurfaceColor = AppTheme.pressed.withAlphaComponent(0.68)
             row.pressedSurfaceColor = AppTheme.pressed
             row.layer.borderWidth = 0
             row.setLabel(name, color: AppTheme.ink)
+            if let created = creationDates[name] {
+                row.setDetailValue(dateFmt.string(from: created))
+            }
             row.showsArrow = false
             row.usesFullPillCorners = true
             row.customCornerRadius = 22

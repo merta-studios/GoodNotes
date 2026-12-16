@@ -125,6 +125,11 @@ final class SelectionOverlay: UIView {
     var tableDeleteBadgeScreenPoint: CGPoint? {
         didSet { if oldValue != tableDeleteBadgeScreenPoint { setNeedsDisplay() } }
     }
+    /// V225 (#3a): „vom Limit aus bis dahin soll … die rote Markierung umso weiter man da
+    /// ist, immer mehr eingeblendet werden" — 0 am Limit … 1 an der vorherigen Linie.
+    var tableDeleteProgress: CGFloat = 0 {
+        didSet { if oldValue != tableDeleteProgress { setNeedsDisplay() } }
+    }
     var inkColor: UIColor = UIColor(red: 0.10, green: 0.31, blue: 0.19, alpha: 1) {
         didSet {
             if isGPUOutlineDragActive {
@@ -348,18 +353,20 @@ final class SelectionOverlay: UIView {
                 CGPoint(x: box.maxX, y: box.midY)  // 7: Right
             ]
 
-            // 1. Red drag-to-delete column/row highlight with soft shadow (when active)
+            // 1. Red drag-to-delete column/row highlight with soft shadow (when active),
+            // V225 (#3a): progressiv eingeblendet (Alpha = Basis × deleteProgress).
             if let delNorm = tableDeleteHighlightRect {
+                let p = max(0, min(1, tableDeleteProgress))
                 let delScreen = screen(delNorm)
                 ctx.saveGState()
                 ctx.setShadow(offset: CGSize(width: 0, height: 2),
                               blur: 10,
-                              color: UIColor.systemRed.withAlphaComponent(0.45).cgColor)
+                              color: UIColor.systemRed.withAlphaComponent(0.45 * p).cgColor)
                 let delPath = UIBezierPath(roundedRect: delScreen, cornerRadius: 4)
-                ctx.setFillColor(UIColor.systemRed.withAlphaComponent(0.24).cgColor)
+                ctx.setFillColor(UIColor.systemRed.withAlphaComponent(0.24 * p).cgColor)
                 ctx.addPath(delPath.cgPath)
                 ctx.fillPath()
-                ctx.setStrokeColor(UIColor.systemRed.withAlphaComponent(0.88).cgColor)
+                ctx.setStrokeColor(UIColor.systemRed.withAlphaComponent(0.88 * p).cgColor)
                 ctx.setLineWidth(1.8)
                 ctx.addPath(delPath.cgPath)
                 ctx.strokePath()
@@ -412,8 +419,12 @@ final class SelectionOverlay: UIView {
             }
 
             // 6. Red circular trash badge at the touch point when dragging past previous line
+            // V225 (#3a): blendet wie die Markierung progressiv mit ein.
             if tableDeleteHighlightRect != nil, let badgePt = tableDeleteBadgeScreenPoint {
+                ctx.saveGState()
+                ctx.setAlpha(max(0, min(1, tableDeleteProgress)))
                 drawTableDeleteBadge(at: badgePt, in: ctx)
+                ctx.restoreGState()
             }
             ctx.restoreGState()
             return
