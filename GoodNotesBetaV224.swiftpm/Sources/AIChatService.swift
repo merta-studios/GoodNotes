@@ -200,11 +200,11 @@ final class AIChatService {
                                     messages: messages, maxTokens: 2048) { outcome in
                 DispatchQueue.main.async {
                     switch outcome {
-                    case .success(let text):
+                    case .success(let response):
                         self.lastErrorContext = nil
                         self.isSynced = true
                         self.notifyChanged()
-                        completion(.success(text))
+                        completion(.success(response.text))
                     case .failure(let error):
                         self.lastErrorContext = error
                         completion(.failure(error))
