@@ -6325,7 +6325,7 @@ final class SettingsModalOverlayView: UIView {
         aiKeysTutorialLabel.textColor = AppTheme.muted
         aiKeysTutorialLabel.textAlignment = .left
         aiKeysTutorialLabel.numberOfLines = 0
-        aiKeysTutorialLabel.text = "Was ist ein API-Key?\nEin API-Key ist wie ein Passwort: Damit fragt die App bei Groq (deinem KI-Anbieter) Antworten für dich an. Den Key bekommst du kostenlos.\n\nSo erstellst du einen Key:\n1. Öffne auf dem iPad console.groq.com und erstelle einen Account (E-Mail bestätigen nicht vergessen).\n2. Tippe links im Menü auf API Keys.\n3. Tippe auf Create API Key.\n4. Gib dem Key einen Namen – der Name ist erforderlich (z. B. „iPad Schule").\n5. Das Ablaufdatum kannst du einfach so lassen, das ist in Ordnung.\n6. Tippe auf Create API Key und kopiere den fertigen Key (er beginnt mit gsk_).\n7. Hier unten auf „API-Key hinzufügen" tippen, Namen und Key eintragen, fertig.\n\nAlle Keys werden verschlüsselt im Keychain deines iPads gespeichert und nie wieder angezeigt. Du kannst bis zu 10 Keys (mehrere Accounts) hinterlegen."
+        aiKeysTutorialLabel.text = "Was ist ein API-Key?\nEin API-Key ist wie ein Passwort: Damit fragt die App bei Groq (deinem KI-Anbieter) Antworten für dich an. Den Key bekommst du kostenlos auf der Groq-Website.\n\nWas ist ein Ablaufdatum?\nEin API-Key läuft irgendwann ab – dieses Feld kannst du aber einfach frei lassen. Das Ablaufdatum ist egal.\n\nBrauche ich einen Namen?\nJa, ein Name ist nötig – egal welchen du wählst. So erkennst du deine Keys später in der Liste wieder."
         aiKeysScroll.addSubview(aiKeysTutorialLabel)
         aiAddKeyButton.setLabel("API-Key hinzufügen", destructive: false)
         aiAddKeyButton.setLeadingIcon(UIImage(systemName: "plus",
