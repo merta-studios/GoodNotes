@@ -79,7 +79,13 @@ final class AIChatService {
     static let shared = AIChatService()
 
     /// Groq-Standardmodell (OpenAI-kompatibler Chat-Completions-Endpunkt).
-    static let model = "llama-3.3-70b-versatile"
+    // V225 (#6b): „Modell wechseln (günstig, gut für alle Schulfächer)" — Groq hat
+    // `llama-3.3-70b-versatile` zum 2026-08-16 abgeschaltet (404 model_not_found).
+    // Ersatz laut Groq: `openai/gpt-oss-120b` (131k Kontext, ~0,15 $/0,60 $ pro 1M
+    // Tokens — günstig und stark in allen Fächern). Der günstigste `openai/gpt-oss-20b`
+    // dient nur dem Mini-Probe-Request zum Auslesen der Limits.
+    static let model = "openai/gpt-oss-120b"
+    static let probeModel = "openai/gpt-oss-20b"
 
     /// V224 (#7e): Personality-Prompt KURZ — Schulassistent, einfach/kurz, bei
     /// Verständnisbedarf ausführlich, App = Fanmade-Projekt, Antworten in Markdown.
@@ -196,7 +202,7 @@ final class AIChatService {
                     role: "system",
                     content: "Hinweis: Der vorherige Aufruf schlug fehl: \(err)"))
             }
-            self.performChatRequest(keyName: keyName, keyValue: keyValue,
+            self.performChatRequest(keyName: keyName, keyValue: keyValue, model: Self.model,
                                     messages: messages, maxTokens: 2048) { outcome in
                 DispatchQueue.main.async {
                     switch outcome {
@@ -230,13 +236,13 @@ final class AIChatService {
     private func performProbeRequest(keyName: String) {
         guard let keyValue = AIProviderKeyStore.keyValue(named: keyName) else { return }
         let semaphore = DispatchSemaphore(value: 0)
-        performChatRequest(keyName: keyName, keyValue: keyValue,
+        performChatRequest(keyName: keyName, keyValue: keyValue, model: Self.probeModel,
                            messages: [AIChatMessage(role: "user", content: "hi")],
                            maxTokens: 1) { _ in semaphore.signal() }
         _ = semaphore.wait(timeout: .now() + 20)
     }
 
-    private func performChatRequest(keyName: String, keyValue: String,
+    private func performChatRequest(keyName: String, keyValue: String, model: String,
                                     messages: [AIChatMessage], maxTokens: Int,
                                     completion: @escaping (ChatRequestOutcome) -> Void) {
         guard let url = URL(string: "https://api.groq.com/openai/v1/chat/completions") else {
@@ -249,46 +255,65 @@ final class AIChatService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(keyValue)", forHTTPHeaderField: "Authorization")
         let payload: [String: Any] = [
-            "model": Self.model,
+            "model": model,
             "messages": messages.map { ["role": $0.role, "content": $0.content] },
             "temperature": 0.6,
+            // V225 (#6b): gpt-oss ist ein Reasoning-Modell — „low" hält die
+            // Denk-Phase kurz, damit sie nicht gegen max_tokens läuft.
+            "reasoning_effort": "low",
             "max_tokens": maxTokens,
         ]
         request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
         let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
-            guard let self else { return }
-            if let error {
-                completion(.failure(error.localizedDescription))
-                return
+            // V225 (#6b): CRASH nach Senden/Warten — die URLSession-Completion läuft auf
+            // einer BG-Queue; `updateRateState`/`markKeyExhausted` rufen `notifyChanged()`
+            // (NotificationCenter) und deren UIKit-Beobachter liefen damit vom BG = Crash.
+            // ALLES (State-Mutation + Notifications + Completion) auf den Main-Thread holen.
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let error {
+                    completion(.failure(error.localizedDescription))
+                    return
+                }
+                let http = response as? HTTPURLResponse
+                if let headers = http?.allHeaderFields {
+                    self.updateRateState(keyName: keyName, headers: headers)
+                }
+                guard let http else {
+                    completion(.failure("Keine Antwort vom Server."))
+                    return
+                }
+                if http.statusCode == 429 {
+                    self.markKeyExhausted(keyName: keyName, headers: http.allHeaderFields)
+                    completion(.failure("Nutzungslimit erreicht."))
+                    return
+                }
+                guard (200..<300).contains(http.statusCode), let data else {
+                    // V225 (#6b): Roh-JSON (Screenshot: model_not_found) → saubere,
+                    // lesbare Fehlermeldung ohne JSON-Rohschnittstelle.
+                    var detail: String?
+                    if let data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let err = obj["error"] as? [String: Any] {
+                        detail = err["message"] as? String
+                    }
+                    if detail == nil, let data, let body = String(data: data, encoding: .utf8),
+                       !body.isEmpty {
+                        detail = String(body.prefix(120))
+                    }
+                    completion(.failure("Server-Fehler (\(http.statusCode)). \(detail ?? "")"))
+                    return
+                }
+                guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let choices = obj["choices"] as? [[String: Any]],
+                      let first = choices.first,
+                      let message = first["message"] as? [String: Any],
+                      let text = message["content"] as? String else {
+                    completion(.failure("Ungültige Antwort der KI."))
+                    return
+                }
+                completion(.success(ChatResponse(text: text)))
             }
-            let http = response as? HTTPURLResponse
-            if let headers = http?.allHeaderFields {
-                self.updateRateState(keyName: keyName, headers: headers)
-            }
-            guard let http else {
-                completion(.failure("Keine Antwort vom Server."))
-                return
-            }
-            if http.statusCode == 429 {
-                self.markKeyExhausted(keyName: keyName, headers: http.allHeaderFields)
-                completion(.failure("Nutzungslimit erreicht."))
-                return
-            }
-            guard (200..<300).contains(http.statusCode), let data else {
-                let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                completion(.failure("Server-Fehler (\(http.statusCode)). \(body.prefix(200))"))
-                return
-            }
-            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let choices = obj["choices"] as? [[String: Any]],
-                  let first = choices.first,
-                  let message = first["message"] as? [String: Any],
-                  let text = message["content"] as? String else {
-                completion(.failure("Ungültige Antwort der KI."))
-                return
-            }
-            completion(.success(ChatResponse(text: text)))
         }
         task.resume()
     }

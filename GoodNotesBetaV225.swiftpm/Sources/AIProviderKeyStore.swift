@@ -79,6 +79,28 @@ enum AIProviderKeyStore {
         NotificationCenter.default.post(name: didChangeNotification, object: nil)
     }
 
+    /// V225 (#6a): Erstelldatum je Key (aus den Keychain-Attributen) — nur Metadaten,
+    /// niemals die Inhalte.
+    static func keyCreationDates() -> [String: Date] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let items = result as? [[String: Any]] else { return [:] }
+        var out: [String: Date] = [:]
+        for item in items {
+            let name = (item[kSecAttrLabel as String] as? String) ?? "Key"
+            if let created = item[kSecAttrCreationDate as String] as? Date {
+                out[name] = created
+            }
+        }
+        return out
+    }
+
     /// NUR die Namen gespeicherter Keys (Älteste zuerst) — niemals die Inhalte.
     static func keyNames() -> [String] {
         let query: [String: Any] = [

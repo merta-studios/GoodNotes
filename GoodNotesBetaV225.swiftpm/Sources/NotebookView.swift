@@ -21370,7 +21370,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func adoptFingerScrollViewState(_ scrollView: UIScrollView,
                                             allowsHighResolutionRefresh: Bool? = nil) {
-        guard !syncingFingerScrollView, scrollView === fingerScrollView,
+        // V225 (#4): „Starte ich die App neu und gehe in ein Dokument, von dem der Tab noch
+        // offen war, bin ich immer noch nicht auf der Seite mit der Verschiebung und
+        // passendem Zoom, auf der ich davor war." — Scroll-Callbacks während eines
+        // Tab-Restores adoptierten den stale Scrollview-Zustand und überschrieben dabei das
+        // gerade restaurierte pan/zoom. Während `isApplyingTabRestore` darf NIE adoptiert
+        // werden — der Restore ist die Single Source of Truth.
+        guard !syncingFingerScrollView, !isApplyingTabRestore, scrollView === fingerScrollView,
               pageSize.width > 0, canvasRect.width > 0,
               scrollView.zoomScale.isFinite,
               scrollView.contentOffset.x.isFinite,
@@ -34208,7 +34214,10 @@ extension NotebookView: UITextViewDelegate {
             selectionOverlay.tableDividerDots = TableGeometry.dividerDots(for: td)
             selectionOverlay.selectedPath = selectionPath
         }
-        let isDeleting = outcome.deleteHighlightRect != nil
+        // V225 (#3a): Haptic + Badge erst beim Überschreiten der VORHERIGEN Zeile/Spalte
+        // (`deleteAxis != nil`); die rote Markierung (`deleteHighlightRect`) blendet sich
+        // ab dem Limit progressiv mit `deleteProgress` ein.
+        let isDeleting = outcome.deleteAxis != nil
         var badgePt: CGPoint? = nil
         if let delRect = outcome.deleteHighlightRect {
             var pt = loc
@@ -34232,6 +34241,7 @@ extension NotebookView: UITextViewDelegate {
         }
         selectionOverlay.tableDeleteHighlightRect = outcome.deleteHighlightRect
         selectionOverlay.tableDeleteBadgeScreenPoint = badgePt
+        selectionOverlay.tableDeleteProgress = outcome.deleteProgress
         setSelectionBarVisible(false)
         selectionOverlay.setNeedsDisplay()
     }
@@ -34256,6 +34266,7 @@ extension NotebookView: UITextViewDelegate {
         selectionOverlay.activeTableDotIndex = nil
         selectionOverlay.tableDeleteHighlightRect = nil
         selectionOverlay.tableDeleteBadgeScreenPoint = nil
+        selectionOverlay.tableDeleteProgress = 0
         selectionOverlay.manipulating = false
 
         if let session {
@@ -39543,6 +39554,11 @@ extension NotebookView: UITextViewDelegate {
         zoom = min(max(item.zoom, effectiveMinimumZoom), effectiveMaximumZoom)
         pan = constrained(item.pan)
         gesturePan = pan
+        // V225 (#4): V222-(#1)-Muster — der Cache-Guard von `syncFingerScrollViewGeometry`
+        // („nichts geändert") ließ den Push des restaurierten Viewports ins Scrollview
+        // fallen; spätere adoptierten den stale Zustand zurück. `lastFingerContentSize =
+        // .zero` erzwingt den Push IMMER.
+        lastFingerContentSize = .zero
         syncFingerScrollViewGeometry()
 
         pencilKitModelRevision &+= 1
@@ -39584,6 +39600,8 @@ extension NotebookView: UITextViewDelegate {
                     self.pan = targetPan
                     self.gesturePan = targetPan
                 }
+                // V225 (#4): siehe oben — der erneute Push muss den Cache-Guard passieren.
+                self.lastFingerContentSize = .zero
                 self.syncFingerScrollViewGeometry()
             }
         }

@@ -130,6 +130,14 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             // sichtbar = „Lupe+Seitenleiste öffnen sich zusammen". Ab jetzt ist
             // updateModeVisibility() die Single Source of Truth für ALLE Sichtbarkeiten
             // des Such-Modus; dieses didSet persistiert und triggert nur noch.
+            // V225 (#2a): „Seitenleiste flackert beim Klick NOCH (Behebe das endlich!)" —
+            // beim ÖFFNEN lief dieser didSet-Pass (applySearchFilter/rebuildCards) NOCH
+            // ZUSÄTZLICH zum `refreshPagesSidebar`-Pass von `setSidebarOpen` = zwei volle
+            // Umlayouts pro Klick = sichtbares Flackern. Solange die Leiste NICHT sichtbar
+            // ist, ist `refreshPagesSidebar` beim Öffnen die Single Source of Truth (inkl.
+            // Modus-Sync `showingSearchPlaceholder = sidebarContentMode == .search`); der
+            // V222-(#7d)-Refresh bei gleichem Wert bleibt für die SICHTBARE Leiste erhalten.
+            guard !isHidden else { return }
             PagesDisplayMode.persisted = displayMode
             applySearchFilter()
             updateModeVisibility()
@@ -179,6 +187,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     // V216 (G7): echte Dokument-Suche — Suchfeld in der Such-Seitenleiste („der Punkt
     // soll halt nicht leer sein") + Filter über den Seiteninhalt.
     private let searchInputField = UITextField()
+    // V225 (#2c): Liquid-Glass-Pill exakt wie die Hauptsuche (Container + Glas + Lupe).
+    private let searchGlassPill = UIView()
+    private var searchGlassView: UIVisualEffectView?
+    private let searchGlassIcon = UIImageView()
     // V218 (#17): „es soll sich deutlich unterscheiden" — die Suche ist EIGENES
     // Listen-Design (Trefferzeilen), nicht das Seiten-Kartenraster + Suchfeld.
     private let searchResultsScroll = ButtonScrollView()
@@ -342,13 +354,34 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         controlsRow.addSubview(displayButton)
 
         selectButton.addTarget(self, action: #selector(enterMultiSelectTapped), for: .touchUpInside)
-        // V216 (G7): Suchleiste für „Dokument durchsuchen" (App-Design: grau, rund).
-        searchInputField.placeholder = "Suche …"
-        searchInputField.font = AppTheme.futuraMedium(13.5)
-        searchInputField.backgroundColor = UIColor.black.withAlphaComponent(0.055)
-        searchInputField.layer.cornerRadius = 8
-        searchInputField.layer.borderWidth = 1
-        searchInputField.layer.borderColor = AppTheme.border.cgColor
+        // V216 (G7) / V225 (#2c): „unter der Beschriftung ‚Darstellung‘ eine Eingabe, wie
+        // bei der Hauptsuche darunter. Die Eingabe mit dem Liquid-Glass-Stil, wie bei der
+        // Hauptsuche. Mach es exakt so. Mehr nicht." — EXAKT die Hauptsuche-Pill:
+        // radius 21 continuous, makeAdaptiveGlassEffect, Schatten 0.11/10/(0,3),
+        // Glas-Rand 0.65, Blattwerk-Lupe B04LupeSearchGreen 17×17 bei x=13, Feld bei
+        // x=36, AppTheme.futuraMedium(14), Placeholder „Suchen", clearButtonMode
+        // .whileEditing, Return .search, Autokorrektur aus.
+        searchGlassPill.backgroundColor = .clear
+        searchGlassPill.layer.cornerRadius = 21
+        searchGlassPill.layer.cornerCurve = .continuous
+        searchGlassPill.layer.shadowColor = UIColor.black.cgColor
+        searchGlassPill.layer.shadowOpacity = 0.11
+        searchGlassPill.layer.shadowRadius = 10
+        searchGlassPill.layer.shadowOffset = CGSize(width: 0, height: 3)
+        let glassView = UIVisualEffectView(effect: makeAdaptiveGlassEffect())
+        glassView.layer.cornerRadius = 21
+        glassView.layer.cornerCurve = .continuous
+        glassView.clipsToBounds = true
+        glassView.isUserInteractionEnabled = false
+        glassView.layer.borderWidth = 0.65
+        searchGlassPill.addSubview(glassView)
+        searchGlassView = glassView
+        searchGlassIcon.isUserInteractionEnabled = false
+        searchGlassPill.addSubview(searchGlassIcon)
+        searchInputField.backgroundColor = .clear
+        searchInputField.borderStyle = .none
+        searchInputField.font = AppTheme.futuraMedium(14)
+        searchInputField.clearButtonMode = .whileEditing
         // V218 (#17): eigene Trefferliste + Hinweiszeile (deutlich unterscheidbar).
         searchResultsScroll.backgroundColor = .clear
         searchResultsScroll.alwaysBounceVertical = true
@@ -360,19 +393,13 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         searchHintLabel.numberOfLines = 2
         searchHintLabel.isHidden = true
         pagesBodyContainer.addSubview(searchHintLabel)
-        searchInputField.leftViewMode = .always
-        let magWrap = UIView(frame: CGRect(x: 0, y: 0, width: 30, height: 28))
-        let mag = UIImageView(image: UIImage(systemName: "magnifyingglass"))
-        mag.tintColor = AppTheme.muted
-        mag.frame = CGRect(x: 8, y: 5, width: 18, height: 18)
-        mag.isUserInteractionEnabled = false
-        magWrap.addSubview(mag)
-        searchInputField.leftView = magWrap
         searchInputField.returnKeyType = .search
         searchInputField.autocorrectionType = .no
         searchInputField.addTarget(self, action: #selector(searchFieldChanged(_:)), for: .editingChanged)
-        searchInputField.isHidden = true
-        pagesBodyContainer.addSubview(searchInputField)
+        searchGlassPill.addSubview(searchInputField)
+        searchGlassPill.isHidden = true
+        pagesBodyContainer.addSubview(searchGlassPill)
+        refreshSearchPillTheme()
         controlsRow.addSubview(selectButton)
 
         // Multi-Select Header Chrome (hidden initially)
@@ -497,9 +524,43 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             self.headerDivider.backgroundColor = AppTheme.border
             self.rightDivider.backgroundColor = AppTheme.border
             self.backgroundColor = AppTheme.surface
+            self.refreshSearchPillTheme()
         }
 
         updateModeVisibility()
+    }
+
+    /// V225 (#2c): Glas-Effekt EXAKT wie `HomeScreenView.makeAdaptiveGlassEffect()`.
+    private func makeAdaptiveGlassEffect() -> UIVisualEffect {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let glass = UIGlassEffect()
+            glass.isInteractive = true
+            return glass
+        }
+        #endif
+        return UIBlurEffect(style: traitCollection.userInterfaceStyle == .dark
+            ? .systemThinMaterialDark
+            : .systemChromeMaterialLight)
+    }
+
+    /// V225 (#2c): Text-/Icon-Farben EXAKT wie `HomeScreenView.refreshTheme()` (Suche).
+    private func refreshSearchPillTheme() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        searchGlassIcon.image = (UIImage(named: "B04LupeSearchGreen", in: .module, compatibleWith: nil)
+            ?? UIImage(named: "B04LupeSearchBlack", in: .module, compatibleWith: nil)
+            ?? UIImage(named: "B04LupeSearchWhite", in: .module, compatibleWith: nil))?
+            .withRenderingMode(.alwaysOriginal)
+        searchGlassIcon.alpha = 1.0
+        searchInputField.textColor = dark ? UIColor(white: 0.96, alpha: 1.0) : UIColor(white: 0.11, alpha: 1.0)
+        searchInputField.tintColor = AppTheme.penSelection
+        searchInputField.attributedPlaceholder = NSAttributedString(
+            string: "Suchen",
+            attributes: [
+                .foregroundColor: (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.44 : 0.38),
+                .font: AppTheme.futuraMedium(14.0),
+            ]
+        )
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
@@ -875,7 +936,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         // Suchfeld, kein Kartenraster) bzw. räumt ihn wieder ab.
         filterButton.isHidden = showingSearchPlaceholder
         selectButton.isHidden = showingSearchPlaceholder
-        searchInputField.isHidden = true
+        // V225 (#2c): das Liquid-Glass-Suchfeld ist im Such-Modus sichtbar (V221-9
+        // „KEINE Suchleiste" wurde damit bewusst ersetzt).
+        searchGlassPill.isHidden = !showingSearchPlaceholder
         if showingSearchPlaceholder {
             gridScrollView.isHidden = true
             searchResultsScroll.isHidden = false
@@ -1719,6 +1782,12 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         // transition matches PenSettingsViewController 1:1.
         if selecting {
             cursorY = multiBarY + multiBarH + 8
+        } else if showingSearchPlaceholder {
+            // V225 (#2b): „Die Trennlinie, die die Seitenliste vom Rest trennt, ist weiter
+            // unten. Darunter ist nichts. Das soll weiter hoch." — im Such-Modus ist das
+            // Klein/Groß/Fenster-Segment VERSTECKT, reservierte aber weiterhin segH+10 →
+            // leerer Bereich unter dem Titel. Die Linie rückt direkt unter den Titel.
+            cursorY = segY + 10
         } else {
             cursorY = segY + segH + 10
         }
@@ -1739,10 +1808,16 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let controlsY: CGFloat = selecting ? 0 : 8
         let visibleControlsH: CGFloat = selecting ? 0 : controlsH
         applyRestingRect(controlsRow, CGRect(x: pad, y: controlsY, width: normalRowW, height: controlsH))
-        // V221 (#9): „KEINE Suchleiste" — das Suchfeld entfällt komplett (kein Slot).
-        let searchExtraH: CGFloat = 0
-        applyRestingRect(searchInputField, CGRect(x: pad, y: controlsY + visibleControlsH + 6,
-                                                  width: normalRowW, height: controlsH))
+        // V225 (#2c): Glass-Pill (42 pt, exakt Hauptsuche) unter der „Darstellung"-Reihe.
+        let pillH: CGFloat = 42
+        let searchExtraH: CGFloat = showingSearchPlaceholder ? (pillH + 6) : 0
+        let pillFrame = CGRect(x: pad, y: controlsY + visibleControlsH + 6,
+                               width: normalRowW, height: pillH)
+        applyRestingRect(searchGlassPill, pillFrame)
+        searchGlassView?.frame = searchGlassPill.bounds
+        searchGlassIcon.frame = CGRect(x: 13, y: round((pillH - 17) * 0.5), width: 17, height: 17)
+        applyRestingRect(searchInputField, CGRect(x: 36, y: 0,
+                                                  width: max(20, pillFrame.width - 44), height: pillH))
         let gap: CGFloat = 7
         // V220 (#13): „Bei Lupe nur Darstellung!" — im Such-Modus belegt „Darstellung"
         // die ganze Reihe (keine „Alle Seiten"-/„Auswählen"-Buttons).

@@ -46,7 +46,10 @@ final class TrashWindowView: UIView {
     // sofort abgedunkelt + Spinner, > 3 s großes Lade-Fenster.
     private var trashLoadingDim: UIView?
     /// V222 (#5d): aktives Aktions-Bubble-Menü.
-    private var trashActionMenu: TrashActionMenuView?
+    // V225 (#1b): Echte Sprechblase statt der eigenen Menü-Karte.
+    private var trashActionBubble: AccessoryBubble?
+    private var trashActionPanel: TrashActionBubblePanel?
+    private var trashActionCatcher: UIView?
     private var trashLoadingWork: DispatchWorkItem?
     private var trashLoadingWindow: LoadingStatusWindowView?
 
@@ -436,26 +439,148 @@ final class TrashWindowView: UIView {
         showActionPopup(for: [card.itemID], source: card)
     }
 
-    /// V222 (#5d): „die Auswahl von einem Dokument ist definitiv nicht wie zum Beispiel
-    /// das Lasso-Fenster, das Radiertyp-Fenster … Mach da ein viel besseres Fenster mit
-    /// viel besseren Optionen, wie also so ein Fenster wie in der Seitenleiste, wenn man
-    /// da den Pfeil nach unten bei einer Seite anklickt." — JETZT das app-eigene
-    /// Bubble-Popover wie `SidebarPageMenuPopoverViewController`: gruppierte
-    /// RoundedActionButton-Zeilen (46 pt, Icon + Label, Gruppen-Ecken) statt des
-    /// Zentral-Alerts.
+    /// V222 (#5d) / V225 (#1b): „So ein Fenster existiert nirgendswo in der App. Es soll
+    /// aussehen wie die Sprachblasen Fenster (wie zum Beispiel das Seitenleisten Seitenmenü).
+    /// Mach genau so" — JETZT die ECHTE Sprechblase: `AccessoryBubble` mit Zeiger zur
+    /// angeklickten Karte, darin ein `BubbleHostedPanel` im 1:1-Stil von
+    /// `SidebarPageMenuPopoverViewController` (gruppierte `RoundedActionButton`-Zeilen,
+    /// 46 pt, Icon + Label, Gruppen-Ecken, Haarlinien-Trenner, 10 pt Gruppenlücken).
+    /// Intro exakt wie `showPenPanel`: alpha 0 + scale 0.82 → Spring 0.28/0.79.
+    /// Tippen außerhalb schließt NUR das Menü.
     private func showActionPopup(for ids: [UUID], source: UIView) {
         guard !ids.isEmpty else { return }
-        trashActionMenu?.removeFromSuperview()
-        let menu = TrashActionMenuView(ids: ids, showsMove: ids.allSatisfy { entryIsNotebook[$0] != true })
-        menu.onRestore = { [weak self] in self?.restoreEntries(ids) }
-        menu.onMove = { [weak self] in self?.presentMoveModal(ids: ids) }
-        menu.onPurge = { [weak self] in self?.confirmPurge(ids: ids) }
-        menu.onDismiss = { [weak self] in
-            self?.trashActionMenu?.removeFromSuperview()
-            self?.trashActionMenu = nil
+        closeActionBubble(animated: false)
+        let panel = TrashActionBubblePanel(
+            ids: ids, showsMove: ids.allSatisfy { entryIsNotebook[$0] != true })
+        panel.onRestore = { [weak self] in self?.restoreEntries(ids) }
+        panel.onMove = { [weak self] in self?.presentMoveModal(ids: ids) }
+        panel.onPurge = { [weak self] in self?.confirmPurge(ids: ids) }
+        panel.onBubbleDismiss = { [weak self] in self?.closeActionBubble(animated: true) }
+        panel.loadViewIfNeeded()
+        panel.view.autoresizingMask = []
+        if let owner = window?.rootViewController {
+            owner.addChild(panel)
+            panel.didMove(toParent: owner)
         }
-        menu.present(in: self, from: source)
-        trashActionMenu = menu
+
+        let bubble = AccessoryBubble(frame: .zero)
+        bubble.clipsContentToBody = true
+        bubble.isUserInteractionEnabled = true
+        bubble.contentView.contentInsetAdjustmentBehavior = .never
+        bubble.contentView.addSubview(panel.view)
+
+        let catcher = UIView(frame: bounds)
+        catcher.backgroundColor = .clear
+        catcher.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        catcher.addGestureRecognizer(
+            UITapGestureRecognizer(target: self, action: #selector(actionBubbleCatcherTapped)))
+        addSubview(catcher)
+        addSubview(bubble)
+
+        trashActionBubble = bubble
+        trashActionPanel = panel
+        trashActionCatcher = catcher
+
+        layoutActionBubble(from: source, animated: false)
+        bubble.pinAnimationToPointer()
+        bubble.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+        bubble.alpha = 0
+        UIView.animate(withDuration: 0.28, delay: 0,
+                       usingSpringWithDamping: 0.79, initialSpringVelocity: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            bubble.alpha = 1
+            bubble.transform = .identity
+        }
+    }
+
+    /// Zeiger-Logik exakt aus `layoutPenPanel` (.top/.bottom-Zweig): Blase bevorzugt
+    /// ÜBER der Karte (pointer .bottom), sonst darunter; X mittig über dem Anker.
+    private func layoutActionBubble(from source: UIView, animated: Bool) {
+        guard let bubble = trashActionBubble, let panel = trashActionPanel else { return }
+        let anchor = source.convert(source.bounds, to: self)
+        let width = min(panel.preferredContentSize.width + 8, bounds.width - 24)
+        let desiredHeight = panel.preferredContentSize.height + 12 + 4
+        let minY = max(12, safeAreaInsets.top + 5)
+        let bottomLimit = bounds.height - safeAreaInsets.bottom - 12
+        let spaceBelow = max(0, bottomLimit - (anchor.maxY + 9))
+        let spaceAbove = max(0, (anchor.minY - 9) - minY)
+        let below: Bool
+        if spaceAbove >= desiredHeight {
+            below = false
+        } else if spaceBelow >= desiredHeight {
+            below = true
+        } else {
+            below = spaceBelow > spaceAbove
+        }
+        let available = max(120, below ? spaceBelow : spaceAbove)
+        let height = min(desiredHeight, available)
+        let maxY = max(minY, bottomLimit - height)
+        let x = min(bounds.width - width - 12, max(12, anchor.midX - width / 2))
+        let y = min(maxY, max(minY, below ? anchor.maxY + 9 : anchor.minY - height - 9))
+        let target = CGRect(x: x, y: y, width: width, height: height)
+        bubble.pointerEdge = below ? .top : .bottom
+        bubble.pointerX = anchor.midX - target.minX
+        bubble.pointerY = anchor.midY - target.minY
+        let bodyHeight = max(1, height - 12)
+        let padX: CGFloat = 4
+        let panelWidth = max(1, width - 2 * padX)
+        let panelHeight = panel.preferredContentSize.height
+        let panelFrame = CGRect(x: padX, y: 0, width: panelWidth, height: panelHeight)
+        let contentNeededH = panelHeight + 4
+        let allowScroll = contentNeededH > bodyHeight + 1
+        let targetContentSize = CGSize(width: width,
+                                       height: allowScroll ? contentNeededH : bodyHeight)
+        let apply = {
+            bubble.setAnchorSafeFrame(target)
+            bubble.contentView.contentSize = targetContentSize
+            bubble.contentView.isScrollEnabled = allowScroll
+            bubble.contentView.alwaysBounceVertical = allowScroll
+            if !allowScroll && bubble.contentView.contentOffset.y != 0 {
+                bubble.contentView.contentOffset = .zero
+            }
+            panel.view.frame = panelFrame
+            bubble.layoutIfNeeded()
+            panel.view.layoutIfNeeded()
+        }
+        if animated {
+            UIView.animate(withDuration: 0.24, delay: 0,
+                           usingSpringWithDamping: 0.92, initialSpringVelocity: 0.0,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    @objc private func actionBubbleCatcherTapped() {
+        closeActionBubble(animated: true)
+    }
+
+    private func closeActionBubble(animated: Bool) {
+        let bubble = trashActionBubble
+        let panel = trashActionPanel
+        trashActionBubble = nil
+        trashActionPanel = nil
+        trashActionCatcher?.removeFromSuperview()
+        trashActionCatcher = nil
+        guard let bubble else { return }
+        let finish = {
+            bubble.removeFromSuperview()
+            panel?.willMove(toParent: nil)
+            panel?.view.removeFromSuperview()
+            panel?.removeFromParent()
+        }
+        if animated {
+            UIView.animate(withDuration: 0.18, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseIn]) {
+                bubble.alpha = 0
+                bubble.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            } completion: { _ in
+                finish()
+            }
+        } else {
+            finish()
+        }
     }
 
     @objc private func selectionActionTapped(_ sender: UIButton) {
@@ -770,9 +895,11 @@ final class TrashWindowView: UIView {
         doneButton.frame = .zero
         // Gleich breite Slots: Abwählen | Wiederherstellen | Bewegen | Endgültig löschen.
         let optX: CGFloat = 16
-        // V224 (#1): die 4 Aktions-Buttons sind BREITER und hängen direkt (8 pt) am
-        // Select-Knopf (im Auswahlmodus am grünen Kreis) — kein toter Streifen mehr.
-        let optW = max(60, (panelW - 16 - selectW - 8) - optX)
+        // V225 (#1a): „die Knöpfe … beim grünen Haken sind noch zu weit nach rechts.
+        // Richte sie ein Stück weiter nach links aus" — der Abstand zum Select-Knopf
+        // (im Auswahlmodus der grüne Kreis) wächst von 8 auf 26 pt, der Streifen endet
+        // damit deutlich weiter links.
+        let optW = max(60, (panelW - 16 - selectW - 26) - optX)
         let slotW = floor(optW / 4)
         deselectAllButton.frame = CGRect(x: optX, y: rowY, width: slotW, height: barH)
         selectionBar.frame = CGRect(x: optX + slotW, y: rowY,
@@ -978,169 +1105,167 @@ final class TrashItemCard: UIControl {
     }
 }
 
-// MARK: - Aktions-Popover (ECHTES iPadOS-UIPopover mit Pfeil, 3 Aktionen)
+// MARK: - Aktions-Sprechblase (BubbleHostedPanel im SidebarPageMenu-Stil)
 
-/// V214 (#4a): „weder Sprechblasen Fenster noch richtiges Fenster sondern im Fenster"
-/// — JETZT ein echtes UIPopover (Sprechblase MIT Pfeil, systemseitig). Wegklicken
-/// schließt NUR das Popover („nicht das andere auslösen") — UIKit-Standardverhalten.
-/// V222 (#5d): App-eigenes Aktions-Menü wie die Seitenleisten-Seiten-Menüs
-/// (`SidebarPageMenuPopoverViewController`): Karte (286 pt, `AppTheme.surface`,
-/// continuous 22, Haarlinien-Rand), Kopfzeile und GRUPPIERTE Optionen mit
-/// `RoundedActionButton` (46 pt, Icon + Label, Gruppen-Ecken) — kein UIPopover,
-/// kein Zentral-Alert.
-final class TrashActionMenuView: UIView {
+/// V225 (#1b): „Was möchtest du tun?"-Menü als ECHTE Sprechblase — 1:1 der Stil von
+/// `SidebarPageMenuPopoverViewController`: 286 pt breit, gruppierte
+/// `RoundedActionButton`-Zeilen (46 pt, Icon + Label, `AppTheme.futuraDemi`,
+/// Gruppen-Ecken per maskedCorners, Haarlinien-Trenner `AppTheme.border`,
+/// 10 pt Gruppenlücken, pad 14, y0 = 12), destruktiv in systemRed.
+/// Präsentiert in `AccessoryBubble` mit Zeiger zur Karte (siehe `showActionPopup`).
+final class TrashActionBubblePanel: UIViewController, BubbleHostedPanel {
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
     var onRestore: (() -> Void)?
     var onMove: (() -> Void)?
     var onPurge: (() -> Void)?
-    var onDismiss: (() -> Void)?
 
-    private let dim = UIView()
-    private let panel = UIView()
-    private let titleLabel = UILabel()
-    private let closeButton = GlassCloseButton(frame: .zero)
-    private var rows: [(button: UIButton, action: () -> Void)] = []
+    private let showsMove: Bool
+    private let scrollView = BubbleScrollView()
+    private var rowButtons: [RoundedActionButton] = []
+    private var rowActions: [() -> Void] = []
+    private var dividers: [UIView] = []
+    private var groupRanges: [Range<Int>] = []
 
     init(ids: [UUID], showsMove: Bool) {
-        super.init(frame: .zero)
-        dim.backgroundColor = UIColor.black.withAlphaComponent(0.36)
-        dim.alpha = 0
-        dim.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(dimTapped)))
-        addSubview(dim)
-
-        panel.backgroundColor = AppTheme.surface
-        panel.layer.cornerRadius = 26
-        panel.layer.cornerCurve = .continuous
-        panel.layer.shadowColor = UIColor.black.cgColor
-        panel.layer.shadowOpacity = 0.24
-        panel.layer.shadowRadius = 24
-        panel.layer.shadowOffset = CGSize(width: 0, height: 10)
-        addSubview(panel)
-
-        titleLabel.text = ids.count == 1 ? "Was möchtest du tun?" : "\(ids.count) Einträge"
-        titleLabel.font = AppTheme.futuraDemi(18)
-        titleLabel.textColor = AppTheme.ink
-        titleLabel.textAlignment = .center
-        panel.addSubview(titleLabel)
-
-        closeButton.setSymbol(name: "xmark", pointSize: 13.5, weight: .semibold)
-        closeButton.accessibilityLabel = "Schließen"
-        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
-        panel.addSubview(closeButton)
-
-        // V224 (#1): KEINE „Auswählen"-Option mehr (das macht der Auswahl-Knopf
-        // oben rechts) — nur die echten Aktionen.
-        var entries: [(String, String, String, UIColor, () -> Void)] = [
-            ("Wiederherstellen", "B03ArrowLeftBlack", "arrow.uturn.backward", AppTheme.ink,
-             { [weak self] in self?.onRestore?() }),
-        ]
-        if showsMove {
-            entries.append(("Bewegen", "B04MoveBookGreen", "folder", AppTheme.ink,
-                            { [weak self] in self?.onMove?() }))
-        }
-        entries.append(("Endgültig löschen", "G08DeleteRed", "trash", .systemRed,
-                        { [weak self] in self?.onPurge?() }))
-
-        for (i, entry) in entries.enumerated() {
-            let (title, asset, fallback, color, action) = entry
-            let row = RoundedActionButton()
-            row.restingColor = AppTheme.surface
-            row.hoverSurfaceColor = AppTheme.modeRest
-            row.pressedSurfaceColor = AppTheme.pressed
-            row.layer.borderWidth = 0
-            row.setLabel(title, color: color)
-            row.showsArrow = false
-            row.usesFullPillCorners = false
-            row.customCornerRadius = 22
-            if let raw = BlattwerkArtwork.fixed(asset, traits: UITraitCollection.current) {
-                let scaled = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
-                    raw.draw(in: CGRect(x: 0, y: 0, width: 20, height: 20))
-                }.withRenderingMode(.alwaysOriginal)
-                row.setLeadingIcon(scaled)
-            } else if let sys = UIImage(systemName: fallback,
-                                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)) {
-                row.setLeadingIcon(sys.withRenderingMode(.alwaysTemplate))
-            }
-            if i == 0 {
-                row.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-            } else if i == entries.count - 1 {
-                row.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-            } else {
-                row.layer.maskedCorners = []
-            }
-            row.tag = 100 + i
-            row.addTarget(self, action: #selector(rowTapped(_:)), for: .touchUpInside)
-            panel.addSubview(row)
-            rows.append((row, action))
-        }
-    }
-
-    required init?(coder: NSCoder) { return nil }
-
-    func present(in host: UIView, from source: UIView) {
-        frame = host.bounds
-        autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        host.addSubview(self)
-        setNeedsLayout()
-        layoutIfNeeded()
-        panel.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
-        panel.alpha = 0
-        UIView.animate(withDuration: 0.28, delay: 0,
-                       usingSpringWithDamping: 0.82, initialSpringVelocity: 0.6,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.dim.alpha = 1
-            self.panel.transform = .identity
-            self.panel.alpha = 1
-        }
-    }
-
-    @objc private func closeTapped() {
-        dismissMenu()
-    }
-
-    @objc private func dimTapped() {
-        dismissMenu()
-    }
-
-    @objc private func rowTapped(_ sender: UIButton) {
-        let idx = sender.tag - 100
-        let action: () -> Void = rows.indices.contains(idx) ? rows[idx].action : {}
-        dismissMenu()
-        action()
-    }
-
-    private func dismissMenu() {
-        UIView.animate(withDuration: 0.20, delay: 0,
-                       options: [.beginFromCurrentState, .curveEaseIn]) {
-            self.dim.alpha = 0
-            self.panel.alpha = 0
-            self.panel.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-        } completion: { _ in
-            self.removeFromSuperview()
-            self.onDismiss?()
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        dim.frame = bounds
+        self.showsMove = showsMove
+        super.init(nibName: nil, bundle: nil)
         let rowH: CGFloat = 46
-        let w: CGFloat = 300
-        let headerH: CGFloat = 56
-        let pad: CGFloat = 12
-        let contentH = CGFloat(rows.count) * rowH + CGFloat(max(0, rows.count - 1))
-        let panelH = min(headerH + pad * 2 + contentH, max(120, bounds.height - 40))
-        panel.frame = CGRect(x: round((bounds.width - w) * 0.5),
-                             y: round((bounds.height - panelH) * 0.5),
-                             width: w, height: panelH)
-        titleLabel.frame = CGRect(x: 56, y: (headerH - 26) * 0.5, width: w - 112, height: 26)
-        let btnSide: CGFloat = 30
-        closeButton.frame = CGRect(x: w - 14 - btnSide, y: (headerH - btnSide) * 0.5,
-                                   width: btnSide, height: btnSide)
-        var ry = headerH + pad
-        for (row, _) in rows {
-            row.frame = CGRect(x: pad, y: ry, width: w - pad * 2, height: rowH)
-            ry += rowH + 1
+        let rows = showsMove ? 3 : 2
+        let divs = showsMove ? 1 : 0
+        // Zeilen (46) + Haarlinien (1) + Gruppenlücke (10) + Rand oben/unten (24).
+        let idealH = rowH * CGFloat(rows) + CGFloat(divs) + 10 + 24
+        preferredContentSize = CGSize(width: 286, height: idealH)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(ids:showsMove:)") }
+
+    private func makeRowIcon(assetName: String, fallbackSymbol: String) -> UIImage? {
+        if let raw = BlattwerkArtwork.fixed(assetName, traits: UITraitCollection.current) {
+            return UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+                raw.draw(in: CGRect(x: 0, y: 0, width: 20, height: 20))
+            }.withRenderingMode(.alwaysOriginal)
         }
+        return UIImage(systemName: fallbackSymbol,
+                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 14.4, weight: .medium))?
+            .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        scrollView.backgroundColor = .clear
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.alwaysBounceVertical = false
+        scrollView.delaysContentTouches = false
+        scrollView.canCancelContentTouches = true
+        view.addSubview(scrollView)
+
+        struct RowSpec {
+            let title: String
+            let icon: UIImage?
+            let destructive: Bool
+            let action: () -> Void
+        }
+
+        let groups: [[RowSpec]] = [
+            {
+                var g = [RowSpec(title: "Wiederherstellen",
+                                 icon: makeRowIcon(assetName: "B03ArrowLeftBlack",
+                                                   fallbackSymbol: "arrow.uturn.backward"),
+                                 destructive: false,
+                                 action: { [weak self] in self?.onRestore?() })]
+                if showsMove {
+                    g.append(RowSpec(title: "Bewegen",
+                                     icon: makeRowIcon(assetName: "B04MoveBookGreen",
+                                                       fallbackSymbol: "folder"),
+                                     destructive: false,
+                                     action: { [weak self] in self?.onMove?() }))
+                }
+                return g
+            }(),
+            [RowSpec(title: "Endgültig löschen",
+                     icon: makeRowIcon(assetName: "G08DeleteRed", fallbackSymbol: "trash"),
+                     destructive: true,
+                     action: { [weak self] in self?.onPurge?() })]
+        ]
+
+        for group in groups {
+            let startIdx = rowButtons.count
+            for (i, item) in group.enumerated() {
+                let btn = RoundedActionButton(frame: .zero)
+                btn.usesFullPillCorners = false
+                btn.customCornerRadius = 22
+                btn.layer.cornerCurve = .continuous
+                btn.setLabel(item.title, destructive: item.destructive)
+                btn.setLeadingIcon(item.icon)
+                if group.count == 1 {
+                    btn.layer.maskedCorners = [
+                        .layerMinXMinYCorner, .layerMaxXMinYCorner,
+                        .layerMinXMaxYCorner, .layerMaxXMaxYCorner
+                    ]
+                } else if i == 0 {
+                    btn.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+                } else if i + 1 == group.count {
+                    btn.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+                } else {
+                    btn.layer.maskedCorners = []
+                }
+                btn.tag = 100 + rowButtons.count
+                btn.addTarget(self, action: #selector(rowTapped(_:)), for: .touchUpInside)
+                scrollView.addSubview(btn)
+                rowButtons.append(btn)
+                rowActions.append(item.action)
+
+                if i + 1 < group.count {
+                    let div = UIView()
+                    div.backgroundColor = AppTheme.border
+                    div.isUserInteractionEnabled = false
+                    scrollView.addSubview(div)
+                    dividers.append(div)
+                }
+            }
+            groupRanges.append(startIdx..<rowButtons.count)
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        let h = view.bounds.height
+        guard w > 1, h > 1 else { return }
+
+        scrollView.frame = view.bounds
+        let pad: CGFloat = 14
+        let listW = max(120, w - pad * 2)
+        let rowH: CGFloat = 46
+        var y: CGFloat = 12
+        var divIdx = 0
+
+        for (gIdx, range) in groupRanges.enumerated() {
+            for idx in range {
+                rowButtons[idx].setRestingFrame(CGRect(x: pad, y: y, width: listW, height: rowH))
+                y += rowH
+                if idx + 1 < range.upperBound && divIdx < dividers.count {
+                    dividers[divIdx].frame = CGRect(x: pad, y: y - 0.5, width: listW, height: 1)
+                    divIdx += 1
+                }
+            }
+            if gIdx + 1 < groupRanges.count {
+                y += 10
+            }
+        }
+        let totalH = y + 12
+        scrollView.contentSize = CGSize(width: w, height: totalH)
+        scrollView.isScrollEnabled = totalH > h + 1
+    }
+
+    @objc private func rowTapped(_ sender: RoundedActionButton) {
+        let idx = sender.tag - 100
+        let action: () -> Void = rowActions.indices.contains(idx) ? rowActions[idx] : {}
+        PopoverChrome.dismiss(self)
+        action()
     }
 }
 
