@@ -8256,7 +8256,7 @@ final class SettingsModalOverlayView: UIView {
         guard let name = sender.accessibilityLabel, !name.isEmpty else { return }
         let alert = UIAlertController(
             title: "Key löschen?",
-            message: "Der Key „\(name)" wird dauerhaft entfernt. Das kann nicht rückgängig gemacht werden.",
+            message: "Der Key „\(name)“ wird dauerhaft entfernt. Das kann nicht rückgängig gemacht werden.",
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
         alert.addAction(UIAlertAction(title: "Löschen", style: .destructive) { [weak self] _ in
