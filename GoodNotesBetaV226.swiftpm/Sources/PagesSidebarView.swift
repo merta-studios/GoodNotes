@@ -137,7 +137,13 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             // ist, ist `refreshPagesSidebar` beim Öffnen die Single Source of Truth (inkl.
             // Modus-Sync `showingSearchPlaceholder = sidebarContentMode == .search`); der
             // V222-(#7d)-Refresh bei gleichem Wert bleibt für die SICHTBARE Leiste erhalten.
-            guard !isHidden else { return }
+            // V226 (#2a): Zusätzlich zur `isHidden`-Sperre (die erst im
+            // Abschluss-Completion der Schließen-Animation greift!) muss der
+            // SICHTBAR-KEINE-Transition-Fall vorliegen: Solange die Leiste noch
+            // einfährt oder gerade ausfährt (`frame.maxX < frame.width`), ist
+            // `refreshPagesSidebar`/`update()` die Single Source of Truth — ein
+            // zweiter Umlayout-Pass hier war das Restflackern beim Klick.
+            guard !isHidden, frame.width > 1, frame.maxX >= frame.width - 0.5 else { return }
             PagesDisplayMode.persisted = displayMode
             applySearchFilter()
             updateModeVisibility()
@@ -396,6 +402,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         searchInputField.returnKeyType = .search
         searchInputField.autocorrectionType = .no
         searchInputField.addTarget(self, action: #selector(searchFieldChanged(_:)), for: .editingChanged)
+        // V226 (#3): „Nach der Fertig-Taste … Tastatur ausblenden."
+        searchInputField.addTarget(self, action: #selector(searchFieldDoneTapped), for: .editingDidEndOnExit)
         searchGlassPill.addSubview(searchInputField)
         searchGlassPill.isHidden = true
         pagesBodyContainer.addSubview(searchGlassPill)
@@ -596,8 +604,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         pendingCenterPageIndex = mostVisiblePageIndex
         updateModeVisibility()
         setNeedsLayout()
-        layoutIfNeeded()
-        centerPageCard(at: mostVisiblePageIndex, animated: false)
+        // V226 (#2b): KEIN `layoutIfNeeded()`/`centerPageCard` mehr hier — der
+        // Centering-Block lief mit STALEN `pageSummaries` VOR dem
+        // `refreshPagesSidebar`-Pass von `setSidebarOpen` (Umlayout mit alter
+        // Rastergeometrie = Flackern/„Karten springen"). `update()` konsumiert
+        // `pendingCenterPageIndex` nach dem Refresh selbst (V222-7d).
     }
 
     func update(pages: [NotebookPage], revisions: [UInt64], activeIndex: Int,
@@ -777,6 +788,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
 
     @objc private func searchRowTapped(_ sender: UIControl) {
         onSelectPage?(sender.tag)
+    }
+
+    /// V226 (#3): „Fertig"-Taste → Tastatur ausblenden.
+    @objc private func searchFieldDoneTapped() {
+        searchInputField.resignFirstResponder()
     }
 
     @objc private func searchFieldChanged(_ sender: UITextField) {
@@ -1808,10 +1824,12 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let controlsY: CGFloat = selecting ? 0 : 8
         let visibleControlsH: CGFloat = selecting ? 0 : controlsH
         applyRestingRect(controlsRow, CGRect(x: pad, y: controlsY, width: normalRowW, height: controlsH))
-        // V225 (#2c): Glass-Pill (42 pt, exakt Hauptsuche) unter der „Darstellung"-Reihe.
+        // V225 (#2c) / V226 (#3): Glass-Pill (42 pt, exakt Hauptsuche) unter der
+        // „Darstellung"-Reihe — „ein Stück weiter nach unten" (Abstand 22 statt 6).
         let pillH: CGFloat = 42
-        let searchExtraH: CGFloat = showingSearchPlaceholder ? (pillH + 6) : 0
-        let pillFrame = CGRect(x: pad, y: controlsY + visibleControlsH + 6,
+        let pillGap: CGFloat = 22
+        let searchExtraH: CGFloat = showingSearchPlaceholder ? (pillH + pillGap) : 0
+        let pillFrame = CGRect(x: pad, y: controlsY + visibleControlsH + pillGap,
                                width: normalRowW, height: pillH)
         applyRestingRect(searchGlassPill, pillFrame)
         searchGlassView?.frame = searchGlassPill.bounds

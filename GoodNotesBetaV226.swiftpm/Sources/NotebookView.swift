@@ -522,6 +522,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let bar1TabsScrollView = ButtonScrollView()
     private var activeBar1TabID: UUID = UUID()
     private var bar1Tabs: [Bar1TabItem] = []
+    /// V226 (#5): Merkt sich, für WELCHEN Tab der Arbeits-Viewport zuletzt
+    /// angewendet wurde. `saveActiveBar1TabState` darf nur speichern, wenn der
+    /// View-Viewport wirklich dem aktiven Tab gehört (Boot-Clobber-Schutz).
+    private var appliedViewportTabID: UUID?
     private var bar1TabViews: [Bar1TabControl] = []
     private var bar1TabDividers: [UIView] = []
     private var bar1TabReorderRecognizer: UILongPressGestureRecognizer?
@@ -34218,23 +34222,19 @@ extension NotebookView: UITextViewDelegate {
         // (`deleteAxis != nil`); die rote Markierung (`deleteHighlightRect`) blendet sich
         // ab dem Limit progressiv mit `deleteProgress` ein.
         let isDeleting = outcome.deleteAxis != nil
-        var badgePt: CGPoint? = nil
-        if let delRect = outcome.deleteHighlightRect {
-            var pt = loc
-            if outcome.deleteAxis == .vertical {
-                let prevLineX = pageFrame.minX + delRect.minX * pageFrame.width
-                pt.x = max(prevLineX, pt.x)
-            } else if outcome.deleteAxis == .horizontal {
-                let prevLineY = pageFrame.minY + delRect.minY * pageFrame.height
-                pt.y = max(prevLineY, pt.y)
-            }
-            badgePt = pt
-        }
+        // V226 (#4a): „den kleinen Mülltonnen-Kreis erst einblenden, wenn ich
+        // die Spalte/Zeile wirklich lösche und nicht schon, wenn ich sie
+        // markiert habe" — Badge NUR bei `deleteAxis != nil` (Vorbei am
+        // Auslöse-Punkt), nicht schon in der Fade-Zone (`deleteHighlightRect`).
+        // V226 (#4b): „der kleine Kreis, den man überall hinziehen kann" — der
+        // Badge-Punkt folgt dem Finger UNRESTRINGIERT (KEIN Clamp mehr an die
+        // Markierungs-Spalte/-Zeile).
+        let badgePt: CGPoint? = isDeleting ? loc : nil
         if isDeleting != tableDeleteHapticActive {
             tableDeleteHapticActive = isDeleting
             if AppSettingsStore.shared.pencilProHapticsEnabled,
                #available(iOS 17.5, *) {
-                canvasFeedback.alignmentOccurred(at: badgePt ?? loc)
+                canvasFeedback.alignmentOccurred(at: loc)
             } else {
                 legacyFeedback.selectionChanged()
             }
@@ -39308,6 +39308,15 @@ extension NotebookView: UITextViewDelegate {
 
     private func saveActiveBar1TabState() {
         guard let idx = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }) else { return }
+        // V226 (#5): ROOT CAUSE „nach App-Neustart nie auf der alten Seite/Position/
+        // Zoom": `openDocument` rief `saveActiveBar1TabState()` auf, BEVOR der
+        // Viewport jemals auf den Tab angewendet wurde — der frische Initial-
+        // Viewport (Seite 0, Zoom 1, Pan .zero) überschrieb so den gespeicherten
+        // Tab-State in Speicher UND Disk, BEVOR `finishActivate`/`applyBar1TabState`
+        // ihn hätte wiederherstellen können (V225-B4 griff deshalb ins Leere).
+        // Gültig ist ein Save erst, wenn der Arbeits-Viewport WIRKLICH diesem Tab
+        // gehört (gesetzt am Ende von `applyBar1TabState`).
+        guard appliedViewportTabID == bar1Tabs[idx].id else { return }
         // V195 (#15) ROOT CAUSE of "tabs open ⇒ notebook comes back empty":
         // `pages` is only this document's real content when its page set was actually read from
         // disk. This function used to copy the working array into the tab and set
@@ -39605,6 +39614,9 @@ extension NotebookView: UITextViewDelegate {
                 self.syncFingerScrollViewGeometry()
             }
         }
+        // V226 (#5): Ab jetzt repräsentiert der Arbeits-Viewport DIESEN Tab —
+        // erst danach darf `saveActiveBar1TabState` den Zustand speichern.
+        appliedViewportTabID = item.id
     }
 
     /// V185 (#10): Instant, ZERO-animation tab switching:

@@ -108,7 +108,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // Sync-Status, Rate-Limit-Anzeige (Min-Countdown + Tages-Balken), Typewriter.
     private let chatSyncLabel = UILabel()
     private let chatHistoryScroll = UIScrollView()
-    private var chatMessageViews: [(container: UIView, label: UILabel, role: String)] = []
+    /// V226: Tupel mit Bild-Ansichten (#7f) und gerendertem Markdown (#7e).
+    private var chatMessageViews: [(container: UIView, label: UILabel?, role: String,
+                                    images: [UIImageView], markdown: MarkdownMessageView?)] = []
     private var chatHistory: [AIChatMessage] = []
     private var chatTypewriterTimer: Timer?
     private var chatTypewriterFullText = ""
@@ -792,9 +794,12 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             let backSideL: CGFloat = 30
             // V224 (#7): Sync-Status oben rechts neben dem Zurück-Button.
             chatSyncLabel.frame = CGRect(x: 46, y: 8, width: max(40, w - 46 - 46), height: 30)
-            // V218 (#9): „Chats"-Button direkt unter dem Zurück-Button.
+            // V218 (#9) / V226 (#7c): „auch oben wird der Verlauf unnötig
+            // geklippt" — der Chats/Menü-Button wandert NEBEN den Zurück-Button
+            // in die Kopfzeile (die Sync-Zeile daneben ist immer unsichtbar), damit
+            // der Verlauf bis knapp unter die Kopfzeile reichen kann.
             // V221 (#6): „Menü-Button quadratisch" — 30×30 wie alle anderen Knöpfe.
-            chatMenuButton.frame = CGRect(x: 8, y: 8 + backSideL + 8, width: 30, height: 30)
+            chatMenuButton.frame = CGRect(x: 8 + backSideL + 8, y: 8, width: 30, height: 30)
             // V218 (#9): „Wie kann ich dir helfen?" NUR beim KI-Assistenten.
             chatHelpLabel.frame = CGRect(x: 0, y: round(h * 0.5) - 20, width: w, height: 40)
             chatHelpLabel.isHidden = !chatAttachments.isEmpty || !chatMessageViews.isEmpty
@@ -815,21 +820,33 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                                              width: max(60, sendX - 8 - (8 + plusSide + 8)),
                                              height: chatInputH)
             // V224 (#7): Verlauf zwischen oberer Zeile und der Limit-Zeile.
-            let stackBottom = inputY - (chatAttachments.isEmpty ? 0 : (48 + 8))
+            let stackBottom = inputY - (chatAttachments.isEmpty ? 0 : (56 + 8))
             // V225 (#6h): „Balken direkt über Eingabe, ‚Nutzungslimits: X % übrig'
             // linksbündig" — Balken direkt an der Eingabe, Textzeile darüber, darüber
             // der Min-Countdown.
-            chatDailyBarBack.frame = CGRect(x: 8, y: stackBottom - 14, width: w - 16, height: 6)
+            // V226 (#7i): „mach den Nutzungslimit-Balken ein bisschen kürzer, nicht
+            // direkt an den Rand des Fensters" — 20 pt Einzug statt 8.
+            // V226 (#7j): „wenn das Fenster so klein ist, dann muss der
+            // Nutzungslimit-Balken vorübergehend ausgeblendet werden".
+            // V226 (#7b): „Verlauf wird über dem Nutzungslimit-Balken zu früh
+            // geklippt" — der Min-Countdown wandert in die Label-Zeile (die bei
+            // Blockade ausgeblendet wird), damit der Verlauf bis knapp an die
+            // Limit-Zeile heranreicht.
+            let tinyWindow = w < 260 || h < 220
+            let limitsSynced = AIChatService.shared.isSynced
+            chatDailyBarBack.frame = CGRect(x: 20, y: stackBottom - 14, width: w - 40, height: 6)
             chatDailyBarFill.frame = CGRect(x: 0, y: 0,
-                                            width: round(max(0, min(1, chatDayFraction)) * max(0, w - 16)),
+                                            width: round(max(0, min(1, chatDayFraction)) * max(0, w - 40)),
                                             height: 6)
             chatDailyLabel.frame = CGRect(x: 8, y: stackBottom - 34, width: w - 16, height: 18)
-            chatRateLabel.frame = CGRect(x: 8, y: stackBottom - 58, width: w - 16, height: 20)
-            // V225 (#6g): „Sidebar-Clipping am Rand beheben" — der Chats/Sidebar-Button
-            // (unter dem Zurück-Button, 46–76) überdeckte den Verlauf am linken Rand
-            // (Screenshot: „Du:" lief darunter). Verlauf beginnt UNTER dem Button.
-            chatHistoryScroll.frame = CGRect(x: 8, y: 84, width: w - 16,
-                                             height: max(30, stackBottom - 66 - 84))
+            chatRateLabel.frame = CGRect(x: 8, y: stackBottom - 34, width: w - 16, height: 18)
+            chatDailyBarBack.isHidden = !limitsSynced || tinyWindow
+            chatDailyLabel.isHidden = !limitsSynced || tinyWindow || !chatRateLabel.isHidden
+            // V226 (#7c): „auch oben wird der Verlauf unnötig geklippt" — Verlauf
+            // reicht jetzt von knapp unter der Kopfzeile (44) bis knapp über die
+            // Limit-Textzeile (stackBottom-38).
+            chatHistoryScroll.frame = CGRect(x: 8, y: 44, width: w - 16,
+                                             height: max(30, stackBottom - 38 - 44))
             layoutChatMessages()
             // V225 (#6c): Fehler-Frame mittig über das GESAMTE Fenster (wenig Abstand).
             let errW = max(80, w - 40)
@@ -841,15 +858,17 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             chatErrorIcon.frame = CGRect(x: 14, y: round((errH - 22) * 0.5), width: 22, height: 22)
             chatErrorLabel.frame = CGRect(x: 14 + 22 + 8, y: 14,
                                           width: errW - 56, height: errTextH)
-            let chipsH: CGFloat = chatAttachments.isEmpty ? 0 : (48 + 8)
+            // V226 (#7g): „die Bilder sollen größer sein, ein kleines Stück größer" —
+            // 52×52 (statt 44×44), Abstand 62; rotes Entfernen-Kreuz 24×24.
+            let chipsH: CGFloat = chatAttachments.isEmpty ? 0 : (56 + 8)
             chatAttachmentsBar.frame = CGRect(x: 8, y: inputY - chipsH,
                                               width: w - 16, height: chipsH)
             chatAttachmentsBar.isHidden = chatAttachments.isEmpty
             for (i, chip) in chatChipViews.enumerated() {
-                chip.frame = CGRect(x: CGFloat(i) * 58, y: 4, width: 44, height: 44)
+                chip.frame = CGRect(x: CGFloat(i) * 62, y: 3, width: 52, height: 52)
                 if i < chatChipCloseButtons.count {
-                    chatChipCloseButtons[i].frame = CGRect(x: CGFloat(i) * 58 + 30, y: -2,
-                                                           width: 22, height: 22)
+                    chatChipCloseButtons[i].frame = CGRect(x: CGFloat(i) * 62 + 34, y: -3,
+                                                           width: 24, height: 24)
                 }
             }
             // V219 (#5): Sidebar = Slide + Fade (Alpha/Transform steuert
@@ -1207,18 +1226,16 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             let close = UIButton(type: .system)
             // V216 (G3): Abschluss-Badge — „Rotes Kreuz, weiße Füllung, roter
             // Hintergrund": weißer Kreis + rotes Kreuz auf rotem Ring/Platte.
+            // V226 (#7g): „roten Hintergrund haben und weiß sein und kein Schatten".
             close.setImage(UIImage(systemName: "xmark",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)),
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)),
                 for: .normal)
-            close.tintColor = UIColor.systemRed
-            close.backgroundColor = UIColor.white
-            close.layer.cornerRadius = 11
-            close.layer.borderWidth = 1
-            close.layer.borderColor = UIColor.systemRed.cgColor
-            close.layer.shadowColor = UIColor.systemRed.cgColor
-            close.layer.shadowOpacity = 0.9
-            close.layer.shadowRadius = 3
-            close.layer.shadowOffset = CGSize(width: 0, height: 0)
+            close.tintColor = UIColor.white
+            close.backgroundColor = UIColor.systemRed
+            close.layer.cornerRadius = 12
+            close.layer.borderWidth = 0
+            close.layer.borderColor = nil
+            close.layer.shadowOpacity = 0
             close.tag = index
             close.addTarget(self, action: #selector(chatChipCloseTapped(_:)), for: .touchUpInside)
             chatAttachmentsBar.addSubview(close)
@@ -1266,6 +1283,11 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     func textViewDidChange(_ textView: UITextView) {
+        // V226 (#7k): „die maximalen Zeichen pro Nachricht stelle dort auch was
+        // Realistisches ein" — Eingaben werden auf 4000 Zeichen begrenzt.
+        if let t = textView.text, t.count > 4000 {
+            textView.text = String(t.prefix(4000))
+        }
         guard textView === chatInputTextView else { return }
         // V216 (G3): Box wächst mit den Zeilen bis zur halben Fensterhöhe, darüber
         // scrollt sie intern; kein Platzhalter mehr (zentrale Hilfe-Zeile stattdessen).
@@ -1310,9 +1332,15 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             return
         }
         chatSendInFlight = true
-        appendChatMessage(role: "user", text: text)
-        chatHistory.append(AIChatMessage(role: "user", content: text))
+        // V226 (#7f): Bildanhänge MIT senden (JPEG, max. 5 — das Vision-Modell
+        // unterstützt nur eine begrenzte Zahl Bilder pro Anfrage).
+        let sentImages = Array(chatAttachments.prefix(5))
+        let imageData: [Data] = sentImages.compactMap { $0.jpegData(compressionQuality: 0.82) }
+        appendChatMessage(role: "user", text: text, images: sentImages)
+        chatHistory.append(AIChatMessage(role: "user", content: text, images: imageData))
         chatInputTextView.text = ""
+        chatAttachments.removeAll()
+        refreshChatAttachments()
         textViewDidChange(chatInputTextView)
         refreshChatChrome()
         // V225 (#6i): 3 animierte Punkte + Status-Text an der KI-Position.
@@ -1324,8 +1352,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             switch outcome {
             case .success(let answer):
                 self.chatHistory.append(AIChatMessage(role: "assistant", content: answer))
-                let answerLabel = self.appendChatMessage(role: "assistant", text: "")
-                self.startTypewriter(answer, into: answerLabel)
+                // V226 (#7e/#8): Markdown GERENDERT + „magischer" Kreis-Reveal
+                // (kein Typewriter mehr).
+                self.appendAIAnswer(answer)
             case .failure(let error):
                 // V225 (#6c): Fehler NUR noch als Text im roten Frame mittig über dem
                 // Fenster (keine Inline-Warnung in der Nachricht, kein Emoji).
@@ -1341,7 +1370,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// V225 (#6c): „User rechts in grauem max. abgerundetem Frame; KI links nur Text;
     /// seitlich Abstand" — KEINE „Du:"-/„KI:"-Präfixe mehr (Position zeigt die Rolle).
     @discardableResult
-    private func appendChatMessage(role: String, text: String) -> UILabel {
+    private func appendChatMessage(role: String, text: String,
+                                   images: [UIImage] = []) -> UILabel {
         let container = UIView()
         let isUser = role == "user"
         container.backgroundColor = isUser
@@ -1354,15 +1384,54 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         label.textColor = .white
         label.text = text
         container.addSubview(label)
+        // V226 (#7f): gesendete Bildanhänge als Vorschau in der Nutzer-Nachricht.
+        var imageViews: [UIImageView] = []
+        for img in images {
+            let iv = UIImageView(image: img)
+            iv.contentMode = .scaleAspectFill
+            iv.clipsToBounds = true
+            iv.layer.cornerRadius = 8
+            container.addSubview(iv)
+            imageViews.append(iv)
+        }
         chatHistoryScroll.addSubview(container)
-        chatMessageViews.append((container, label, role))
+        chatMessageViews.append((container, label, role, imageViews, nil))
         layoutChatMessages()
-        // zum neuesten Inhalt scrollen
+        // V226 (#7a): „sobald ich meine Nachricht absende, soll sie so weit
+        // hochrücken, dass sie ganz oben ist, also dass man sie auch sieht" —
+        // gesendete Nachrichten scrollen an die OBERKANTE des Verlaufs.
+        if isUser {
+            let targetY = max(0, container.frame.minY - 8)
+            chatHistoryScroll.setContentOffset(CGPoint(x: 0, y: targetY), animated: true)
+        } else {
+            // zum neuesten Inhalt scrollen
+            let bottom = chatHistoryScroll.contentSize.height - chatHistoryScroll.bounds.height
+            if bottom > 0 {
+                chatHistoryScroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: true)
+            }
+        }
+        return label
+    }
+
+    /// V226 (#7e/#8): KI-Antwort als GERENDERTES Markdown — „die Antwort kommt
+    /// mit einem Sprung, aber magisch eingeblendet": Kreismaske von oben links
+    /// wachsend bis zur Ecke unten rechts, weicher langer Verlauf zur Transparenz.
+    private func appendAIAnswer(_ markdown: String) {
+        let container = UIView()
+        container.backgroundColor = .clear
+        let mdView = MarkdownMessageView(markdown: markdown)
+        mdView.onOpenLink = { url in
+            UIApplication.shared.open(url)
+        }
+        container.addSubview(mdView)
+        chatHistoryScroll.addSubview(container)
+        chatMessageViews.append((container, nil, "assistant", [], mdView))
+        layoutChatMessages()
         let bottom = chatHistoryScroll.contentSize.height - chatHistoryScroll.bounds.height
         if bottom > 0 {
             chatHistoryScroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: true)
         }
-        return label
+        mdView.playReveal()
     }
 
     private func removeChatMessage(_ label: UILabel) {
@@ -1448,24 +1517,41 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         let w = scrollW - 16
         var y: CGFloat = 8
         for entry in chatMessageViews {
+            // V226 (#7e): gerenderte Markdown-Antworten (Blöcke + Tabellen + Mathe).
+            if let md = entry.markdown {
+                let mh = md.preferredHeight(for: w) + 10
+                entry.container.frame = CGRect(x: 8, y: y, width: w, height: mh)
+                md.frame = CGRect(x: 0, y: 5, width: w, height: max(1, mh - 10))
+                y += mh + 8
+                continue
+            }
+            guard let label = entry.label else { continue }
             let isUser = entry.role == "user"
             let maxBubbleW = floor(w * 0.82)
-            let size = entry.label.sizeThatFits(
+            // V226 (#7f): Bild-Vorschauen über dem Text in der Nutzer-Blase.
+            let thumbsH: CGFloat = entry.images.isEmpty ? 0 : 52 + 8
+            let size = label.sizeThatFits(
                 CGSize(width: (isUser ? maxBubbleW - 24 : w), height: .greatestFiniteMagnitude))
             if isUser {
                 let bubbleW = min(maxBubbleW, ceil(size.width) + 24)
-                let h = ceil(size.height) + 18
+                let h = ceil(size.height) + 18 + thumbsH
                 entry.container.frame = CGRect(x: scrollW - 8 - bubbleW, y: y,
                                                width: bubbleW, height: h)
                 // „max. abgerundet" — volle Kapsel-Rundung.
                 entry.container.layer.cornerRadius = h / 2
-                entry.label.frame = CGRect(x: 12, y: 9, width: bubbleW - 24, height: h - 18)
+                label.frame = CGRect(x: 12, y: 9 + thumbsH,
+                                     width: bubbleW - 24, height: h - 18 - thumbsH)
+                var tx: CGFloat = 12
+                for iv in entry.images {
+                    iv.frame = CGRect(x: tx, y: 9, width: 52, height: 52)
+                    tx += 52 + 6
+                }
                 y += h + 8
             } else {
                 let h = ceil(size.height) + 10
                 entry.container.frame = CGRect(x: 8, y: y, width: w, height: h)
                 entry.container.layer.cornerRadius = 0
-                entry.label.frame = CGRect(x: 0, y: 5, width: w, height: h - 10)
+                label.frame = CGRect(x: 0, y: 5, width: w, height: h - 10)
                 y += h + 8
             }
         }
@@ -1482,36 +1568,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatHistoryScroll.contentSize = CGSize(width: scrollW, height: max(y + 8, 1))
     }
 
-    /// 7e/7g: Antwort buchstabenweise mit unregelmäßigen Pausen (12–48 ms).
-    private func startTypewriter(_ full: String, into label: UILabel) {
-        chatTypewriterTimer?.invalidate()
-        chatTypewriterFullText = full
-        chatTypewriterIndex = 0
-        chatTypewriterLabel = label
-        label.text = ""
-        scheduleTypewriterTick()
-    }
-
-    private func scheduleTypewriterTick() {
-        chatTypewriterTimer?.invalidate()
-        let delay = Double.random(in: 0.012...0.048)
-        chatTypewriterTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) {
-            [weak self] _ in
-            guard let self else { return }
-            let full = self.chatTypewriterFullText
-            guard self.chatTypewriterIndex < full.count else {
-                self.chatTypewriterTimer = nil
-                self.chatTypewriterLabel = nil
-                self.layoutChatMessages()
-                return
-            }
-            let idx = full.index(full.startIndex, offsetBy: self.chatTypewriterIndex)
-            self.chatTypewriterLabel?.text = String(full[...idx])
-            self.chatTypewriterIndex += 1
-            self.layoutChatMessages()
-            self.scheduleTypewriterTick()
-        }
-    }
+    // V226 (#8): Der Typewriter (7e/7g) ist durch den magischen Kreis-Reveal
+    // (MarkdownMessageView.playReveal) ersetzt — die Antwort ist mit einem
+    // Sprung da und wird maskiert eingeblendet.
 
     /// 7b/7d/7f/7g: Senden-Knopf, Sync-Status, Countdown, Tageslimit.
     private func refreshChatChrome() {
@@ -1542,7 +1601,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatDailyBarBack.isHidden = !synced
         chatDailyLabel.isHidden = !synced
         chatDayFraction = CGFloat(service.dayRemainingFraction)
-        chatDailyLabel.text = "Nutzungslimits: \(service.dayRemainingPercent) % übrig"
+        // V226 (#7d): „bei Nutzungslimit da steht Nutzungslimits … Mach es zur
+        // Einzahl." — V226 (#7h): „Prozentwert … eine Kommastelle".
+        chatDailyLabel.text = String(format: "Nutzungslimit: %.1f %% übrig",
+                                     service.dayRemainingFraction * 100)
         setNeedsLayout()
     }
 

@@ -7,13 +7,16 @@ import Foundation
 // Keys (pro Key das meist-verbrauchte Metrum) und Neustart-Neuer-Tag-Check.
 // Harte Regeln aus dem Auftrag:
 //  * Chatverläufe werden NICHT gespeichert (kein UserDefaults, kein File).
-//  * Bilder werden NOCH nicht gesendet.
-//  * Antworten kommen als Markdown-Text (Anzeige roh, Rendering später).
+//  * V226 (#7f): Bilder werden JETZT gesendet (Groq-Vision-Modell, base64).
+//  * V226 (#7e): Antworten werden als Markdown GERICHERT.
 
 /// Eine Chat-Nachricht im OpenAI-kompatiblen Format.
 struct AIChatMessage {
     let role: String // "system" | "user" | "assistant"
     let content: String
+    /// V226 (#7f): optionale Bildanhänge (JPEG-Daten) — werden als
+    /// `image_url`-data-URLs an das Vision-Modell gesendet.
+    var images: [Data] = []
 }
 
 /// Die vier Rate-Limits eines Keys (aus den Groq-Response-Headern).
@@ -86,6 +89,11 @@ final class AIChatService {
     // dient nur dem Mini-Probe-Request zum Auslesen der Limits.
     static let model = "openai/gpt-oss-120b"
     static let probeModel = "openai/gpt-oss-20b"
+    /// V226 (#7f): „das Grok-Vision-Modell" — Groq-Vision-Modell für Anfragen MIT
+    /// Bildanhängen. Stand 12/2026: llama-4-scout (07/2026) und qwen3.6-27b (09/2026)
+    /// sind abgeschaltet; der empfohlene Multimodal-Nachfolger ist `qwen/qwen3.8-27b`
+    /// (Bild + Text, 131k Kontext). gpt-oss-120b liest KEINE Bilder.
+    static let visionModel = "qwen/qwen3.8-27b"
 
     /// V224 (#7e): Personality-Prompt KURZ — Schulassistent, einfach/kurz, bei
     /// Verständnisbedarf ausführlich, App = Fanmade-Projekt, Antworten in Markdown.
@@ -202,8 +210,13 @@ final class AIChatService {
                     role: "system",
                     content: "Hinweis: Der vorherige Aufruf schlug fehl: \(err)"))
             }
-            self.performChatRequest(keyName: keyName, keyValue: keyValue, model: Self.model,
-                                    messages: messages, maxTokens: 2048) { outcome in
+            // V226 (#7f): enthält der Verlauf Bilder → Vision-Modell, sonst Text-Modell.
+            let useVision = history.contains { !$0.images.isEmpty }
+            // V226 (#7k): „die maximalen Zeichen pro Nachricht … was Realistisches" —
+            // 4096 Output-Tokens statt 2048 (Antworten laufen nicht mehr mittendrin ab).
+            self.performChatRequest(keyName: keyName, keyValue: keyValue,
+                                    model: useVision ? Self.visionModel : Self.model,
+                                    messages: messages, maxTokens: 4096) { outcome in
                 DispatchQueue.main.async {
                     switch outcome {
                     case .success(let response):
@@ -254,15 +267,33 @@ final class AIChatService {
         request.timeoutInterval = 60
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(keyValue)", forHTTPHeaderField: "Authorization")
-        let payload: [String: Any] = [
+        // V226 (#7f): Messages MIT Bildern werden als Content-ARRAY gesendet
+        // (OpenAI-kompatibel): text-Teil + `image_url` mit JPEG-data-URL.
+        let msgPayload: [[String: Any]] = messages.map { m in
+            if m.images.isEmpty {
+                return ["role": m.role, "content": m.content]
+            }
+            var parts: [[String: Any]] = [["type": "text", "text": m.content]]
+            for data in m.images {
+                parts.append([
+                    "type": "image_url",
+                    "image_url": ["url": "data:image/jpeg;base64," + data.base64EncodedString()]
+                ])
+            }
+            return ["role": m.role, "content": parts]
+        }
+        var payload: [String: Any] = [
             "model": model,
-            "messages": messages.map { ["role": $0.role, "content": $0.content] },
+            "messages": msgPayload,
             "temperature": 0.6,
-            // V225 (#6b): gpt-oss ist ein Reasoning-Modell — „low" hält die
-            // Denk-Phase kurz, damit sie nicht gegen max_tokens läuft.
-            "reasoning_effort": "low",
             "max_tokens": maxTokens,
         ]
+        // V225 (#6b): gpt-oss ist ein Reasoning-Modell — „low" hält die
+        // Denk-Phase kurz, damit sie nicht gegen max_tokens läuft.
+        // (Nur für gpt-oss — andere Modelle kennen das Feld nicht.)
+        if model.hasPrefix("openai/gpt-oss") {
+            payload["reasoning_effort"] = "low"
+        }
         request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
         let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in

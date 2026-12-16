@@ -50,6 +50,7 @@ final class TrashWindowView: UIView {
     private var trashActionBubble: AccessoryBubble?
     private var trashActionPanel: TrashActionBubblePanel?
     private var trashActionCatcher: UIView?
+    private weak var trashActionSource: UIView?
     private var trashLoadingWork: DispatchWorkItem?
     private var trashLoadingWindow: LoadingStatusWindowView?
 
@@ -456,18 +457,20 @@ final class TrashWindowView: UIView {
         panel.onMove = { [weak self] in self?.presentMoveModal(ids: ids) }
         panel.onPurge = { [weak self] in self?.confirmPurge(ids: ids) }
         panel.onBubbleDismiss = { [weak self] in self?.closeActionBubble(animated: true) }
-        panel.loadViewIfNeeded()
-        panel.view.autoresizingMask = []
-        if let owner = window?.rootViewController {
-            owner.addChild(panel)
-            panel.didMove(toParent: owner)
-        }
+        panel.onBubbleSizeChange = { [weak self] in self?.layoutActionBubble(animated: true) }
 
         let bubble = AccessoryBubble(frame: .zero)
+        // V226 (#1): Bubble-Choreografie 1:1 aus `showPenPanel` — KEIN
+        // VC-Containment mehr (das Panel ist ein reines UIView), erst
+        // Anchor/Transform-Reset, dann Inhalt, dann Layout bei Identity.
+        bubble.layer.removeAllAnimations()
+        bubble.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        bubble.transform = .identity
         bubble.clipsContentToBody = true
         bubble.isUserInteractionEnabled = true
         bubble.contentView.contentInsetAdjustmentBehavior = .never
-        bubble.contentView.addSubview(panel.view)
+        bubble.contentView.contentOffset = .zero
+        bubble.contentView.addSubview(panel)
 
         let catcher = UIView(frame: bounds)
         catcher.backgroundColor = .clear
@@ -480,7 +483,10 @@ final class TrashWindowView: UIView {
         trashActionBubble = bubble
         trashActionPanel = panel
         trashActionCatcher = catcher
+        trashActionSource = source
 
+        // V226 (#1): V89-Reihenfolge — Layout bei Identity-Transform, DANN
+        // Zeiger-Anker pinnen, DANN Intro-Scale (NaN-anchorPoint-Crashfamilie).
         layoutActionBubble(from: source, animated: false)
         bubble.pinAnimationToPointer()
         bubble.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
@@ -495,11 +501,21 @@ final class TrashWindowView: UIView {
 
     /// Zeiger-Logik exakt aus `layoutPenPanel` (.top/.bottom-Zweig): Blase bevorzugt
     /// ÜBER der Karte (pointer .bottom), sonst darunter; X mittig über dem Anker.
+    private func layoutActionBubble(animated: Bool) {
+        guard let source = trashActionSource else { return }
+        layoutActionBubble(from: source, animated: animated)
+    }
+
     private func layoutActionBubble(from source: UIView, animated: Bool) {
         guard let bubble = trashActionBubble, let panel = trashActionPanel else { return }
+        // V226 (#1): Ohne gültige, finite Bounds niemals anpinnen/layouen —
+        // NaN-Bounds führen in der Anchor-Logik zum CALayerInvalidGeometry-Crash.
+        guard bounds.width > 40, bounds.height > 40,
+              bounds.width.isFinite, bounds.height.isFinite,
+              source.bounds.width > 0 else { return }
         let anchor = source.convert(source.bounds, to: self)
-        let width = min(panel.preferredContentSize.width + 8, bounds.width - 24)
-        let desiredHeight = panel.preferredContentSize.height + 12 + 4
+        let width = min(panel.panelPreferredSize.width + 8, bounds.width - 24)
+        let desiredHeight = panel.panelPreferredSize.height + 12 + 4
         let minY = max(12, safeAreaInsets.top + 5)
         let bottomLimit = bounds.height - safeAreaInsets.bottom - 12
         let spaceBelow = max(0, bottomLimit - (anchor.maxY + 9))
@@ -524,7 +540,7 @@ final class TrashWindowView: UIView {
         let bodyHeight = max(1, height - 12)
         let padX: CGFloat = 4
         let panelWidth = max(1, width - 2 * padX)
-        let panelHeight = panel.preferredContentSize.height
+        let panelHeight = panel.panelPreferredSize.height
         let panelFrame = CGRect(x: padX, y: 0, width: panelWidth, height: panelHeight)
         let contentNeededH = panelHeight + 4
         let allowScroll = contentNeededH > bodyHeight + 1
@@ -538,9 +554,9 @@ final class TrashWindowView: UIView {
             if !allowScroll && bubble.contentView.contentOffset.y != 0 {
                 bubble.contentView.contentOffset = .zero
             }
-            panel.view.frame = panelFrame
+            panel.frame = panelFrame
             bubble.layoutIfNeeded()
-            panel.view.layoutIfNeeded()
+            panel.layoutIfNeeded()
         }
         if animated {
             UIView.animate(withDuration: 0.24, delay: 0,
@@ -566,9 +582,7 @@ final class TrashWindowView: UIView {
         guard let bubble else { return }
         let finish = {
             bubble.removeFromSuperview()
-            panel?.willMove(toParent: nil)
-            panel?.view.removeFromSuperview()
-            panel?.removeFromParent()
+            panel?.removeFromSuperview()
         }
         if animated {
             UIView.animate(withDuration: 0.18, delay: 0,
@@ -1113,12 +1127,19 @@ final class TrashItemCard: UIControl {
 /// Gruppen-Ecken per maskedCorners, Haarlinien-Trenner `AppTheme.border`,
 /// 10 pt Gruppenlücken, pad 14, y0 = 12), destruktiv in systemRed.
 /// Präsentiert in `AccessoryBubble` mit Zeiger zur Karte (siehe `showActionPopup`).
-final class TrashActionBubblePanel: UIViewController, BubbleHostedPanel {
+final class TrashActionBubblePanel: UIView, BubbleHostedPanel {
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?
     var onRestore: (() -> Void)?
     var onMove: (() -> Void)?
     var onPurge: (() -> Void)?
+    /// V226 (#1): Ersatz für `UIViewController.preferredContentSize` — das Panel
+    /// ist jetzt ein REINES UIView. Das VC-Containment (`addChild`/`didMove`/
+    /// `removeFromParent`) war neu in V225 und hat beim Tippen auf Einträge die
+    /// App zum Absturz gebracht; die bewährten Blasen (`showPenPanel`-Familie,
+    /// `MoreTemplatesOverlayView`) arbeiten mit reinen Views bzw. ganz ohne
+    /// Kind-View-Controller.
+    var panelPreferredSize = CGSize(width: 286, height: 82)
 
     private let showsMove: Bool
     private let scrollView = BubbleScrollView()
@@ -1129,13 +1150,23 @@ final class TrashActionBubblePanel: UIViewController, BubbleHostedPanel {
 
     init(ids: [UUID], showsMove: Bool) {
         self.showsMove = showsMove
-        super.init(nibName: nil, bundle: nil)
+        super.init(frame: .zero)
         let rowH: CGFloat = 46
         let rows = showsMove ? 3 : 2
         let divs = showsMove ? 1 : 0
         // Zeilen (46) + Haarlinien (1) + Gruppenlücke (10) + Rand oben/unten (24).
         let idealH = rowH * CGFloat(rows) + CGFloat(divs) + 10 + 24
-        preferredContentSize = CGSize(width: 286, height: idealH)
+        panelPreferredSize = CGSize(width: 286, height: idealH)
+        backgroundColor = .clear
+
+        scrollView.backgroundColor = .clear
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.alwaysBounceVertical = false
+        scrollView.delaysContentTouches = false
+        scrollView.canCancelContentTouches = true
+        addSubview(scrollView)
+
+        buildRows()
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(ids:showsMove:)") }
@@ -1151,17 +1182,7 @@ final class TrashActionBubblePanel: UIViewController, BubbleHostedPanel {
             .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
     }
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .clear
-
-        scrollView.backgroundColor = .clear
-        scrollView.showsHorizontalScrollIndicator = false
-        scrollView.alwaysBounceVertical = false
-        scrollView.delaysContentTouches = false
-        scrollView.canCancelContentTouches = true
-        view.addSubview(scrollView)
-
+    private func buildRows() {
         struct RowSpec {
             let title: String
             let icon: UIImage?
@@ -1230,13 +1251,13 @@ final class TrashActionBubblePanel: UIViewController, BubbleHostedPanel {
         }
     }
 
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        let w = view.bounds.width
-        let h = view.bounds.height
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        let h = bounds.height
         guard w > 1, h > 1 else { return }
 
-        scrollView.frame = view.bounds
+        scrollView.frame = bounds
         let pad: CGFloat = 14
         let listW = max(120, w - pad * 2)
         let rowH: CGFloat = 46
@@ -1264,7 +1285,9 @@ final class TrashActionBubblePanel: UIViewController, BubbleHostedPanel {
     @objc private func rowTapped(_ sender: RoundedActionButton) {
         let idx = sender.tag - 100
         let action: () -> Void = rowActions.indices.contains(idx) ? rowActions[idx] : {}
-        PopoverChrome.dismiss(self)
+        // V226 (#1): Schließen über den Callback (kein `PopoverChrome.dismiss(self)` —
+        // das Panel ist kein UIViewController mehr).
+        onBubbleDismiss?()
         action()
     }
 }
