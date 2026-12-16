@@ -1,0 +1,764 @@
+import UIKit
+
+// V226 (#7e/#8): Nativer Markdown-Renderer für KI-Antworten — „Markdown rendern
+// (Tabellen, Listen, Mathematik, alles … richtig)\": Überschriften, Absätze,
+// fett/kursiv/durchgestrichen/Inline-Code, Links, Aufzählungs-/Nummernlisten
+// (verschachtelt), Tabellen, Code-Blöcke, Zitate, Trennlinien und eine
+// TeX-Mathe-Subset (frac, sqrt, Hoch-/Tiefstellen, griechische Buchstaben,
+// Summen/Integrale, gängige Operatoren). Zusätzlich der „magische\" Reveal:
+// eine Kreismaske von oben links wachsend bis zur Ecke unten rechts (#8).
+
+// MARK: - Mathe-Typesetter (TeX-Subset → NSAttributedString)
+
+enum MathTypesetter {
+    /// Bekannte Symbole (TeX → Unicode).
+    private static let symbols: [String: String] = [
+        "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε",
+        "zeta": "ζ", "eta": "η", "theta": "θ", "iota": "ι", "kappa": "κ",
+        "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ", "pi": "π", "rho": "ρ",
+        "sigma": "σ", "tau": "τ", "upsilon": "υ", "phi": "φ", "chi": "χ",
+        "psi": "ψ", "omega": "ω",
+        "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ",
+        "Pi": "Π", "Sigma": "Σ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω",
+        "times": "×", "div": "÷", "pm": "±", "mp": "∓", "cdot": "·",
+        "le": "≤", "leq": "≤", "ge": "≥", "geq": "≥", "ne": "≠", "neq": "≠",
+        "approx": "≈", "equiv": "≡", "sim": "∼", "propto": "∝",
+        "infty": "∞", "to": "→", "rightarrow": "→", "leftarrow": "←",
+        "Rightarrow": "⇒", "Leftrightarrow": "⇔", "mapsto": "↦",
+        "in": "∈", "notin": "∉", "subset": "⊂", "subseteq": "⊆",
+        "cup": "∪", "cap": "∩", "emptyset": "∅", "forall": "∀", "exists": "∃",
+        "sum": "∑", "prod": "∏", "int": "∫", "oint": "∮",
+        "degree": "°", "ldots": "…", "cdots": "⋯", "dots": "…",
+        "angle": "∠", "perp": "⊥", "parallel": "∥", "partial": "∂",
+        "nabla": "∇", "Re": "ℜ", "Im": "ℑ", "aleph": "ℵ",
+        "quad": " ", "qquad": "  ", " ", " ", ",", ", ", ";": ";",
+        "lvert": "|", "rvert": "|", "lVert": "‖", "rVert": "‖",
+        "langle": "⟨", "rangle": "⟩", "lfloor": "⌊", "rfloor": "⌋",
+        "ell": "ℓ", "hbar": "ℏ", "circ": "∘", "star": "⋆", "ast": "∗",
+        "oplus": "⊕", "ominus": "⊖", "otimes": "⊗",
+        "prime": "′", "dagger": "†", "S": "§", "%": "%", "&": "&",
+        "backslash": "\\", "{": "{", "}": "}",
+    ]
+
+    /// Serifen-Standardschrift (kursiv für Variablen, aufrecht für Ziffern).
+    private static func serif(_ size: CGFloat, italic: Bool) -> UIFont {
+        let names = italic
+            ? ["TimesNewRomanPS-ItalicMT", "TimesNewRoman-Italic", "Times-Italic"]
+            : ["TimesNewRomanPSMT", "TimesNewRoman", "Times-Roman"]
+        for n in names {
+            if let f = UIFont(name: n, size: size) { return f }
+        }
+        return italic ? UIFont.italicSystemFont(ofSize: size) : UIFont.systemFont(ofSize: size)
+    }
+
+    /// Rendert eine TeX-Teilmenge als Attributed String (Inline, eine Zeile).
+    static func render(_ tex: String, size: CGFloat, color: UIColor) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        append(tex, size: size, color: color, into: out)
+        return out
+    }
+
+    // Zeichenweises Parsen mit Positionsindex.
+    private static func append(_ s: String, size: CGFloat, color: UIColor,
+                               into out: NSMutableAttributedString) {
+        var i = s.startIndex
+        func peek() -> Character? { i < s.endIndex ? s[i] : nil }
+        func advance() { i = s.index(after: i) }
+        /// Liest `{...}`-Gruppe (balance-aware) ODER ein Einzelzeichen.
+        func readGroup() -> String {
+            guard let c = peek() else { return "" }
+            if c != "{" {
+                advance()
+                return String(c)
+            }
+            var depth = 0
+            var res = ""
+            while let ch = peek() {
+                if ch == "{" { depth += 1 }
+                if ch == "}" {
+                    depth -= 1
+                    if depth == 0 { advance(); break }
+                }
+                if depth > 0 { res.append(ch) }
+                advance()
+            }
+            return res
+        }
+        func run(_ text: String, _ font: UIFont) {
+            out.append(NSAttributedString(string: text, attributes: [
+                .font: font, .foregroundColor: color
+            ]))
+        }
+
+        while let c = peek() {
+            switch c {
+            case "\\":
+                advance()
+                var cmd = ""
+                while let ch = peek(), ch.isLetter {
+                    cmd.append(ch)
+                    advance()
+                }
+                if cmd.isEmpty {
+                    // Escaped literal (\{, \%, \$ …)
+                    if let ch = peek() { run(String(ch), serif(size, italic: false)); advance() }
+                    continue
+                }
+                switch cmd {
+                case "frac", "dfrac", "tfrac":
+                    let num = readGroup()
+                    let den = readGroup()
+                    let frac = makeFractionImage(
+                        numerator: render(num, size: size * 0.92, color: color),
+                        denominator: render(den, size: size * 0.92, color: color),
+                        fontSize: size)
+                    out.append(NSAttributedString(attachment: frac))
+                case "sqrt":
+                    let arg = readGroup()
+                    let img = makeSqrtImage(content: render(arg, size: size * 0.95, color: color),
+                                            fontSize: size)
+                    out.append(NSAttributedString(attachment: img))
+                case "text", "mathrm", "operatorname":
+                    let arg = readGroup()
+                    run(arg, serif(size, italic: false))
+                case "left", "right":
+                    if let ch = peek() {
+                        run(String(ch == "(" || ch == ")" || ch == "[" || ch == "]" || ch == "{" || ch == "}" ? ch : " "),
+                            serif(size * 1.15, italic: false))
+                        advance()
+                    }
+                default:
+                    if let sym = symbols[cmd] {
+                        let big = ["sum", "prod", "int", "oint"].contains(cmd)
+                        run(sym, serif(big ? size * 1.5 : size, italic: false))
+                    } else {
+                        run("\\" + cmd, serif(size, italic: false))
+                    }
+                }
+            case "^", "_":
+                advance()
+                let arg = readGroup()
+                let sub = render(arg, size: size * 0.7, color: color)
+                let m = NSMutableAttributedString(attributedString: sub)
+                m.addAttribute(.baselineOffset,
+                               value: c == "^" ? size * 0.32 : -size * 0.18,
+                               range: NSRange(location: 0, length: m.length))
+                out.append(m)
+            case " ", "\t":
+                run(" ", serif(size, italic: false))
+                advance()
+            default:
+                if c.isNumber || "+-=<>()[]{},.;:!?/|*·…".contains(c) {
+                    run(String(c), serif(size, italic: false))
+                } else {
+                    run(String(c), serif(size, italic: true))
+                }
+                advance()
+            }
+        }
+    }
+
+    // MARK: - Bild-Attachments (Bruch, Wurzel)
+
+    private static func makeFractionImage(numerator: NSAttributedString,
+                                          denominator: NSAttributedString,
+                                          fontSize: CGFloat) -> NSTextAttachment {
+        let pad: CGFloat = 3
+        let numW = ceil(numerator.size().width)
+        let denW = ceil(denominator.size().width)
+        let numH = ceil(numerator.size().height)
+        let denH = ceil(denominator.size().height)
+        let barH: CGFloat = max(1, fontSize * 0.055)
+        let w = max(numW, denW) + pad * 2
+        let h = numH + barH + denH + pad * 2
+        let img = UIGraphicsImageRenderer(size: CGSize(width: w, height: h)).image { _ in
+            UIColor.clear.setFill()
+            let numRect = CGRect(x: (w - numW) / 2, y: pad, width: numW, height: numH)
+            numerator.draw(in: numRect)
+            UIColor(white: 1, alpha: 1).setFill()
+            let barY = pad + numH + barH / 2
+            UIBezierPath(rect: CGRect(x: pad, y: barY - barH / 2,
+                                      width: w - pad * 2, height: barH)).fill()
+            let denRect = CGRect(x: (w - denW) / 2, y: pad + numH + barH, width: denW, height: denH)
+            denominator.draw(in: denRect)
+        }
+        let att = NSTextAttachment()
+        att.image = img
+        att.bounds = CGRect(x: 0, y: -fontSize * 0.08, width: w, height: h)
+        return att
+    }
+
+    private static func makeSqrtImage(content: NSAttributedString,
+                                      fontSize: CGFloat) -> NSTextAttachment {
+        let pad: CGFloat = 3
+        let tickW = fontSize * 0.55
+        let cW = ceil(content.size().width)
+        let cH = ceil(content.size().height)
+        let w = tickW + cW + pad * 2
+        let h = cH + fontSize * 0.32
+        let img = UIGraphicsImageRenderer(size: CGSize(width: w, height: h)).image { _ in
+            UIColor.white.setStroke()
+            let lineW = max(1, fontSize * 0.055)
+            let path = UIBezierPath()
+            let baseY = h - fontSize * 0.18
+            path.move(to: CGPoint(x: pad * 0.5, y: baseY - fontSize * 0.18))
+            path.addLine(to: CGPoint(x: pad * 0.5 + tickW * 0.28, y: baseY - fontSize * 0.06))
+            path.addLine(to: CGPoint(x: pad * 0.5 + tickW * 0.55, y: baseY))
+            path.addLine(to: CGPoint(x: pad * 0.5 + tickW, y: fontSize * 0.14 + lineW / 2))
+            path.addLine(to: CGPoint(x: w - pad * 0.5, y: fontSize * 0.14 + lineW / 2))
+            path.lineWidth = lineW
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            path.stroke()
+            content.draw(in: CGRect(x: tickW + pad, y: h - fontSize * 0.18 - cH,
+                                    width: cW, height: cH))
+        }
+        let att = NSTextAttachment()
+        att.image = img
+        att.bounds = CGRect(x: 0, y: -fontSize * 0.06, width: w, height: h)
+        return att
+    }
+}
+
+// MARK: - Tabellen-Ansicht
+
+final class MarkdownTableView: UIView {
+    private var cellLabels: [UILabel] = []
+    private var colWidths: [CGFloat] = []
+    private var rowHeights: [CGFloat] = []
+    private let headers: [String]
+    private let rows: [[String]]
+    private let fontSize: CGFloat
+
+    init(headers: [String], rows: [[String]], fontSize: CGFloat) {
+        self.headers = headers
+        self.rows = rows
+        self.fontSize = fontSize
+        super.init(frame: .zero)
+        backgroundColor = UIColor.white.withAlphaComponent(0.05)
+        layer.cornerRadius = 8
+        layer.borderWidth = 1
+        layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        clipsToBounds = true
+        for (ri, row) in ([headers] + rows).enumerated() {
+            for text in row {
+                let l = UILabel()
+                l.numberOfLines = 0
+                l.font = ri == 0
+                    ? UIFont.boldSystemFont(ofSize: fontSize)
+                    : UIFont.systemFont(ofSize: fontSize)
+                l.textColor = .white
+                l.text = text
+                addSubview(l)
+                cellLabels.append(l)
+            }
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(headers:rows:fontSize:)") }
+
+    /// Misst und legt aus; liefert die benötigte Höhe.
+    func layoutCells(width: CGFloat) -> CGFloat {
+        let cols = headers.count
+        guard cols > 0 else { return 0 }
+        let allRows = [headers] + rows
+        let hPad: CGFloat = 8
+        let vPad: CGFloat = 5
+        let colW = floor((width - 2 - hPad * 2 * CGFloat(cols)) / CGFloat(cols))
+        // Zeilenhöhen = max Zellhöhe pro Zeile.
+        rowHeights = []
+        for row in allRows {
+            var h: CGFloat = 0
+            for text in row {
+                let sz = (text as NSString).boundingRect(
+                    with: CGSize(width: max(20, colW), height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    attributes: [.font: UIFont.systemFont(ofSize: fontSize)], context: nil)
+                h = max(h, ceil(sz.height) + vPad * 2)
+            }
+            rowHeights.append(max(22, h))
+        }
+        colWidths = Array(repeating: colW + hPad * 2, count: cols)
+        var y: CGFloat = 1
+        var idx = 0
+        for (ri, _) in allRows.enumerated() {
+            var x: CGFloat = 1
+            for ci in 0..<cols {
+                cellLabels[idx].frame = CGRect(x: x + hPad, y: y + vPad,
+                                               width: colW, height: rowHeights[ri] - vPad * 2)
+                idx += 1
+                x += colWidths[ci]
+            }
+            y += rowHeights[ri]
+            if ri == 0 {
+                // Haarlinie unter dem Header.
+                let div = viewWithTag(999) ?? {
+                    let v = UIView()
+                    v.tag = 999
+                    v.backgroundColor = UIColor.white.withAlphaComponent(0.28)
+                    addSubview(v)
+                    return v
+                }()
+                div.frame = CGRect(x: 0, y: y - 0.5, width: width, height: 0.8)
+            }
+        }
+        return y + 1
+    }
+}
+
+// MARK: - Markdown-Nachrichtenansicht
+
+final class MarkdownMessageView: UIView {
+    private var blocks: [(view: UIView, spacing: CGFloat)] = []
+    private let markdown: String
+    private var lastWidth: CGFloat = 0
+    private var laidOutHeight: CGFloat = 0
+    var onOpenLink: ((URL) -> Void)?
+
+    init(markdown: String) {
+        self.markdown = markdown
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        rebuild()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(markdown:)") }
+
+    /// Benötigte Höhe für eine gegebene Breite (setzt die Frames als Nebenwirkung).
+    func preferredHeight(for width: CGFloat) -> CGFloat {
+        if abs(width - lastWidth) > 0.5 {
+            layoutBlocks(width: width)
+        }
+        return laidOutHeight
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if abs(bounds.width - lastWidth) > 0.5 {
+            layoutBlocks(width: bounds.width)
+        }
+    }
+
+    // MARK: - Reveal (#8)
+
+    /// „Antwort mit einem Sprung, aber magisch eingeblendet\": Kreismaske von
+    /// oben links wachsend bis zur Ecke unten rechts, mit LANGEM weichem
+    /// Verlauf zur Transparenz am Rand.
+    func playReveal() {
+        layer.mask = nil
+        let w = max(bounds.width, laidOutHeight > 0 ? bounds.width : 1)
+        let h = max(bounds.height, laidOutHeight)
+        guard w > 2, h > 2 else { return }
+        let diag = sqrt(w * w + h * h)
+        // Maske: Radialverlauf weiß → transparent, weicher langer Übergang.
+        let maskSide = max(64, diag * 2)
+        let mask = CALayer()
+        mask.contents = Self.revealGradientImage(size: maskSide).cgImage
+        mask.anchorPoint = .zero
+        mask.position = .zero
+        mask.bounds = CGRect(x: 0, y: 0, width: maskSide, height: maskSide)
+        layer.mask = mask
+        let start = CGAffineTransform(scaleX: 0.03, y: 0.03)
+        mask.setAffineTransform(start)
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.55)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        mask.setAffineTransform(.identity)
+        CATransaction.commit()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            self?.layer.mask = nil
+        }
+    }
+
+    /// Radialer Verlauf weiß → transparent (weiche, lange Fade-Band = „richtig
+    /// schöner langer Verlauf zur Transparenz\").
+    private static func revealGradientImage(size: CGFloat) -> UIImage {
+        let s = CGSize(width: size, height: size)
+        return UIGraphicsImageRenderer(size: s).image { ctx in
+            let colors = [
+                UIColor.white.cgColor,
+                UIColor.white.cgColor,
+                UIColor.white.withAlphaComponent(0.55).cgColor,
+                UIColor.white.withAlphaComponent(0).cgColor
+            ] as CFArray
+            let locs: [CGFloat] = [0, 0.62, 0.84, 1]
+            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                  colors: colors, locations: locs) {
+                ctx.cgContext.drawRadialGradient(
+                    g, startCenter: .zero, startRadius: 0,
+                    endCenter: .zero, endRadius: size, options: [])
+            }
+        }
+    }
+
+    // MARK: - Parsing
+
+    private struct ListItem {
+        var indent: Int
+        var number: Int?
+        var text: NSAttributedString
+    }
+
+    private func rebuild() {
+        let lines = markdown.components(separatedBy: "\n")
+        var idx = 0
+        var i = 0
+        let baseColor = UIColor.white
+        let bodyFont = UIFont.systemFont(ofSize: 13.5)
+
+        func inline(_ s: String, font: UIFont) -> NSAttributedString {
+            return parseInline(s, font: font, color: baseColor)
+        }
+
+        while i < lines.count {
+            let line = lines[i]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+
+            if trimmed.isEmpty { i += 1; continue }
+
+            // Code-Block (fenced)
+            if trimmed.hasPrefix("```") {
+                i += 1
+                var code: [String] = []
+                while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                    code.append(lines[i])
+                    i += 1
+                }
+                i += 1
+                let l = UILabel()
+                l.numberOfLines = 0
+                l.font = UIFont(name: "Menlo", size: 12) ?? UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+                l.textColor = UIColor(white: 0.92, alpha: 1)
+                l.text = code.joined(separator: "\n")
+                l.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+                l.layer.cornerRadius = 8
+                l.clipsToBounds = true
+                blocks.append((wrapPad(l, pad: 10), 10))
+                continue
+            }
+
+            // Mathe-Block
+            if trimmed.hasPrefix("$$") {
+                var tex = String(trimmed.dropFirst(2))
+                if tex.hasSuffix("$$") { tex = String(tex.dropLast(2)) }
+                i += 1
+                while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasSuffix("$$") {
+                    tex += " " + lines[i].trimmingCharacters(in: .whitespaces)
+                    i += 1
+                }
+                if i < lines.count { i += 1 }
+                let l = UILabel()
+                l.numberOfLines = 0
+                l.textAlignment = .center
+                l.attributedText = MathTypesetter.render(tex, size: 16, color: baseColor)
+                blocks.append((wrapPad(l, pad: 6), 10))
+                continue
+            }
+
+            // Trennlinie
+            if trimmed.hasPrefix("---") || trimmed.hasPrefix("***") || trimmed.hasPrefix("___") {
+                let v = UIView()
+                v.backgroundColor = UIColor.white.withAlphaComponent(0.25)
+                blocks.append((v, 12))
+                i += 1
+                continue
+            }
+
+            // Überschrift
+            if trimmed.hasPrefix("#") {
+                var level = 0
+                for ch in trimmed { if ch == "#" { level += 1 } else { break } }
+                level = min(4, max(1, level))
+                var text = trimmed.drop(while: { $0 == "#" })
+                if text.hasPrefix(" ") { text = text.dropFirst() }
+                let sizes: [CGFloat] = [19, 16.5, 14.5, 13.5]
+                let l = UILabel()
+                l.numberOfLines = 0
+                l.font = UIFont.boldSystemFont(ofSize: sizes[level - 1])
+                l.textColor = baseColor
+                l.attributedText = inline(String(text), font: l.font)
+                blocks.append((wrapPad(l, pad: 2), 8))
+                i += 1
+                continue
+            }
+
+            // Tabelle
+            if trimmed.hasPrefix("|") && i + 1 < lines.count {
+                let sep = lines[i + 1].trimmingCharacters(in: .whitespaces)
+                if sep.hasPrefix("|") && sep.contains("-") {
+                    func cells(_ s: String) -> [String] {
+                        var t = s
+                        if t.hasPrefix("|") { t = String(t.dropFirst()) }
+                        if t.hasSuffix("|") { t = String(t.dropLast()) }
+                        return t.components(separatedBy: "|").map {
+                            parseInline($0.trimmingCharacters(in: .whitespaces),
+                                        font: UIFont.systemFont(ofSize: 12.5),
+                                        color: baseColor).string
+                        }
+                    }
+                    let headers = cells(line)
+                    var rows: [[String]] = []
+                    i += 2
+                    while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
+                        rows.append(cells(lines[i]))
+                        i += 1
+                    }
+                    let tv = MarkdownTableView(headers: headers, rows: rows, fontSize: 12.5)
+                    blocks.append((tv, 12))
+                    continue
+                }
+            }
+
+            // Blockquote
+            if trimmed.hasPrefix(">") {
+                var q: [String] = []
+                while i < lines.count {
+                    let t = lines[i].trimmingCharacters(in: .whitespaces)
+                    guard t.hasPrefix(">") else { break }
+                    var body = String(t.dropFirst())
+                    if body.hasPrefix(" ") { body = String(body.dropFirst()) }
+                    q.append(body)
+                    i += 1
+                }
+                let l = UILabel()
+                l.numberOfLines = 0
+                l.font = bodyFont
+                l.textColor = UIColor(white: 1, alpha: 0.78)
+                l.attributedText = inline(q.joined(separator: "\n"), font: bodyFont)
+                let wrapped = wrapPad(l, pad: 8)
+                wrapped.layer.borderWidth = 2
+                wrapped.layer.borderColor = UIColor.white.withAlphaComponent(0.3).cgColor
+                wrapped.layer.cornerRadius = 4
+                blocks.append((wrapped, 10))
+                continue
+            }
+
+            // Listen (auch verschachtelt über Einrückung)
+            let isBullet = trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ")
+            let numMatch = firstNumber(in: trimmed)
+            if isBullet || numMatch != nil {
+                var items: [ListItem] = []
+                while i < lines.count {
+                    let raw = lines[i]
+                    let t = raw.trimmingCharacters(in: .whitespaces)
+                    if t.isEmpty { break }
+                    let indent = raw.prefix(while: { $0 == " " }).count
+                    var number: Int? = nil
+                    var text: String
+                    if t.hasPrefix("- ") || t.hasPrefix("* ") || t.hasPrefix("+ ") {
+                        text = String(t.dropFirst(2))
+                    } else if let (n, rest) = firstNumber(in: t) {
+                        number = n
+                        text = rest
+                    } else {
+                        break
+                    }
+                    items.append(ListItem(indent: indent / 2, number: number,
+                                          text: inline(text, font: bodyFont)))
+                    i += 1
+                }
+                let stack = UIStackView()
+                stack.axis = .vertical
+                stack.spacing = 3
+                var usedNumbered = false
+                for it in items {
+                    let row = UILabel()
+                    row.numberOfLines = 0
+                    row.font = bodyFont
+                    row.textColor = baseColor
+                    let bullet = it.number.map { "\($0). " } ?? "•  "
+                    if it.number != nil { usedNumbered = true }
+                    let m = NSMutableAttributedString(
+                        string: String(repeating: "    ", count: it.indent) + bullet,
+                        attributes: [.font: bodyFont, .foregroundColor: baseColor])
+                    m.append(it.text)
+                    row.attributedText = m
+                    stack.addArrangedSubview(row)
+                }
+                _ = usedNumbered
+                blocks.append((wrapPad(stack, pad: 2), 8))
+                continue
+            }
+
+            // Absatz
+            let l = UILabel()
+            l.numberOfLines = 0
+            l.font = bodyFont
+            l.textColor = baseColor
+            l.attributedText = inline(trimmed, font: bodyFont)
+            blocks.append((wrapPad(l, pad: 2), 8))
+            i += 1
+            _ = idx
+        }
+    }
+
+    private func firstNumber(in s: String) -> (Int, String)? {
+        var digits = ""
+        var rest = Substring(s)
+        while let f = rest.first, f.isNumber {
+            digits.append(f)
+            rest = rest.dropFirst()
+        }
+        guard let n = Int(digits), rest.hasPrefix(". ") || rest.hasPrefix(") ") else { return nil }
+        rest = rest.dropFirst(2)
+        return (n, String(rest))
+    }
+
+    private func wrapPad(_ v: UIView, pad: CGFloat) -> UIView {
+        let wrap = UIView()
+        wrap.addSubview(v)
+        wrap.tag = Int(pad * 100)
+        return wrap
+    }
+
+    // MARK: - Inline-Parsing
+
+    private func parseInline(_ s: String, font: UIFont, color: UIColor) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        var i = s.startIndex
+
+        func slice(_ from: String.Index, _ to: String.Index) -> String {
+            String(s[from..<to])
+        }
+
+        while i < s.endIndex {
+            let c = s[i]
+            // Inline-Code
+            if c == "`" {
+                if let close = s.range(of: "`", range: s.index(after: i)..<s.endIndex) {
+                    let code = slice(s.index(after: i), close.lowerBound)
+                    out.append(NSAttributedString(string: code, attributes: [
+                        .font: UIFont(name: "Menlo", size: font.pointSize - 1.5)
+                            ?? UIFont.monospacedSystemFont(ofSize: font.pointSize - 1.5, weight: .regular),
+                        .foregroundColor: UIColor(white: 0.95, alpha: 1),
+                        .backgroundColor: UIColor.white.withAlphaComponent(0.14)
+                    ]))
+                    i = close.upperBound
+                    continue
+                }
+            }
+            // Fett
+            if c == "*", s.index(after: i) < s.endIndex, s[s.index(after: i)] == "*",
+               let close = s.range(of: "**", range: s.index(i, offsetBy: 2)..<s.endIndex) {
+                let inner = slice(s.index(i, offsetBy: 2), close.lowerBound)
+                let b = parseInline(inner, font: font, color: color)
+                let m = NSMutableAttributedString(attributedString: b)
+                m.addAttribute(.font, value: font.withSize(font.pointSize).bold(),
+                               range: NSRange(location: 0, length: m.length))
+                out.append(m)
+                i = close.upperBound
+                continue
+            }
+            // Kursiv
+            if c == "*", let close = s.range(of: "*", range: s.index(after: i)..<s.endIndex),
+               close.lowerBound > s.index(after: i) {
+                let inner = slice(s.index(after: i), close.lowerBound)
+                let b = parseInline(inner, font: font, color: color)
+                let m = NSMutableAttributedString(attributedString: b)
+                m.addAttribute(.font, value: font.italic(), range: NSRange(location: 0, length: m.length))
+                out.append(m)
+                i = close.upperBound
+                continue
+            }
+            // Durchgestrichen
+            if c == "~", s.index(after: i) < s.endIndex, s[s.index(after: i)] == "~",
+               let close = s.range(of: "~~", range: s.index(i, offsetBy: 2)..<s.endIndex) {
+                let inner = slice(s.index(i, offsetBy: 2), close.lowerBound)
+                let b = parseInline(inner, font: font, color: color)
+                let m = NSMutableAttributedString(attributedString: b)
+                m.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue,
+                               range: NSRange(location: 0, length: m.length))
+                out.append(m)
+                i = close.upperBound
+                continue
+            }
+            // Link [text](url)
+            if c == "[", let tclose = s.range(of: "]", range: s.index(after: i)..<s.endIndex),
+               tclose.upperBound < s.endIndex, s[tclose.upperBound] == "(",
+               let uclose = s.range(of: ")", range: s.index(after: tclose.upperBound)..<s.endIndex) {
+                let text = slice(s.index(after: i), tclose.lowerBound)
+                let urlStr = slice(tclose.upperBound, uclose.lowerBound)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "()<>"))
+                let attr = parseInline(text, font: font, color: color)
+                let m = NSMutableAttributedString(attributedString: attr)
+                m.addAttribute(.foregroundColor, value: UIColor.systemBlue, range: NSRange(location: 0, length: m.length))
+                m.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue,
+                               range: NSRange(location: 0, length: m.length))
+                if let u = URL(string: urlStr) {
+                    m.addAttribute(.link, value: u, range: NSRange(location: 0, length: m.length))
+                }
+                out.append(m)
+                i = uclose.upperBound
+                continue
+            }
+            // Inline-Mathe
+            if c == "$", let close = s.range(of: "$", range: s.index(after: i)..<s.endIndex),
+               close.lowerBound > s.index(after: i) {
+                let tex = slice(s.index(after: i), close.lowerBound)
+                out.append(MathTypesetter.render(tex, size: font.pointSize + 1, color: color))
+                i = close.upperBound
+                continue
+            }
+            out.append(NSAttributedString(string: String(c), attributes: [
+                .font: font, .foregroundColor: color
+            ]))
+            i = s.index(after: i)
+        }
+        return out
+    }
+
+    // MARK: - Layout
+
+    private func layoutBlocks(width: CGFloat) {
+        lastWidth = width
+        var y: CGFloat = 0
+        for (v, spacing) in blocks {
+            if v.superview !== self { addSubview(v) }
+            var h: CGFloat = 1
+            if let table = v as? MarkdownTableView {
+                h = max(1, table.layoutCells(width: width))
+            } else if let inner = v.subviews.first {
+                // Wrap mit Padding (Padding im Tag des Wrappers).
+                let pad = CGFloat(v.tag) / 100.0
+                let innerW = max(20, width - pad * 2)
+                var sz: CGSize
+                if let label = inner as? UILabel {
+                    sz = label.sizeThatFits(CGSize(width: innerW, height: .greatestFiniteMagnitude))
+                } else if let stack = inner as? UIStackView {
+                    var total: CGFloat = 0
+                    for case let row as UILabel in stack.arrangedSubviews {
+                        total += ceil(row.sizeThatFits(
+                            CGSize(width: innerW, height: .greatestFiniteMagnitude)).height)
+                            + stack.spacing
+                    }
+                    sz = CGSize(width: innerW, height: max(1, total - stack.spacing))
+                } else {
+                    sz = inner.sizeThatFits(CGSize(width: innerW, height: .greatestFiniteMagnitude))
+                }
+                let innerH = max(1, ceil(sz.height))
+                h = innerH + pad * 2
+                inner.frame = CGRect(x: pad, y: pad, width: innerW, height: innerH)
+            }
+            v.frame = CGRect(x: 0, y: y, width: width, height: h)
+            y += h + spacing
+        }
+        laidOutHeight = max(1, y)
+    }
+}
+
+private extension UIFont {
+    func bold() -> UIFont {
+        var f = self
+        if let d = withTraits(.traitBold) { f = d }
+        return f
+    }
+    func italic() -> UIFont {
+        var f = self
+        if let d = withTraits(.traitItalic) { f = d }
+        return f
+    }
+    func withTraits(_ traits: UIFontDescriptor.SymbolicTraits) -> UIFont? {
+        guard let d = fontDescriptor.withSymbolicTraits(traits) else { return nil }
+        return UIFont(descriptor: d, size: pointSize)
+    }
+}

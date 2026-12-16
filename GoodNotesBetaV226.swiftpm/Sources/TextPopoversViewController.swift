@@ -5709,6 +5709,9 @@ final class SettingsModalOverlayView: UIView {
     // (Klick = Lösch-Bestätigung) + Limits-Hinweis. „Zurücksetzen" entfällt.
     private let aiHandwritingDivider = UIView()
     private var aiKeyListRows: [RoundedActionButton] = []
+    /// V226 (#6f): „Hinzugefügte Keys"-Titel über der Key-Liste + Empty-State.
+    private let aiKeyListTitleLabel = UILabel()
+    private let aiKeyListEmptyLabel = UILabel()
     private let aiLimitsHintLabel = UILabel()
     private let rootHelpButton = RoundedActionButton(frame: .zero)
 
@@ -6338,8 +6341,38 @@ final class SettingsModalOverlayView: UIView {
         // ist egal"). V225 (#5e): „mehr KIs = mehr Nutzungs-Limit, verschlüsselt, nie
         // wieder angezeigt (auch FAQ oben darunter)" — neuer FAQ-Eintrag unter den
         // bestehenden.
-        aiKeysTutorialLabel.text = "Was ist ein API-Key?\nEin API-Key ist wie ein Passwort: Damit fragt die App bei Groq (deinem KI-Anbieter) Antworten für dich an. Den Key bekommst du kostenlos auf der Groq-Website.\n\nWas ist ein Ablaufdatum?\nEin API-Key kann ein Ablaufdatum haben. Lässt du das Feld frei, hat der Key KEIN Ablaufdatum – er ist dann für immer benutzbar.\n\nBrauche ich einen Namen?\nJa, ein Name ist nötig – egal welchen du wählst. So erkennst du deine Keys später in der Liste wieder.\n\nBrauche ich mehrere Keys?\nMehr API-Keys bedeuten ein höheres Nutzungs-Limit. Deine Keys werden verschlüsselt gespeichert und nie wieder angezeigt."
+        // V226 (#6): „die Hauptfragen alle fettgedruckt" + „der letzte Abschnitt
+        // unten … ist ja eigentlich eine Wiederholung von allem … kannst du
+        // löschen" — der Abschnitt „Brauche ich mehrere Keys?" ist raus; „mehr
+        // Keys = mehr Limit" / „verschlüsselt, nie wieder angezeigt" stehen jetzt
+        // NUR NOCH im Count-Label (nicht doppelt).
+        let faqText = "Was ist ein API-Key?\nEin API-Key ist wie ein Passwort: Damit fragt die App bei Groq (deinem KI-Anbieter) Antworten für dich an. Den Key bekommst du kostenlos auf der Groq-Website.\n\nWas ist ein Ablaufdatum?\nEin API-Key kann ein Ablaufdatum haben. Lässt du das Feld frei, hat der Key KEIN Ablaufdatum – er ist dann für immer benutzbar.\n\nBrauche ich einen Namen?\nJa, ein Name ist nötig – egal welchen du wählst. So erkennst du deine Keys später in der Liste wieder."
+        let faq = NSMutableAttributedString(string: faqText, attributes: [
+            .font: AppTheme.futuraMedium(12.5),
+            .foregroundColor: AppTheme.muted
+        ])
+        for q in ["Was ist ein API-Key?", "Was ist ein Ablaufdatum?", "Brauche ich einen Namen?"] {
+            let r = (faqText as NSString).range(of: q)
+            if r.location != NSNotFound {
+                faq.addAttribute(.font, value: AppTheme.futuraDemi(12.5), range: r)
+            }
+        }
+        aiKeysTutorialLabel.attributedText = faq
         aiKeysScroll.addSubview(aiKeysTutorialLabel)
+        // V226 (#6f): „Hinzugefügte Keys" über der Liste, Empty-State „Noch keine
+        // Keys hinzugefügt" (wie in typischen anderen Fenstern).
+        aiKeyListTitleLabel.font = AppTheme.futuraDemi(13)
+        aiKeyListTitleLabel.textColor = AppTheme.ink
+        aiKeyListTitleLabel.textAlignment = .left
+        aiKeyListTitleLabel.numberOfLines = 1
+        aiKeyListTitleLabel.text = "Hinzugefügte Keys"
+        aiKeysScroll.addSubview(aiKeyListTitleLabel)
+        aiKeyListEmptyLabel.font = AppTheme.futuraMedium(12.5)
+        aiKeyListEmptyLabel.textColor = AppTheme.muted
+        aiKeyListEmptyLabel.textAlignment = .left
+        aiKeyListEmptyLabel.numberOfLines = 1
+        aiKeyListEmptyLabel.text = "Noch keine Keys hinzugefügt"
+        aiKeysScroll.addSubview(aiKeyListEmptyLabel)
         // V225 (#5f): „‚Alle Keys löschen' unten nicht abgerundet + mit ‚API-Key
         // hinzufügen' kombiniert/verbunden" — beide sind JETZT eine verbundene Gruppe:
         // [API-Key hinzufügen (oben, gerundet)] / [Alle Keys löschen (unten, gerundet)]
@@ -7664,11 +7697,25 @@ final class SettingsModalOverlayView: UIView {
             CGSize(width: listW - 32, height: 120)).height)
         aiKeysCountLabel.frame = CGRect(x: pad + 16, y: aiKeysTutorialLabel.frame.maxY + 16,
                                         width: listW - 32, height: max(18, cntH))
-        // V224 (#6d): Key-Namen-Liste (Klick = Lösch-Bestätigung) + Limits-Hinweis.
-        var keyListY = aiKeysCountLabel.frame.maxY + 12
-        for row in aiKeyListRows {
-            row.setRestingFrame(CGRect(x: pad + 16, y: keyListY, width: listW - 32, height: 44))
-            keyListY += 44 + 6
+        // V224 (#6d) / V226 (#6f): Key-Namen-Liste (Klick = Lösch-Bestätigung) —
+        // „viel zu klein … breiter und größer, so groß wie die API-Key-Option und
+        // wie die Alle-Keys-löschen-Option" (x=pad, Breite listW, Höhe rowH) mit
+        // Titel „Hinzugefügte Keys" darüber + Empty-State „Noch keine Keys
+        // hinzugefügt" + Limits-Hinweis.
+        aiKeyListTitleLabel.frame = CGRect(x: pad + 16, y: aiKeysCountLabel.frame.maxY + 14,
+                                           width: listW - 32, height: 20)
+        var keyListY = aiKeyListTitleLabel.frame.maxY + 8
+        if aiKeyListRows.isEmpty {
+            aiKeyListEmptyLabel.isHidden = false
+            aiKeyListEmptyLabel.frame = CGRect(x: pad + 16, y: keyListY,
+                                               width: listW - 32, height: 22)
+            keyListY += 22 + 8
+        } else {
+            aiKeyListEmptyLabel.isHidden = true
+            for row in aiKeyListRows {
+                row.setRestingFrame(CGRect(x: pad, y: keyListY, width: listW, height: rowH))
+                keyListY += rowH + 6
+            }
         }
         aiLimitsHintLabel.frame = CGRect(x: pad + 16, y: keyListY + 2, width: listW - 32, height: 20)
         // V225 (#5f): verbundene Gruppe [API-Key hinzufügen | Alle Keys löschen] UNTEN.
@@ -8221,8 +8268,10 @@ final class SettingsModalOverlayView: UIView {
             row.pressedSurfaceColor = AppTheme.pressed
             row.layer.borderWidth = 0
             row.setLabel(name, color: AppTheme.ink)
+            // V226 (#6f): „rechts soll nicht nur das Datum stehen, sondern auch
+            // hinzugefügt am."
             if let created = creationDates[name] {
-                row.setDetailValue(dateFmt.string(from: created))
+                row.setDetailValue("hinzugefügt am " + dateFmt.string(from: created))
             }
             row.showsArrow = false
             row.usesFullPillCorners = true
@@ -8271,7 +8320,7 @@ final class SettingsModalOverlayView: UIView {
         // der Name ist erforderlich („Der Name ist erforderlich, egal").
         let alert = UIAlertController(
             title: "API-Key hinzufügen",
-            message: "Name und Key eintragen. Der Key wird verschlüsselt gespeichert und nie wieder angezeigt.",
+            message: "Name und Key eintragen.",
             preferredStyle: .alert)
         alert.addTextField { field in
             field.placeholder = "Name (z. B. iPad Schule)"
@@ -8280,7 +8329,12 @@ final class SettingsModalOverlayView: UIView {
         }
         alert.addTextField { field in
             field.placeholder = "gsk_…"
-            field.isSecureTextEntry = true
+            // V226 (#6): „sobald ich den API-Key gespeichert habe, fragt mich
+            // Apple irgendwas von Passwort sichern. Aber das ist eigentlich ja
+            // kein Passwort. Mach das weg." — kein Secure-AutoFill-Feld mehr
+            // (.oneTimeCode unterdrückt zusätzlich die „Passwort sichern"-Meldung).
+            field.isSecureTextEntry = false
+            field.textContentType = .oneTimeCode
             field.autocapitalizationType = .none
             field.autocorrectionType = .no
         }
@@ -8289,12 +8343,15 @@ final class SettingsModalOverlayView: UIView {
             let name = alert.textFields?.first?.text ?? ""
             let key = alert.textFields?.last?.text ?? ""
             let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            // V226 (#6): „wenn man aus Versehen ein Leerzeichen am Anfang oder
+            // Ende dazu einfügt, soll es entfernt werden" — Name UND Key trimmen.
+            let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleanName.isEmpty else {
                 // Name ist Pflicht — ohne Namen wird nichts gespeichert.
                 self?.aiAddKeyTapped(sender)
                 return
             }
-            AIProviderKeyStore.addKey(key, name: cleanName)
+            AIProviderKeyStore.addKey(cleanKey, name: cleanName)
             self?.refreshAIProviderChrome()
         })
         presentHostedAlert(alert)

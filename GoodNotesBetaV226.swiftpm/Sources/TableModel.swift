@@ -1506,15 +1506,27 @@ enum TableGeometry {
               let table = strokes[idx].tableData,
               table.canAddColumn else { return nil }
         let curB = table.bounds
-        let addW = table.lastColumnWidth
-        // V225 (#3b): „fügt man eine Zeile oder Spalte ein, sollte das System automatisch
-        // eine erstellen in die Richtung, die die Inhalte, die dort rechts stören,
-        // vielleicht aufgefangen bekommt in ein Feld, weil der Benutzer zuerst geschrieben
-        // hat und dann die Tabelle erweitern wollte. Das funktioniert aber aktuell nicht."
-        // Inhalte, die VOLLSTÄNDIG im neuen Spalten-Streifen liegen, sind KEINE Hindernisse:
-        // die Tabelle wächst darüber, die Striche werden per `ownedCellGroup` (geometrisch)
-        // automatisch Zell-Inhalt der neuen Spalte. Nur nicht-auffangbare Außen-Inhalte
-        // bremsen weiter (Auto-Rutschen / „Kein Platz"-Meldung wie V224-5).
+        // V226 (#4c): „die Zeile/Spalte größer machen als die letzte, aber nur bis
+        // zu einer doppelten Größe wie die letzte Spalte" — Inhalte, die nur
+        // TEILWEISE neben der Tabelle liegen (halb überlappend), lassen den neuen
+        // Streifen bis 2× die letzte Spaltenbreite WACHSEN, damit sie komplett
+        // eingefangen werden (Zell-Inhalt via `translatedTableAndCellContents`).
+        let minAdd = table.lastColumnWidth
+        let maxAdd = minAdd * 2
+        var addW = minAdd
+        let maxStrip = CGRect(x: curB.maxX, y: curB.minY, width: maxAdd, height: curB.height)
+        for ob in outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
+        where ob.intersects(maxStrip) {
+            // Hindernis schneidet den 2×-Streifen: so weit wachsen lassen, dass es
+            // ganz im Streifen landet (Obergrenze 2×), sonst bleibt es Hindernis.
+            let need = ob.maxX - curB.maxX
+            if need > addW { addW = min(maxAdd, need) }
+        }
+        // V225 (#3b): Inhalte, die VOLLSTÄNDIG im neuen Spalten-Streifen liegen,
+        // sind KEINE Hindernisse: die Tabelle wächst darüber, die Striche werden
+        // per `ownedCellGroup` (geometrisch) automatisch Zell-Inhalt der neuen
+        // Spalte. Nur nicht-auffangbare Außen-Inhalte bremsen weiter (Auto-
+        // Rutschen / „Kein Platz"-Meldung wie V224-5).
         let captureStrip = CGRect(x: curB.maxX, y: curB.minY, width: addW, height: curB.height)
         let obstacles = outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
             .filter { !captureStrip.contains($0) }
@@ -1559,7 +1571,18 @@ enum TableGeometry {
               let table = strokes[idx].tableData,
               table.canAddRow else { return nil }
         let curB = table.bounds
-        let addH = table.lastRowHeight
+        // V226 (#4c): wie `appendColumn` — der Zeilen-Streifen wächst bei halb
+        // überlappenden Inhalten bis 2× die letzte Zeilenhöhe, damit sie ganz
+        // eingefangen werden (Zell-Inhalt statt „Kein Platz").
+        let minAdd = table.lastRowHeight
+        let maxAdd = minAdd * 2
+        var addH = minAdd
+        let maxStrip = CGRect(x: curB.minX, y: curB.maxY, width: curB.width, height: maxAdd)
+        for ob in outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
+        where ob.intersects(maxStrip) {
+            let need = ob.maxY - curB.maxY
+            if need > addH { addH = min(maxAdd, need) }
+        }
         // V225 (#3b): siehe `appendColumn` — Inhalte im neuen Zeilen-Streifen werden
         // aufgefangen (Zell-Inhalt) statt die Erweiterung zu blockieren.
         let captureStrip = CGRect(x: curB.minX, y: curB.maxY, width: curB.width, height: addH)

@@ -419,12 +419,12 @@ final class SelectionOverlay: UIView {
             }
 
             // 6. Red circular trash badge at the touch point when dragging past previous line
-            // V225 (#3a): blendet wie die Markierung progressiv mit ein.
-            if tableDeleteHighlightRect != nil, let badgePt = tableDeleteBadgeScreenPoint {
-                ctx.saveGState()
-                ctx.setAlpha(max(0, min(1, tableDeleteProgress)))
+            // V226 (#4a): Badge nur beim WIRKLICHEN Löschen — der Punkt wird nur
+            // noch bei `deleteAxis != nil` gesetzt (nicht schon in der Fade-Zone)
+            // und dann VOLL sichtbar gezeichnet („erst einblenden, wenn wirklich
+            // gelöscht wird"). Die rote Markierung der Fade-Zone bleibt progressiv.
+            if let badgePt = tableDeleteBadgeScreenPoint {
                 drawTableDeleteBadge(at: badgePt, in: ctx)
-                ctx.restoreGState()
             }
             ctx.restoreGState()
             return
