@@ -31,7 +31,7 @@ enum MathTypesetter {
         "degree": "°", "ldots": "…", "cdots": "⋯", "dots": "…",
         "angle": "∠", "perp": "⊥", "parallel": "∥", "partial": "∂",
         "nabla": "∇", "Re": "ℜ", "Im": "ℑ", "aleph": "ℵ",
-        "quad": " ", "qquad": "  ", " ", " ", ",", ", ", ";": ";",
+        "quad": " ", "qquad": "  ",
         "lvert": "|", "rvert": "|", "lVert": "‖", "rVert": "‖",
         "langle": "⟨", "rangle": "⟩", "lfloor": "⌊", "rfloor": "⌋",
         "ell": "ℓ", "hbar": "ℏ", "circ": "∘", "star": "⋆", "ast": "∗",
@@ -240,15 +240,18 @@ final class MarkdownTableView: UIView {
         layer.borderWidth = 1
         layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
         clipsToBounds = true
+        let cols = headers.count
         for (ri, row) in ([headers] + rows).enumerated() {
-            for text in row {
+            // IMMER `cols` Zellen pro Zeile (unvollständige Zeilen mit "" auffüllen)
+            // — sonst zeigt `cellLabels[idx]` beim Layout über das Array-Ende hinaus.
+            for ci in 0..<cols {
                 let l = UILabel()
                 l.numberOfLines = 0
                 l.font = ri == 0
                     ? UIFont.boldSystemFont(ofSize: fontSize)
                     : UIFont.systemFont(ofSize: fontSize)
                 l.textColor = .white
-                l.text = text
+                l.text = ci < row.count ? row[ci] : ""
                 addSubview(l)
                 cellLabels.append(l)
             }
