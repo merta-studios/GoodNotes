@@ -1,0 +1,433 @@
+import Foundation
+
+// V224 (#7): KI-Chat-System — Groq (OpenAI-kompatibel) mit dem kompletten
+// Rate-Limit-System: 4 Limits (Tokens/Anfragen × Minute/Tag), Multi-Key-Rotation
+// (max 10 Keys, automatisch im Hintergrund), RAM-Cache der Reset-Zeiten
+// („Min-Limit erschöpft → RAM-Cache + Reset-Zeit"), Tageslimit-Summe über alle
+// Keys (pro Key das meist-verbrauchte Metrum) und Neustart-Neuer-Tag-Check.
+// Harte Regeln aus dem Auftrag:
+//  * Chatverläufe werden NICHT gespeichert (kein UserDefaults, kein File).
+//  * Bilder werden NOCH nicht gesendet.
+//  * Antworten kommen als Markdown-Text (Anzeige roh, Rendering später).
+
+/// Eine Chat-Nachricht im OpenAI-kompatiblen Format.
+struct AIChatMessage {
+    let role: String // "system" | "user" | "assistant"
+    let content: String
+}
+
+/// Die vier Rate-Limits eines Keys (aus den Groq-Response-Headern).
+struct AIKeyRateState {
+    var limitTokensMinute: Double = 0
+    var remainingTokensMinute: Double = 0
+    var resetTokensMinute: Date = .distantPast
+    var limitRequestsMinute: Double = 0
+    var remainingRequestsMinute: Double = 0
+    var resetRequestsMinute: Date = .distantPast
+    var limitTokensDay: Double = 0
+    var remainingTokensDay: Double = 0
+    var limitRequestsDay: Double = 0
+    var remainingRequestsDay: Double = 0
+    var resetDay: Date = .distantPast
+
+    /// Min-Limit erschöpft? → die Zeit, ab der wieder geschrieben werden darf.
+    var minuteBlockedUntil: Date? {
+        var until: Date? = nil
+        if limitTokensMinute > 0, remainingTokensMinute <= 0 {
+            until = max(until ?? .distantPast, resetTokensMinute)
+        }
+        if limitRequestsMinute > 0, remainingRequestsMinute <= 0 {
+            until = max(until ?? .distantPast, resetRequestsMinute)
+        }
+        return until
+    }
+
+    /// Neuer-Tag-Check: Tageslimits sind nach dem Reset wieder voll.
+    mutating func rollDayIfNeeded(now: Date = Date()) {
+        if resetDay > .distantPast, now >= resetDay {
+            remainingTokensDay = limitTokensDay
+            remainingRequestsDay = limitRequestsDay
+            resetDay = .distantPast
+        }
+    }
+
+    /// Das MEIST-verbrauchte Metrum (Tokens/Tag vs. Anfragen/Tag) — dessen
+    /// Rest-Anteil bestimmt den Key („pro Key meist-verbrauchtes Metrum").
+    var dayRemainingFraction: Double {
+        var frac = 1.0
+        if limitTokensDay > 0 { frac = min(frac, remainingTokensDay / limitTokensDay) }
+        if limitRequestsDay > 0 { frac = min(frac, remainingRequestsDay / limitRequestsDay) }
+        return max(0, min(1, frac))
+    }
+
+    /// (Rest, Limit) des meist-verbrauchten Tages-Metrums — zum Summieren.
+    var bindingDayTotals: (remaining: Double, limit: Double) {
+        let tFrac = limitTokensDay > 0 ? remainingTokensDay / limitTokensDay : 1
+        let rFrac = limitRequestsDay > 0 ? remainingRequestsDay / limitRequestsDay : 1
+        if limitTokensDay > 0, tFrac <= rFrac {
+            return (remainingTokensDay, limitTokensDay)
+        }
+        if limitRequestsDay > 0 {
+            return (remainingRequestsDay, limitRequestsDay)
+        }
+        return (0, 0)
+    }
+}
+
+final class AIChatService {
+
+    static let shared = AIChatService()
+
+    /// Groq-Standardmodell (OpenAI-kompatibler Chat-Completions-Endpunkt).
+    static let model = "llama-3.3-70b-versatile"
+
+    /// V224 (#7e): Personality-Prompt KURZ — Schulassistent, einfach/kurz, bei
+    /// Verständnisbedarf ausführlich, App = Fanmade-Projekt, Antworten in Markdown.
+    static let personality =
+        "Du bist ein Schulassistent. Antworte einfach und kurz. " +
+        "Wenn ich etwas nicht verstehe, dann erkläre es mir ausführlicher. " +
+        "Die App \"GoodNotes Advanced\" ist ein Fanmade Projekt. Antworte in Markdown."
+
+    /// „Synchronisiert/Nicht synchronisiert" (7d) + Zustands-Updates für die UI.
+    static let didChangeNotification = Notification.Name("de.mertastudios.goodnotes.aiChatStateChanged")
+
+    /// V224 (#7d): Sync-Status — startet „nicht synchronisiert"; jeder gesendeten
+    /// Nachricht setzt auf „synchronisiert"; Anbieter-/Key-Änderungen zurück.
+    private(set) var isSynced = false
+
+    /// RAM-Cache: Key-Name → Limits. Kein Persistenz-Pfad (Neustart = leerer Cache,
+    /// der Neuer-Tag-Check läuft über `resetDay`/`rollDayIfNeeded`).
+    private var keyStates: [String: AIKeyRateState] = [:]
+    private var activeKeyIndex = 0
+    private var didInitialSync = false
+    private var lastErrorContext: String?
+    private let workQueue = DispatchQueue(label: "de.mertastudios.goodnotes.aiChatService")
+
+    private init() {
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(providerConfigChanged),
+            name: AIProviderKeyStore.didChangeNotification, object: nil)
+    }
+
+    @objc private func providerConfigChanged() {
+        // V224 (#7d): „bei Anbieterwechsel/Keys ändern → nicht synchronisiert" +
+        // Limits neu einlesen (alle Keys beim nächsten Sync abfragen).
+        isSynced = false
+        didInitialSync = false
+        keyStates = [:]
+        notifyChanged()
+    }
+
+    private func notifyChanged() {
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+
+    // MARK: - Zustand für die UI
+
+    var hasProvider: Bool { AIProviderKeyStore.providerRaw == "groq" }
+    var hasKeys: Bool { AIProviderKeyStore.keyCount() > 0 }
+
+    /// Min-Limit erschöpft → RAM-Cache + Reset-Zeit (über den AKTIVEN Key).
+    var minuteBlockedUntil: Date? {
+        let names = AIProviderKeyStore.keyNames()
+        guard names.indices.contains(activeKeyIndex % max(1, names.count)) else { return nil }
+        var state = keyStates[names[activeKeyIndex % names.count]]
+        state?.rollDayIfNeeded()
+        return state?.minuteBlockedUntil
+    }
+
+    /// Tageslimit über ALLE Keys: pro Key das meist-verbrauchte Metrum, summiert.
+    /// 1.0 = alles übrig, 0.0 = erschöpft. („Tageslimit-Balken grün/grau".)
+    var dayRemainingFraction: Double {
+        var remaining = 0.0
+        var limit = 0.0
+        for (_, st) in keyStates {
+            var st = st
+            st.rollDayIfNeeded()
+            let totals = st.bindingDayTotals
+            remaining += totals.remaining
+            limit += totals.limit
+        }
+        guard limit > 0 else { return 1 }
+        return max(0, min(1, remaining / limit))
+    }
+
+    /// „Nutzungslimits: X % übrig" (Prozente, gerundet).
+    var dayRemainingPercent: Int {
+        Int((dayRemainingFraction * 100).rounded())
+    }
+
+    // MARK: - Senden
+
+    enum SendOutcome {
+        case success(String)
+        case failure(String)
+    }
+
+    /// Sendet eine Nachricht MIT vollem Kontext (alle vorigen Nachrichten+Antworten)
+    /// und dem Fehler-Kontext des letzten Fehlers („beim nächsten Senden mitgegeben").
+    func send(history: [AIChatMessage], completion: @escaping (SendOutcome) -> Void) {
+        workQueue.async { [weak self] in
+            guard let self else { return }
+            let names = AIProviderKeyStore.keyNames()
+            guard !names.isEmpty else {
+                DispatchQueue.main.async { completion(.failure("Kein API-Key hinterlegt.")) }
+                return
+            }
+            // Erster Sync: ALLE Keys abfragen („beim ersten Synchronisieren werden
+            // alle Keys abgefragt, danach nur noch der benutzte Key").
+            if !self.didInitialSync {
+                self.didInitialSync = true
+                for name in names {
+                    _ = self.performProbeRequest(keyName: name)
+                }
+            }
+            // Rotation: erschöpfte Keys wechseln; alle erschöpft → nicht senden.
+            guard let pair = self.nextUsableKey(now: Date()) else {
+                DispatchQueue.main.async { completion(.failure("Alle Keys sind aktuell erschöpft.")) }
+                return
+            }
+            let keyName = pair.name
+            let keyValue = pair.value
+            var messages: [AIChatMessage] = [AIChatMessage(role: "system", content: Self.personality)]
+            messages.append(contentsOf: history)
+            if let err = self.lastErrorContext {
+                messages.append(AIChatMessage(
+                    role: "system",
+                    content: "Hinweis: Der vorherige Aufruf schlug fehl: \(err)"))
+            }
+            self.performChatRequest(keyName: keyName, keyValue: keyValue,
+                                    messages: messages, maxTokens: 2048) { outcome in
+                DispatchQueue.main.async {
+                    switch outcome {
+                    case .success(let response):
+                        self.lastErrorContext = nil
+                        self.isSynced = true
+                        self.notifyChanged()
+                        completion(.success(response.text))
+                    case .failure(let error):
+                        self.lastErrorContext = error
+                        completion(.failure(error))
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Requests
+
+    private struct ChatResponse {
+        var text: String
+    }
+
+    /// Eigener Outcome-Typ (Swifts `Result` verlangt `Error`-konformen Failure).
+    private enum ChatRequestOutcome {
+        case success(ChatResponse)
+        case failure(String)
+    }
+
+    /// Minimaler Request zum Auslesen der Limits eines Keys (erster Sync).
+    private func performProbeRequest(keyName: String) {
+        guard let keyValue = AIProviderKeyStore.keyValue(named: keyName) else { return }
+        let semaphore = DispatchSemaphore(value: 0)
+        performChatRequest(keyName: keyName, keyValue: keyValue,
+                           messages: [AIChatMessage(role: "user", content: "hi")],
+                           maxTokens: 1) { _ in semaphore.signal() }
+        _ = semaphore.wait(timeout: .now() + 20)
+    }
+
+    private func performChatRequest(keyName: String, keyValue: String,
+                                    messages: [AIChatMessage], maxTokens: Int,
+                                    completion: @escaping (ChatRequestOutcome) -> Void) {
+        guard let url = URL(string: "https://api.groq.com/openai/v1/chat/completions") else {
+            completion(.failure("Ungültige API-Adresse."))
+            return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 60
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(keyValue)", forHTTPHeaderField: "Authorization")
+        let payload: [String: Any] = [
+            "model": Self.model,
+            "messages": messages.map { ["role": $0.role, "content": $0.content] },
+            "temperature": 0.6,
+            "max_tokens": maxTokens,
+        ]
+        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            guard let self else { return }
+            if let error {
+                completion(.failure(error.localizedDescription))
+                return
+            }
+            let http = response as? HTTPURLResponse
+            if let headers = http?.allHeaderFields {
+                self.updateRateState(keyName: keyName, headers: headers)
+            }
+            guard let http else {
+                completion(.failure("Keine Antwort vom Server."))
+                return
+            }
+            if http.statusCode == 429 {
+                self.markKeyExhausted(keyName: keyName, headers: http.allHeaderFields)
+                completion(.failure("Nutzungslimit erreicht."))
+                return
+            }
+            guard (200..<300).contains(http.statusCode), let data else {
+                let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                completion(.failure("Server-Fehler (\(http.statusCode)). \(body.prefix(200))"))
+                return
+            }
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let choices = obj["choices"] as? [[String: Any]],
+                  let first = choices.first,
+                  let message = first["message"] as? [String: Any],
+                  let text = message["content"] as? String else {
+                completion(.failure("Ungültige Antwort der KI."))
+                return
+            }
+            completion(.success(ChatResponse(text: text)))
+        }
+        task.resume()
+    }
+
+    // MARK: - Rotation
+
+    /// Nächster nutzbarer Key (Hintergrund-Rotation): erschöpfte Keys werden
+    /// übersprungen; sind alle erschöpft, liefert nil (→ Countdown in der UI).
+    private func nextUsableKey(now: Date) -> (name: String, value: String)? {
+        let names = AIProviderKeyStore.keyNames()
+        guard !names.isEmpty else { return nil }
+        for step in 0..<names.count {
+            let idx = (activeKeyIndex + step) % names.count
+            let name = names[idx]
+            var state = keyStates[name] ?? AIKeyRateState()
+            state.rollDayIfNeeded(now: now)
+            keyStates[name] = state
+            if let blocked = state.minuteBlockedUntil, blocked > now { continue }
+            guard let value = AIProviderKeyStore.keyValue(named: name) else { continue }
+            activeKeyIndex = idx
+            return (name, value)
+        }
+        return nil
+    }
+
+    // MARK: - Header-Auswertung
+
+    private func markKeyExhausted(keyName: String, headers: [AnyHashable: Any]) {
+        var state = keyStates[keyName] ?? AIKeyRateState()
+        state.remainingTokensMinute = 0
+        state.remainingRequestsMinute = 0
+        if state.resetTokensMinute <= Date() {
+            state.resetTokensMinute = Self.date(
+                fromResetHeader: headers, keys: ["x-ratelimit-reset-tokens-minute"]) ?? Date().addingTimeInterval(60)
+        }
+        if state.resetRequestsMinute <= Date() {
+            state.resetRequestsMinute = Self.date(
+                fromResetHeader: headers, keys: ["x-ratelimit-reset-requests-minute"]) ?? Date().addingTimeInterval(60)
+        }
+        keyStates[keyName] = state
+        notifyChanged()
+    }
+
+    private func updateRateState(keyName: String, headers: [AnyHashable: Any]) {
+        var state = keyStates[keyName] ?? AIKeyRateState()
+        let now = Date()
+        if let v = Self.double(headers, keys: ["x-ratelimit-limit-tokens-minute"]) {
+            state.limitTokensMinute = v
+        }
+        if let v = Self.double(headers, keys: ["x-ratelimit-remaining-tokens-minute"]) {
+            state.remainingTokensMinute = v
+        }
+        if let d = Self.date(fromResetHeader: headers, keys: ["x-ratelimit-reset-tokens-minute"]) {
+            state.resetTokensMinute = max(state.resetTokensMinute, d)
+        }
+        if let v = Self.double(headers, keys: ["x-ratelimit-limit-requests-minute"]) {
+            state.limitRequestsMinute = v
+        }
+        if let v = Self.double(headers, keys: ["x-ratelimit-remaining-requests-minute"]) {
+            state.remainingRequestsMinute = v
+        }
+        if let d = Self.date(fromResetHeader: headers, keys: ["x-ratelimit-reset-requests-minute"]) {
+            state.resetRequestsMinute = max(state.resetRequestsMinute, d)
+        }
+        if let v = Self.double(headers, keys: ["x-ratelimit-limit-tokens-day"]) {
+            state.limitTokensDay = v
+        }
+        if let v = Self.double(headers, keys: ["x-ratelimit-remaining-tokens-day"]) {
+            state.remainingTokensDay = v
+        }
+        if let v = Self.double(headers, keys: ["x-ratelimit-limit-requests-day"]) {
+            state.limitRequestsDay = v
+        }
+        if let v = Self.double(headers, keys: ["x-ratelimit-remaining-requests-day"]) {
+            state.remainingRequestsDay = v
+        }
+        if let d = Self.date(fromResetHeader: headers, keys: ["x-ratelimit-reset-tokens-day"]) {
+            state.resetDay = max(state.resetDay, d)
+        }
+        state.rollDayIfNeeded(now: now)
+        keyStates[keyName] = state
+        notifyChanged()
+    }
+
+    private static func double(_ headers: [AnyHashable: Any], keys: [String]) -> Double? {
+        for key in keys {
+            for (k, v) in headers {
+                if let ks = k as? String, ks.lowercased() == key {
+                    if let d = v as? Double { return d }
+                    if let s = v as? String, let d = Double(s.trimmingCharacters(in: .whitespaces)) {
+                        return d
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Reset-Header sind Dauern wie „5m30s“ oder „21h59m59s“.
+    private static func date(fromResetHeader headers: [AnyHashable: Any], keys: [String]) -> Date? {
+        for key in keys {
+            for (k, v) in headers {
+                guard let ks = k as? String, ks.lowercased() == key, let s = v as? String else { continue }
+                if let secs = durationSeconds(s) {
+                    return Date().addingTimeInterval(secs)
+                }
+                if let d = Double(s.trimmingCharacters(in: .whitespaces)) {
+                    // Epoch-Sekunden-Fallback.
+                    if d > 1_000_000_000 { return Date(timeIntervalSince1970: d) }
+                    return Date().addingTimeInterval(d)
+                }
+            }
+        }
+        return nil
+    }
+
+    /// „21h59m59s“ / „5m30s“ / „45s“ → Sekunden.
+    private static func durationSeconds(_ raw: String) -> TimeInterval? {
+        let s = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !s.isEmpty else { return nil }
+        var total: TimeInterval = 0
+        var number = ""
+        var sawUnit = false
+        for ch in s {
+            if ch.isNumber {
+                number.append(ch)
+            } else if let n = Double(number), ch == "h" || ch == "m" || ch == "s" {
+                switch ch {
+                case "h": total += n * 3600
+                case "m": total += n * 60
+                default: total += n
+                }
+                number = ""
+                sawUnit = true
+            } else {
+                return nil
+            }
+        }
+        if !number.isEmpty, let n = Double(number) { total += n; sawUnit = true }
+        return sawUnit ? total : nil
+    }
+}

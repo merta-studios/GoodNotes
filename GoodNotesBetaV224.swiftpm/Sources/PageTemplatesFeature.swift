@@ -526,15 +526,20 @@ struct PageTemplateDescriptor: Codable, Equatable, Hashable {
         if isImported || other.isImported {
             return importedImageID != nil && importedImageID == other.importedImageID
         }
+        // V224 (#2): „es soll nicht dupliziert werden, sondern nach vorne rücken" —
+        // der Vergleich normalisiert Mikro-Drift (nil vs. "", Hex-Fall, Rundungen),
+        // sonst erschien dieselbe Vorlage DOPPELT („Aktuelle Vorlage" + Recent-Karte)
+        // und `recordUsed` rückte nichts nach vorne.
+        func norm(_ hex: String?) -> String { (hex ?? "").uppercased() }
         return paperSize == other.paperSize &&
                orientation == other.orientation &&
                pattern == other.pattern &&
                paperColor == other.paperColor &&
-               customColorHex == other.customColorHex &&
+               norm(customColorHex) == norm(other.customColorHex) &&
                borderless == other.borderless &&
-               abs(lineWidthMultiplier - other.lineWidthMultiplier) < 0.04 &&
-               abs(widthMillimeters - other.widthMillimeters) < 1.0 &&
-               abs(heightMillimeters - other.heightMillimeters) < 1.0
+               abs(lineWidthMultiplier - other.lineWidthMultiplier) < 0.06 &&
+               abs(widthMillimeters - other.widthMillimeters) < 2.0 &&
+               abs(heightMillimeters - other.heightMillimeters) < 2.0
     }
 }
 
@@ -1361,6 +1366,26 @@ final class PageTemplateStore {
                 isCurrent: false))
             seen.append(item)
             if result.count >= maxDisplayedCards { return result }
+        }
+
+        // V224 (#2): „Beim Öffnen von ‚Seite hinzufügen' unter ‚Empfohlen' auch
+        // Umschläge merken … genau wie bei Papier sollen da einfach die kürzlichen
+        // Sachen sein und unverändert beim Klick hinzufügen." — zuletzt benutzte
+        // Umschläge werden als SEITEN-Vorlagen eingefügt (exakt wie der Umschlag-
+        // Anwendungs-Pfad: gerendertes Cover-Bild als importiertes Bild-Template).
+        for cover in CoverTemplateStore.shared.recentCovers
+        where !cover.isNoCover && result.count < maxDisplayedCards {
+            guard let img = CoverTemplateRenderer.renderNotebookCoverImage(
+                for: cover, longEdgePixels: 900) else { continue }
+            let template = PageTemplateDescriptor.importedImage(
+                image: img, customTitle: cover.title)
+            if seen.contains(where: { $0.matchesForRecommendation(template) }) { continue }
+            result.append(RecommendationCard(
+                title: cover.title,
+                subtitle: template.sizeSubtitle,
+                template: template,
+                isCurrent: false))
+            seen.append(template)
         }
 
         let fallbackSize: PagePaperSize = current.paperSize

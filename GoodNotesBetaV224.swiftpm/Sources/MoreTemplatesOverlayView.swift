@@ -567,6 +567,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private var showsLineThicknessSetting = false
     private var showsCustomSizeSetting = false
     private var showsNoSettingsState = false
+    /// V224 (#2): letzte ausgelayoutete Umschlag-Zeilenstruktur — nur damit der
+    /// Höhen-Animation-Trigger weg-/dazukommende Farbreihen erkennt.
+    private var lastLaidOutCoverSlotCount: Int = -1
+    private var lastLaidOutCoverNoSettings = false
     private var hasCompletedInitialHeroLayout = false
 
     /// V109 (#7): Shown in place of hidden paper settings when an imported/custom template is selected.
@@ -1996,7 +2000,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         templatesTitleLabel.text = coverModeActive ? "Umschlag Vorlagen" : "Papier Vorlagen"
         // V223 (#4): „bei den Umschlageinstellungen steht noch Papiereinstellungen,
         // nenne das um zu Umschlageinstellungen" — Caption folgt dem Modus.
-        settingsCaptionLabel.text = coverModeActive ? "Umschlageinstellungen" : "Papier Einstellungen:"
+        // V224 (#2): Caption EXAKT wie „Papier Einstellungen:" (Leerzeichen + Doppelpunkt)
+        // — vorher „Umschlageinstellungen" ohne Raum und ohne Doppelpunkt.
+        settingsCaptionLabel.text = coverModeActive ? "Umschlag Einstellungen:" : "Papier Einstellungen:"
         // V223 (#4): „die Umschläge links nicht abgerundet … da darf es keine
         // Abrundung links geben" — NUR bei Umschlägen flache linke Kante.
         heroPreviewImageView.layer.maskedCorners = coverModeActive
@@ -2080,10 +2086,12 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 scale: max(2.0, traitCollection.displayScale)))
             heroBottomTypeLabel.text = cover.title
             // V221 (#8): Farbreihen „Farbe 1/2/3" — Swatch + Hex als Wert.
+            // V224 (#2): KEIN isHidden-Gepoppe mehr (das ignoriert Höhen-Animationen) —
+            // Sichtbarkeit steuert allein `layoutSettingsGroup` über Höhe/Alpha.
             for (i, row) in coverColorRowButtons.enumerated() {
                 let visible = i < cover.colorSlotCount
-                row.isHidden = !visible
-                coverColorRowDividers[i].isHidden = !visible
+                row.isHidden = false
+                coverColorRowDividers[i].isHidden = false
                 if visible {
                     let hex = cover.colorHex(at: i)
                     // V222 (#6a): „KEIN Farbcode, nur Farbkreis" — kein Hex-Text mehr.
@@ -2111,8 +2119,16 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         } else {
             setHeroPreview(nil)
             heroBottomTypeLabel.text = "Umschlag wählen"
-            for row in coverColorRowButtons { row.isHidden = true }
-            for div in coverColorRowDividers { div.isHidden = true }
+            // V224 (#2): Höhen-/Alpha-Steuerung über das Layout (kein isHidden-Poppen).
+            for row in coverColorRowButtons {
+                row.isHidden = false
+                row.alpha = 0
+                row.isUserInteractionEnabled = false
+            }
+            for div in coverColorRowDividers {
+                div.isHidden = false
+                div.alpha = 0
+            }
         }
         setNeedsLayout()
     }
@@ -2219,7 +2235,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                                 c.isSelectedCard = (c.itemID == cover.id.uuidString)
                             }
                         }
-                        self.refreshHeroAndSettings()
+                        // V224 (#2): Höhen-Animation beim Vorlagenwechsel (Umschlag).
+                        self.refreshHeroAndSettings(animated: true)
                     }, for: .touchUpInside)
                 }
                 entry.cardsScroll.addSubview(card)
@@ -2241,7 +2258,29 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private func refreshHeroAndSettings(animated: Bool = false) {
         if coverModeActive {
+            // V224 (#2): „die Optionen, die weg und dazukommen, wenn man die Vorlagen
+            // wechselt, sollen mit einer Animation ein und ausgeblendet werden" — auch
+            // im Umschlag-Modus (Farbe 1–3 ↔ „Keine Einstellungen") mit Höhen-Feder.
+            let beforeSlots = lastLaidOutCoverSlotCount
+            let beforeNoSettings = lastLaidOutCoverNoSettings
             refreshCoverHero()
+            let afterSlots = showsNoSettingsState ? 0 : (selectedCoverItem?.colorSlotCount ?? 0)
+            let afterNoSettings = showsNoSettingsState
+            lastLaidOutCoverSlotCount = afterSlots
+            lastLaidOutCoverNoSettings = afterNoSettings
+            let coverLayoutChanged = (beforeSlots != afterSlots) || (beforeNoSettings != afterNoSettings)
+            if animated && window != nil && hasCompletedInitialHeroLayout && coverLayoutChanged {
+                UIView.animate(
+                    withDuration: 0.28,
+                    delay: 0,
+                    usingSpringWithDamping: 0.88,
+                    initialSpringVelocity: 0.12,
+                    options: [.beginFromCurrentState, .allowUserInteraction]
+                ) {
+                    self.setNeedsLayout()
+                    self.layoutIfNeeded()
+                }
+            }
             return
         }
         // V206 (#6): im Papier-Modus heißt es „Papier" — vorher blieb „Umschlag" vom
@@ -2570,7 +2609,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                                 c.isSelectedCard = (c.itemID == item.id)
                             }
                         }
-                        self.refreshHeroAndSettings()
+                        // V224 (#2): Höhen-Animation beim Vorlagenwechsel.
+                        self.refreshHeroAndSettings(animated: true)
                     }
                 }, for: .touchUpInside)
 
@@ -3201,6 +3241,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         // V223 (#4f): im eingebetteten Umschlag-Modus geht die gewählte Umschlag-
         // Vorlage zurück (kein gerendertes Bild-Template).
         if coverModeActive, let cover = selectedCoverItem, !cover.isNoCover {
+            // V224 (#2): „Empfohlen soll auch Umschläge merken" — auch dieser Pfad.
+            CoverTemplateStore.shared.recordUsed(cover)
             onEmbeddedCoverBack?(cover)
             return
         }
@@ -3868,6 +3910,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         dismissSettingsWindow(animated: false)
         let desc = currentDescriptor
         PageTemplateStore.shared.recordUsed(desc)
+        // V224 (#2): auch Umschläge merken („Empfohlen … auch Umschläge merken").
+        if coverModeActive, let cover = selectedCoverItem, !cover.isNoCover {
+            CoverTemplateStore.shared.recordUsed(cover)
+        }
         dismissAnimated { [weak self] in
             self?.confirmIsCover = self?.coverModeActive ?? false
             self?.onConfirm?(desc)

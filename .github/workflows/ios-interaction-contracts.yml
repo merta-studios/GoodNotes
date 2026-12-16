@@ -50,10 +50,22 @@ jobs:
       - name: Parse all app sources
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          FAIL=0
           for source in "$SWIFTPM_DIR"/Sources/*.swift; do
-            xcrun swiftc -parse "$source"
+            ERR=$(xcrun swiftc -parse "$source" 2>&1) || CODE=$?
+            CODE=${CODE:-0}
+            if [ "$CODE" -ne 0 ]; then
+              FAIL=1
+              RAW=$(printf '%s' "$ERR" | tr -d '%' | tr '\n' ' ' | cut -c1-240)
+              ERRS=$(printf '%s' "$ERR" | grep -o 'error:.*' | tr -d '%' | tr '\n' ' ' | cut -c1-240)
+              if [ -z "$ERRS" ]; then ERRS="(keine error:-Zeile, exit $CODE)"; fi
+              echo "::error::PARSE $source :: $ERRS"
+              echo "::notice::RAW $source :: $RAW"
+            fi
+            CODE=0
           done
+          exit $FAIL
       - name: Typecheck and diagnose all iOS app sources
         shell: bash
         run: |

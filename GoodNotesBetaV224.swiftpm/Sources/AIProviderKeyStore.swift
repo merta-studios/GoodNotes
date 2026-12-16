@@ -1,0 +1,151 @@
+import Foundation
+import Security
+
+// V223 (#8f): „Einstellungen → Besondere Funktionen → KI-Anbieter" — Anbieter-Auswahl
+// („Groq" oder „Keiner", Default = „Keiner" = System deaktiviert) plus verschlüsselte
+// API-Key-Ablage im iOS-Keychain (mehrere Accounts/Keys). Harte Regeln:
+//  * Keys werden NIE wieder angezeigt (die UI sieht nur Zähler/Labels).
+//  * Alle Keys können auf einmal gelöscht/zurückgesetzt werden.
+//  * Chatverläufe werden NICHT gespeichert — es gibt hier bewusst keine Persistenz
+//    für Gespräche; dieses Modul speichert ausschließlich Anbieter + API-Keys.
+enum AIProviderKeyStore {
+
+    /// UserDefaults-Flag: „none" (Default, System deaktiviert) oder „groq".
+    static let providerDefaultsKey = "aiProviderRaw"
+    /// V224 (#7): Anbieter-/Key-Änderungen melden (Sync-Status des Chats + Limits).
+    static let didChangeNotification = Notification.Name("de.mertastudios.goodnotes.aiKeysDidChange")
+    private static let service = "de.mertastudios.goodnotes.aikeys"
+
+    static var providerRaw: String {
+        get { UserDefaults.standard.string(forKey: providerDefaultsKey) ?? "none" }
+        set {
+            UserDefaults.standard.set(newValue, forKey: providerDefaultsKey)
+            UserDefaults.standard.synchronize()
+            NotificationCenter.default.post(name: didChangeNotification, object: nil)
+        }
+    }
+
+    /// V224 (#7): Klartext-Zugriff AUSSCHLIESSLICH für den KI-Chat-Service
+    /// (`AIChatService`). Der Key verlässt die App nie (nur `Authorization`-Header
+    /// der API-Anfrage), wird nie angezeigt und nie protokolliert.
+    static func keyValue(named name: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let items = result as? [[String: Any]] else { return nil }
+        for item in items {
+            let effective = (item[kSecAttrLabel as String] as? String) ?? "Key"
+            guard effective == name, let account = item[kSecAttrAccount as String] as? String else { continue }
+            let valQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+                kSecReturnData as String: true,
+            ]
+            var valResult: AnyObject?
+            let valStatus = SecItemCopyMatching(valQuery as CFDictionary, &valResult)
+            guard valStatus == errSecSuccess, let data = valResult as? Data,
+                  let value = String(data: data, encoding: .utf8) else { continue }
+            return value
+        }
+        return nil
+    }
+
+    /// Speichert einen API-Key verschlüsselt im Keychain. Der Klartext verlässt
+    /// diesen Aufruf nie wieder und wird weder protokolliert noch zurückgegeben.
+    /// V224 (#6): „das Key Formular soll auch den Namen enthalten" — jeder Key hat
+    /// einen Pflicht-Namen (im Keychain als Label gespeichert, der Klartext des Keys
+    /// selbst NIE).
+    static func addKey(_ key: String, name: String) {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !cleanName.isEmpty else { return }
+        let account = UUID().uuidString
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrLabel as String: cleanName,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecValueData as String: Data(trimmed.utf8),
+        ]
+        SecItemDelete(query as CFDictionary)
+        SecItemAdd(query as CFDictionary, nil)
+        NotificationCenter.default.post(name: didChangeNotification, object: nil)
+    }
+
+    /// NUR die Namen gespeicherter Keys (Älteste zuerst) — niemals die Inhalte.
+    static func keyNames() -> [String] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let items = result as? [[String: Any]] else { return [] }
+        return items
+            .sorted { lhs, rhs in
+                let l = (lhs[kSecAttrCreationDate as String] as? Date) ?? .distantPast
+                let r = (rhs[kSecAttrCreationDate as String] as? Date) ?? .distantPast
+                return l < r
+            }
+            .map { ($0[kSecAttrLabel as String] as? String) ?? "Key" }
+    }
+
+    /// V224 (#6): „Klick auf den Namen → sofortige Lösch-Bestätigung" — löscht genau
+    /// den einen Key mit diesem Namen.
+    static func deleteKey(named name: String) {
+        // Auch Alt-Keys OHNE Label löschbar (effektiver Name = Label ?? "Key").
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let items = result as? [[String: Any]] else { return }
+        for item in items {
+            let effective = (item[kSecAttrLabel as String] as? String) ?? "Key"
+            guard effective == name, let account = item[kSecAttrAccount as String] as? String else { continue }
+            let delQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+            ]
+            SecItemDelete(delQuery as CFDictionary)
+        }
+        NotificationCenter.default.post(name: didChangeNotification, object: nil)
+    }
+
+    /// NUR die Anzahl gespeicherter Keys — niemals die Inhalte.
+    static func keyCount() -> Int {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let items = result as? [[String: Any]] else { return 0 }
+        return items.count
+    }
+
+    /// Löscht alle gespeicherten Keys auf einmal.
+    static func deleteAllKeys() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+        ]
+        SecItemDelete(query as CFDictionary)
+        NotificationCenter.default.post(name: didChangeNotification, object: nil)
+    }
+}

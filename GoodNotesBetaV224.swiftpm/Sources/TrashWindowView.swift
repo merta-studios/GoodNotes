@@ -74,9 +74,11 @@ final class TrashWindowView: UIView {
 
         // V214 (#4): Liquid-Glass-Buttons überall im Papierkorb.
         // V223 (#3): „Alle auswählen/Alle abwählen … und das Ankreuz-Icon haben".
-        Self.applyLiquidGlass(to: selectButton, title: "Alle auswählen",
-                              imageName: "checkmark.circle", foreground: AppTheme.ink)
+        Self.applyLiquidGlass(to: selectButton, title: "Auswählen",
+                              imageName: "B04SelectGreen", foreground: AppTheme.ink)
         selectButton.addTarget(self, action: #selector(selectTapped), for: .touchUpInside)
+        Self.applyLiquidGlass(to: deselectAllButton, title: "Alle auswählen",
+                              imageName: "B04SelectGreen", foreground: AppTheme.ink)
         deselectAllButton.addTarget(self, action: #selector(deselectAllTapped), for: .touchUpInside)
         selectCheckButton.addTarget(self, action: #selector(doneTapped), for: .touchUpInside)
         selectCheckButton.backgroundColor = AppTheme.penSelection
@@ -294,6 +296,9 @@ final class TrashWindowView: UIView {
         }
     }
 
+    /// V224 (#1): letzter Chrome-Modus — nur echte Modus-WECHSEL animieren.
+    private var lastChromeMode: Bool? = nil
+
     @objc private func selectTapped() {
         if !selectionMode {
             // V216 (G4): Auswahlstart ist IMMER LEER. V218 (#13): „Massenlösch-Bug
@@ -312,8 +317,14 @@ final class TrashWindowView: UIView {
     }
 
     @objc private func deselectAllTapped() {
-        // V216 (G4): „Alle abwählen" — eigener Button, ganz links.
-        selectedIDs = []
+        // V224 (#1): Toggle wie auf dem Home-Bildschirm: erst alles, dann wieder nichts.
+        HomePencilHaptics.tap(in: deselectAllButton)
+        let total = entryOrder.count
+        if total > 0 && selectedIDs.count == total {
+            selectedIDs = []
+        } else {
+            selectedIDs = Set(entryOrder)
+        }
         refreshSelectionChrome()
     }
 
@@ -324,93 +335,90 @@ final class TrashWindowView: UIView {
     }
 
     private func refreshSelectionChrome() {
-        // V218 (#13): „der Auswählen-Button … viel zu breit … soll sich zu einer
-        // Flüssigglas-Karte morphen wie bei Home mit einem grünen Häkchen … links
-        // daneben Alle abwählen/Wiederherstellen/Bewegen/Endgültig löschen, alle
-        // gleich breit … kein 3-zeiliges Textsystem … keine zweite Trennlinie." —
-        // Die Zeile morpht mit Feder-Animation um.
+        // V224 (#1): (a) Button heisst jetzt "Auswählen" mit dem Home-Auswahl-Icon,
+        // (b) links ein echter "Alle auswählen/abwählen"-Toggle (funktioniert),
+        // (c) die Buttons rutschen NUR noch beim Modus-Wechsel (vorher neu bei jedem
+        //     Ankreuzen, weil die Enter-Animation jedes Mal lief UND die Glas-Configs
+        //     bei jedem Klick neu gebaut wurden),
+        // (d) Aktionen erst bei Auswahl aktiv, (e) der Häkchen-Knopf ist weiss auf grün.
         doneButton.isHidden = true
-        // V222 (#5c): „Auswählen: Button soll sich vom Anfang an in den grünen Haken
-        // Button verwandeln … nicht dass man es anklicken muss. Es soll sich direkt
-        // umwandeln." — DER BUTTON morpht selbst (grün, prominentes Glas, Häkchen);
-        // der separate Häkchen-Knopf entfällt.
-        if selectionMode {
-            // V223 (#3): „wenn man ihn anklickt, sollte er ein grüner Kreis werden,
-            // sich verformen" — die Kapsel schrumpft zum Kreis (Layout: Breite = Höhe).
-            Self.applyLiquidGlass(to: selectButton, title: "", imageName: nil,
-                                  foreground: .white, prominent: true)
-            selectButton.setImage(UIImage(systemName: "checkmark",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)),
-                for: .normal)
-        } else {
-            Self.applyLiquidGlass(to: selectButton, title: "Alle auswählen",
-                                  imageName: "checkmark.circle", foreground: AppTheme.ink)
-            selectButton.setImage(nil, for: .normal)
-        }
-        // V223 (#3): „links die vier Buttons, da stehen alle Texte in zwei Zeilen …
-        // mach das auch besser" — kompaktere Innenabstände + max. zwei Zeilen.
-        for b in [selectButton, deselectAllButton, restoreButton, moveButton, purgeButton] {
-            guard var cfg = b.configuration else { continue }
-            cfg.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 9, bottom: 8, trailing: 9)
-            cfg.imagePadding = 5
-            b.configuration = cfg
-            b.titleLabel?.numberOfLines = 2
-            b.titleLabel?.textAlignment = .center
-            b.titleLabel?.lineBreakMode = .byWordWrapping
+        let modeChanged = (lastChromeMode != selectionMode)
+        lastChromeMode = selectionMode
+
+        if modeChanged {
+            if selectionMode {
+                Self.applyLiquidGlass(to: selectButton, title: "", imageName: nil,
+                                      foreground: .white, prominent: true)
+                let check = UIImage(systemName: "checkmark",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold))?
+                    .withRenderingMode(.alwaysTemplate)
+                selectButton.setImage(check, for: .normal)
+                selectButton.tintColor = .white
+            } else {
+                Self.applyLiquidGlass(to: selectButton, title: "Auswählen",
+                                      imageName: "B04SelectGreen", foreground: AppTheme.ink)
+                selectButton.setImage(nil, for: .normal)
+                selectButton.tintColor = AppTheme.ink
+            }
+            // V223 (#3): kompakte Innenabstände, max. zwei Zeilen.
+            for b in [selectButton, deselectAllButton, restoreButton, moveButton, purgeButton] {
+                guard var cfg = b.configuration else { continue }
+                cfg.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 9, bottom: 8, trailing: 9)
+                cfg.imagePadding = 5
+                b.configuration = cfg
+                b.titleLabel?.numberOfLines = 2
+                b.titleLabel?.textAlignment = .center
+                b.titleLabel?.lineBreakMode = .byWordWrapping
+            }
         }
         selectButton.isHidden = false
         selectCheckButton.isHidden = true
+
+        // Toggle links: Titel schaltet, Glas/Frame bleiben fest.
         deselectAllButton.isHidden = !selectionMode
-        // V223 (#3): „Abwählen und Auswählen soll Alle auswählen und Alle abwählen
-        // heißen und das Ankreuz-Icon haben".
-        Self.applyLiquidGlass(to: deselectAllButton, title: "Alle abwählen",
-                              imageName: "checkmark.circle", foreground: AppTheme.ink)
-        deselectAllButton.isEnabled = !selectedIDs.isEmpty
-        deselectAllButton.alpha = selectedIDs.isEmpty ? 0.45 : 1
-        // Optionen nur im Auswahl-Modus; KEINE zweite Trennlinie darunter (G4).
+        let total = entryOrder.count
+        let allSelected = total > 0 && selectedIDs.count == total
+        deselectAllButton.setTitle(allSelected ? "Alle abwählen" : "Alle auswählen", for: .normal)
+        deselectAllButton.isEnabled = selectionMode && total > 0
+        deselectAllButton.alpha = (selectionMode && total > 0) ? 1 : 0.45
+
+        // Optionen erst bei Auswahl aktiv (klar sichtbar deaktiviert).
         selectionBar.isHidden = !selectionMode
         moveButton.isHidden = false
-        restoreButton.isEnabled = !selectedIDs.isEmpty
-        purgeButton.isEnabled = !selectedIDs.isEmpty
-        moveButton.isEnabled = !selectedIDs.isEmpty
-        restoreButton.alpha = selectedIDs.isEmpty ? 0.45 : 1
-        purgeButton.alpha = selectedIDs.isEmpty ? 0.45 : 1
-        moveButton.alpha = selectedIDs.isEmpty ? 0.45 : 1
+        for b in [restoreButton, moveButton, purgeButton] {
+            b.isEnabled = !selectedIDs.isEmpty
+            b.alpha = selectedIDs.isEmpty ? 0.45 : 1
+        }
         for (id, card) in itemCards {
             card.setSelectionVisible(selectionMode, selected: selectedIDs.contains(id))
         }
-        // V218 (#13): „überall Animationen (Rutschen)" — die Options-Buttons gleiten
-        // beim Öffnen des Auswahlmodus weich ein, die Karte morpht (Feder).
+
         setNeedsLayout()
-        if !selectionMode {
-            // V223 (#3): Zurück zum breiten „Alle auswählen"-Slot — ebenfalls weich.
-            UIView.animate(withDuration: 0.26, delay: 0,
-                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0.4,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.layoutIfNeeded()
-            }
-        }
-        if selectionMode {
-            let optionButtons = [deselectAllButton as UIView, restoreButton, moveButton, purgeButton]
-            for v in optionButtons {
-                v.transform = CGAffineTransform(translationX: -18, y: 0)
-                v.alpha = 0
-            }
-            UIView.animate(withDuration: 0.34, delay: 0,
-                           usingSpringWithDamping: 0.82, initialSpringVelocity: 0.6,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                // V223 (#3): der Select-Slot morpht mit (Kapsel ↔ Kreis).
-                self.layoutIfNeeded()
-                for v in optionButtons {
-                    v.transform = .identity
-                    v.alpha = v === self.deselectAllButton && self.selectedIDs.isEmpty ? 0.45 : 1
+        if modeChanged {
+            if !selectionMode {
+                UIView.animate(withDuration: 0.26, delay: 0,
+                               usingSpringWithDamping: 0.86, initialSpringVelocity: 0.4,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.layoutIfNeeded()
                 }
-            }
-            selectCheckButton.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
-            UIView.animate(withDuration: 0.30, delay: 0,
-                           usingSpringWithDamping: 0.75, initialSpringVelocity: 0.8,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.selectCheckButton.transform = .identity
+            } else {
+                let optionButtons = [self.deselectAllButton as UIView, self.restoreButton,
+                                     self.moveButton, self.purgeButton]
+                for v in optionButtons {
+                    v.transform = CGAffineTransform(translationX: -18, y: 0)
+                    v.alpha = 0
+                }
+                UIView.animate(withDuration: 0.34, delay: 0,
+                               usingSpringWithDamping: 0.82, initialSpringVelocity: 0.6,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.layoutIfNeeded()
+                    for v in optionButtons {
+                        v.transform = .identity
+                        let isAction = (v === self.restoreButton || v === self.moveButton
+                                        || v === self.purgeButton)
+                        v.alpha = (isAction && self.selectedIDs.isEmpty) ? 0.45 : 1
+                    }
+                }
             }
         }
     }
@@ -439,12 +447,6 @@ final class TrashWindowView: UIView {
         guard !ids.isEmpty else { return }
         trashActionMenu?.removeFromSuperview()
         let menu = TrashActionMenuView(ids: ids, showsMove: ids.allSatisfy { entryIsNotebook[$0] != true })
-        menu.onSelect = { [weak self] in
-            guard let self else { return }
-            self.selectionMode = true
-            self.selectedIDs = Set(ids)
-            self.refreshSelectionChrome()
-        }
         menu.onRestore = { [weak self] in self?.restoreEntries(ids) }
         menu.onMove = { [weak self] in self?.presentMoveModal(ids: ids) }
         menu.onPurge = { [weak self] in self?.confirmPurge(ids: ids) }
@@ -517,13 +519,57 @@ final class TrashWindowView: UIView {
         }
     }
 
+    /// V224 (#1): „Der Eintrag soll smooth rausfahren" — die betroffenen Karten
+    /// fahren weich aus (Fade + Rückwärts-Scale), die verbleibenden rutschen danach
+    /// in ihre neuen Positionen (kein hartes Neuspringen).
+    private func reloadItemsSmoothly(removedIDs: Set<UUID>) {
+        var oldFrames: [UUID: CGRect] = [:]
+        for (id, card) in itemCards where !removedIDs.contains(id) {
+            oldFrames[id] = card.frame
+        }
+        reloadItems()
+        setNeedsLayout()
+        layoutIfNeeded()
+        for (id, card) in itemCards {
+            if let old = oldFrames[id] {
+                card.transform = CGAffineTransform(
+                    translationX: old.origin.x - card.frame.origin.x,
+                    y: old.origin.y - card.frame.origin.y)
+            }
+        }
+        UIView.animate(withDuration: 0.30, delay: 0,
+                       usingSpringWithDamping: 0.86, initialSpringVelocity: 0.5,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            for (_, card) in self.itemCards { card.transform = .identity }
+        }
+    }
+
+    private func animateRemovedCardsOut(_ ids: [UUID], completion: @escaping () -> Void) {
+        let cards = ids.compactMap { itemCards[$0] }
+        guard !cards.isEmpty else { completion(); return }
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseIn, .allowUserInteraction]) {
+            for card in cards {
+                card.alpha = 0
+                card.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+            }
+        } completion: { _ in completion() }
+    }
+
     private func restoreEntries(_ ids: [UUID]) {
         // V220 (#9): Lade-Overlay + ein Eintrag pro Runloop-Tick (Chunking).
-        beginTrashLoading("Wird wiederhergestellt…")
+        // V224 (#1): erst fahren die Karten aus, dann läuft die eigentliche Arbeit.
+        animateRemovedCardsOut(ids) {
+            self.beginTrashLoading("Wird wiederhergestellt…")
+            self.runRestoreSteps(ids)
+        }
+    }
+
+    private func runRestoreSteps(_ ids: [UUID]) {
         var remaining = ids
         func step() {
             guard let id = remaining.first else {
-                reloadItems()
+                reloadItemsSmoothly(removedIDs: Set(ids))
                 refreshSelectionChrome()
                 endTrashLoading()
                 return
@@ -546,12 +592,19 @@ final class TrashWindowView: UIView {
         let docIDs = ids.filter { entryIsNotebook[$0] == true }
         // V220 (#9): Lade-Overlay + Chunking — `purgeDocumentPermanently` löscht
         // Datei-Ordner SYNCHRON (für große Notizbücher = lange Aktion ohne Anzeige).
-        beginTrashLoading("Wird gelöscht…")
+        // V224 (#1): Karten fahren wie beim Wiederherstellen zuerst weich aus.
+        animateRemovedCardsOut(ids) {
+            self.beginTrashLoading("Wird gelöscht…")
+            self.runPurgeSteps(pageIDs: pageIDs, docIDs: docIDs, ids: ids)
+        }
+    }
+
+    private func runPurgeSteps(pageIDs: [UUID], docIDs: [UUID], ids: [UUID]) {
         if !pageIDs.isEmpty { PageTrashStore.shared.purge(ids: pageIDs) }
         var remaining = docIDs
         func step() {
             guard let id = remaining.first else {
-                reloadItems()
+                reloadItemsSmoothly(removedIDs: Set(ids))
                 refreshSelectionChrome()
                 endTrashLoading()
                 return
@@ -656,17 +709,17 @@ final class TrashWindowView: UIView {
 
     private func confirmPurge(ids: [UUID]) {
         // V216 (G4): echtes App-Warnfenster (HomeMenuStyleAlert) statt System-Alert.
-        let alert = AppActionAlertView(
+        // V224 (#1): „Lösch-Bestätigung = Apple-UIAlert (nicht eigener Dialog)".
+        let alert = UIAlertController(
             title: ids.count == 1 ? "Endgültig löschen?" : "\(ids.count) Einträge endgültig löschen?",
             message: "Diese Aktion kann nicht rückgängig gemacht werden.",
-            options: [
-                .init(title: "Abbrechen", color: AppTheme.penSelection, action: nil),
-                .init(title: "Endgültig löschen", color: .systemRed, isProminent: true) { [weak self] in
-                    self?.purgeEntries(ids)
-                }
-            ])
-        if let win = window {
-            alert.present(in: win, completion: nil)
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Endgültig löschen", style: .destructive) { [weak self] _ in
+            self?.purgeEntries(ids)
+        })
+        if let vc = hostViewController() {
+            vc.present(alert, animated: true)
         } else {
             purgeEntries(ids)
         }
@@ -717,7 +770,9 @@ final class TrashWindowView: UIView {
         doneButton.frame = .zero
         // Gleich breite Slots: Abwählen | Wiederherstellen | Bewegen | Endgültig löschen.
         let optX: CGFloat = 16
-        let optW = max(60, (panelW - 16 - selectSlotW - 12) - optX)
+        // V224 (#1): die 4 Aktions-Buttons sind BREITER und hängen direkt (8 pt) am
+        // Select-Knopf (im Auswahlmodus am grünen Kreis) — kein toter Streifen mehr.
+        let optW = max(60, (panelW - 16 - selectW - 8) - optX)
         let slotW = floor(optW / 4)
         deselectAllButton.frame = CGRect(x: optX, y: rowY, width: slotW, height: barH)
         selectionBar.frame = CGRect(x: optX + slotW, y: rowY,
@@ -736,12 +791,13 @@ final class TrashWindowView: UIView {
 
         // V223 (#3): „mach generell alles größer, und zwar drei Spalten" — 3 Spalten
         // mit größeren, leicht hochformatigen Feldern (mehr Platz für Vorschau + Name).
-        let pad: CGFloat = 18
-        let spacing: CGFloat = 16
+        let pad: CGFloat = 24
+        let spacing: CGFloat = 20
         let availW = panelW - pad * 2
         let cols = 3
         let cellW = floor((availW - spacing * CGFloat(cols - 1)) / CGFloat(cols))
-        let cellH = floor(cellW * 1.12)
+        // V224 (#1): „mach sie etwas kleiner" — kompaktere Zellen, Titel größer.
+        let cellH = floor(cellW * 1.04)
         for (i, entryID) in entryOrder.enumerated() {
             guard let card = itemCards[entryID] else { continue }
             let col = i % cols
@@ -777,6 +833,7 @@ final class TrashItemCard: UIControl {
         // nicht … da darf es keine Abrundung links geben" — der Buchrücken (linke
         // Kante) bleibt FLACH, alle anderen Ecken rund.
         previewBox.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+        previewImage.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
         nameLabel.text = notebook.name
         DocumentLibraryStore.shared.loadThumbnail(for: notebook) { [weak self] _, img in
             self?.previewImage.image = img
@@ -824,15 +881,24 @@ final class TrashItemCard: UIControl {
         previewBox.backgroundColor = AppTheme.surface
         previewBox.layer.cornerRadius = 10
         previewBox.layer.cornerCurve = .continuous
-        previewBox.layer.borderWidth = 1
-        previewBox.layer.borderColor = AppTheme.border.cgColor
-        previewBox.clipsToBounds = true
+        // V224 (#1): „kein grauer Rand, sondern grauer Schatten" — Haarlinien-Rand
+        // weg, dafür ein weicher grauer Schatten unter der Vorschau-Karte.
+        previewBox.layer.borderWidth = 0
+        previewBox.layer.borderColor = UIColor.clear.cgColor
+        previewBox.layer.shadowColor = UIColor.black.cgColor
+        previewBox.layer.shadowOpacity = 0.16
+        previewBox.layer.shadowRadius = 9
+        previewBox.layer.shadowOffset = CGSize(width: 0, height: 5)
+        previewBox.clipsToBounds = false
         previewBox.isUserInteractionEnabled = false
         addSubview(previewBox)
         previewImage.contentMode = .scaleAspectFill
         previewImage.clipsToBounds = true
+        previewImage.layer.cornerRadius = 10
+        previewImage.layer.cornerCurve = .continuous
         previewBox.addSubview(previewImage)
-        nameLabel.font = AppTheme.futuraMedium(11.5)
+        // V224 (#1): „Titel größer".
+        nameLabel.font = AppTheme.futuraMedium(13.5)
         nameLabel.textColor = AppTheme.ink
         nameLabel.textAlignment = .center
         nameLabel.lineBreakMode = .byTruncatingTail
@@ -860,25 +926,33 @@ final class TrashItemCard: UIControl {
         checkCircle.isChecked = selected
         // V223 (#3): „statt einen grünen Rand beim Ankreuzen, mach den Hintergrund
         // grün gefärbt, wie bei den anderen Auswahlen" — grünes Hintergrund-Overlay.
+        // V224 (#1): „der grüne Auswahl-Hintergrund muss persistent bleiben" —
+        // ROOT CAUSE V223: `isHighlighted`-didSet hat das Overlay beim Loslassen
+        // auf 0 animiert und löschte damit die grüne Auswahl. Zustand wird jetzt
+        // gemerkt; Hover/Druck hebt nur noch zusätzlich.
+        selectionShown = visible
+        selectionStateOn = selected
         highlightOverlay.backgroundColor = selected
             ? AppTheme.penSelection.withAlphaComponent(0.24)
             : UIColor.systemGray.withAlphaComponent(0.22)
-        highlightOverlay.alpha = selected ? 1 : 0
-        previewBox.layer.borderWidth = 1
-        previewBox.layer.borderColor = AppTheme.border.cgColor
+        highlightOverlay.alpha = (selected || isHighlighted) ? 1 : 0
     }
 
     @objc private func tapped() {
         onTap?()
     }
 
+    /// V224 (#1): gemerkter Auswahl-Zustand (grüner Hintergrund bleibt persistent).
+    private var selectionShown = false
+    private var selectionStateOn = false
+
     override var isHighlighted: Bool {
         didSet {
             // V218 (#13): grau-transparenter Hover/Klick-Background OHNE Schatten,
-            // im Normalzustand unsichtbar.
+            // im Normalzustand unsichtbar. V224 (#1): die grüne AUSWAHL bleibt.
             UIView.animate(withDuration: 0.14, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.highlightOverlay.alpha = self.isHighlighted ? 1 : 0
+                self.highlightOverlay.alpha = (self.isHighlighted || self.selectionStateOn) ? 1 : 0
             }
         }
     }
@@ -888,19 +962,19 @@ final class TrashItemCard: UIControl {
         highlightOverlay.frame = bounds
         // A5-Porträt-Verhältnis (0,72) — Vorschau mittig über dem Namen.
         // V223 (#3): „alles größer" — die Box füllt die größere Zelle, Name darunter.
-        let boxH = min(bounds.height - 34, floor((bounds.width - 16) / 0.72))
+        let boxH = min(bounds.height - 42, floor((bounds.width - 16) / 0.72))
         let boxW = floor(boxH * 0.72)
         previewBox.frame = CGRect(x: floor((bounds.width - boxW) * 0.5), y: 8,
                                   width: boxW, height: boxH)
         previewImage.frame = previewBox.bounds
         // V223 (#3): „Ankreuz-Haken mittig unten in der Vorschau" — der Badge-Frame
-        // wird NACH `previewBox.frame` gesetzt; vorher las er das STALE Frame der
-        // vorherigen Layout-Runde (Haken nie mittig unten).
-        checkCircle.frame = CGRect(x: previewBox.frame.midX - 12,
-                                   y: previewBox.frame.maxY - 30,
-                                   width: 24, height: 24)
-        let nameY = 8 + boxH + 6
-        nameLabel.frame = CGRect(x: 4, y: nameY, width: bounds.width - 8, height: 18)
+        // wird NACH `previewBox.frame` gesetzt. V224 (#1): „Ankreuz-Punkte größer und
+        // ein Stück weiter nach oben" — 28 pt, höher gesetzt.
+        checkCircle.frame = CGRect(x: previewBox.frame.midX - 14,
+                                   y: previewBox.frame.maxY - 42,
+                                   width: 28, height: 28)
+        let nameY = 8 + boxH + 8
+        nameLabel.frame = CGRect(x: 4, y: nameY, width: bounds.width - 8, height: 22)
     }
 }
 
@@ -915,61 +989,61 @@ final class TrashItemCard: UIControl {
 /// `RoundedActionButton` (46 pt, Icon + Label, Gruppen-Ecken) — kein UIPopover,
 /// kein Zentral-Alert.
 final class TrashActionMenuView: UIView {
-    var onSelect: (() -> Void)?
     var onRestore: (() -> Void)?
     var onMove: (() -> Void)?
     var onPurge: (() -> Void)?
     var onDismiss: (() -> Void)?
 
     private let dim = UIView()
-    private let card = UIView()
-    private let headerLabel = UILabel()
-    private var rows: [(button: RoundedActionButton, action: () -> Void)] = []
-    private let arrow = UIView()
+    private let panel = UIView()
+    private let titleLabel = UILabel()
+    private let closeButton = GlassCloseButton(frame: .zero)
+    private var rows: [(button: UIButton, action: () -> Void)] = []
 
     init(ids: [UUID], showsMove: Bool) {
         super.init(frame: .zero)
-        dim.backgroundColor = UIColor.black.withAlphaComponent(0.18)
-        dim.isUserInteractionEnabled = true
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.36)
+        dim.alpha = 0
+        dim.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(dimTapped)))
         addSubview(dim)
-        let tap = UITapGestureRecognizer(target: self, action: #selector(dimTapped))
-        dim.addGestureRecognizer(tap)
 
-        card.backgroundColor = AppTheme.surface
-        card.layer.cornerRadius = 22
-        card.layer.cornerCurve = .continuous
-        card.layer.borderWidth = 1
-        card.layer.borderColor = AppTheme.border.cgColor
-        card.layer.shadowColor = UIColor.black.cgColor
-        card.layer.shadowOpacity = 0.18
-        card.layer.shadowRadius = 24
-        card.layer.shadowOffset = CGSize(width: 0, height: 12)
-        addSubview(card)
+        panel.backgroundColor = AppTheme.surface
+        panel.layer.cornerRadius = 26
+        panel.layer.cornerCurve = .continuous
+        panel.layer.shadowColor = UIColor.black.cgColor
+        panel.layer.shadowOpacity = 0.24
+        panel.layer.shadowRadius = 24
+        panel.layer.shadowOffset = CGSize(width: 0, height: 10)
+        addSubview(panel)
 
-        headerLabel.text = ids.count == 1 ? "Was möchtest du tun?" : "\(ids.count) Einträge"
-        headerLabel.font = AppTheme.futuraDemi(13)
-        headerLabel.textColor = AppTheme.muted
-        headerLabel.textAlignment = .center
-        card.addSubview(headerLabel)
+        titleLabel.text = ids.count == 1 ? "Was möchtest du tun?" : "\(ids.count) Einträge"
+        titleLabel.font = AppTheme.futuraDemi(18)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        panel.addSubview(titleLabel)
 
-        arrow.backgroundColor = AppTheme.surface
-        arrow.layer.borderWidth = 1
-        arrow.layer.borderColor = AppTheme.border.cgColor
-        addSubview(arrow)
+        closeButton.setSymbol(name: "xmark", pointSize: 13.5, weight: .semibold)
+        closeButton.accessibilityLabel = "Schließen"
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        panel.addSubview(closeButton)
 
+        // V224 (#1): KEINE „Auswählen"-Option mehr (das macht der Auswahl-Knopf
+        // oben rechts) — nur die echten Aktionen.
         var entries: [(String, String, String, UIColor, () -> Void)] = [
-            ("Auswählen", "B04SelectGreen", "checkmark.circle", AppTheme.ink, { [weak self] in self?.onSelect?() }),
-            ("Wiederherstellen", "B03ArrowLeftBlack", "arrow.uturn.backward", AppTheme.ink, { [weak self] in self?.onRestore?() }),
+            ("Wiederherstellen", "B03ArrowLeftBlack", "arrow.uturn.backward", AppTheme.ink,
+             { [weak self] in self?.onRestore?() }),
         ]
         if showsMove {
-            entries.append(("Bewegen", "B04MoveBookGreen", "folder", AppTheme.ink, { [weak self] in self?.onMove?() }))
+            entries.append(("Bewegen", "B04MoveBookGreen", "folder", AppTheme.ink,
+                            { [weak self] in self?.onMove?() }))
         }
-        entries.append(("Endgültig löschen", "G08DeleteRed", "trash", .systemRed, { [weak self] in self?.onPurge?() }))
+        entries.append(("Endgültig löschen", "G08DeleteRed", "trash", .systemRed,
+                        { [weak self] in self?.onPurge?() }))
 
         for (i, entry) in entries.enumerated() {
             let (title, asset, fallback, color, action) = entry
             let row = RoundedActionButton()
-            row.restingColor = .clear
+            row.restingColor = AppTheme.surface
             row.hoverSurfaceColor = AppTheme.modeRest
             row.pressedSurfaceColor = AppTheme.pressed
             row.layer.borderWidth = 0
@@ -995,7 +1069,7 @@ final class TrashActionMenuView: UIView {
             }
             row.tag = 100 + i
             row.addTarget(self, action: #selector(rowTapped(_:)), for: .touchUpInside)
-            card.addSubview(row)
+            panel.addSubview(row)
             rows.append((row, action))
         }
     }
@@ -1006,60 +1080,67 @@ final class TrashActionMenuView: UIView {
         frame = host.bounds
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
         host.addSubview(self)
-        layoutCard(near: source)
-        card.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
-        card.alpha = 0
+        setNeedsLayout()
+        layoutIfNeeded()
+        panel.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+        panel.alpha = 0
         UIView.animate(withDuration: 0.28, delay: 0,
-                       usingSpringWithDamping: 0.78, initialSpringVelocity: 0.7,
+                       usingSpringWithDamping: 0.82, initialSpringVelocity: 0.6,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.card.transform = .identity
-            self.card.alpha = 1
+            self.dim.alpha = 1
+            self.panel.transform = .identity
+            self.panel.alpha = 1
         }
     }
 
-    private func layoutCard(near source: UIView) {
-        let rowH: CGFloat = 46
-        let w: CGFloat = 286
-        let gap: CGFloat = 10
-        let h = 20 + 28 + gap + CGFloat(rows.count) * rowH + 10
-        let src = source.convert(source.bounds, to: self)
-        var x = src.midX - w / 2
-        x = max(12, min(bounds.width - w - 12, x))
-        var y = src.maxY + 14
-        if y + h > bounds.height - 12 {
-            y = max(12, src.minY - h - 14)
-            arrow.transform = CGAffineTransform(rotationAngle: .pi)
-        }
-        card.frame = CGRect(x: x, y: y, width: w, height: h)
-        headerLabel.frame = CGRect(x: 12, y: 8, width: w - 24, height: 28)
-        var ry = 20 + 28 + gap
-        for (row, _) in rows {
-            row.frame = CGRect(x: 12, y: ry, width: w - 24, height: rowH)
-            ry += rowH
-        }
-        let arrowW: CGFloat = 18
-        var arrowFrame = CGRect(x: min(max(card.frame.midX - arrowW / 2, 8), bounds.width - arrowW - 8),
-                                y: card.frame.minY - 7, width: arrowW, height: 8)
-        if arrow.transform != .identity {
-            arrowFrame.origin.y = card.frame.maxY - 1
-        }
-        arrow.frame = arrowFrame
+    @objc private func closeTapped() {
+        dismissMenu()
     }
 
     @objc private func dimTapped() {
-        onDismiss?()
+        dismissMenu()
     }
 
     @objc private func rowTapped(_ sender: UIButton) {
         let idx = sender.tag - 100
         let action: () -> Void = rows.indices.contains(idx) ? rows[idx].action : {}
-        onDismiss?()
+        dismissMenu()
         action()
+    }
+
+    private func dismissMenu() {
+        UIView.animate(withDuration: 0.20, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseIn]) {
+            self.dim.alpha = 0
+            self.panel.alpha = 0
+            self.panel.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+        } completion: { _ in
+            self.removeFromSuperview()
+            self.onDismiss?()
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         dim.frame = bounds
+        let rowH: CGFloat = 46
+        let w: CGFloat = 300
+        let headerH: CGFloat = 56
+        let pad: CGFloat = 12
+        let contentH = CGFloat(rows.count) * rowH + CGFloat(max(0, rows.count - 1))
+        let panelH = min(headerH + pad * 2 + contentH, max(120, bounds.height - 40))
+        panel.frame = CGRect(x: round((bounds.width - w) * 0.5),
+                             y: round((bounds.height - panelH) * 0.5),
+                             width: w, height: panelH)
+        titleLabel.frame = CGRect(x: 56, y: (headerH - 26) * 0.5, width: w - 112, height: 26)
+        let btnSide: CGFloat = 30
+        closeButton.frame = CGRect(x: w - 14 - btnSide, y: (headerH - btnSide) * 0.5,
+                                   width: btnSide, height: btnSide)
+        var ry = headerH + pad
+        for (row, _) in rows {
+            row.frame = CGRect(x: pad, y: ry, width: w - pad * 2, height: rowH)
+            ry += rowH + 1
+        }
     }
 }
 

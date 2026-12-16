@@ -5701,7 +5701,11 @@ final class SettingsModalOverlayView: UIView {
     private let aiAddKeyButton = RoundedActionButton(frame: .zero)
     private let aiKeysCountLabel = UILabel()
     private let aiDeleteAllKeysButton = RoundedActionButton(frame: .zero)
-    private let aiResetProviderButton = RoundedActionButton(frame: .zero)
+    // V224 (#6): Trennlinie „Eigene Handschrift" <-> „KI-Anbieter", Key-Namen-Liste
+    // (Klick = Lösch-Bestätigung) + Limits-Hinweis. „Zurücksetzen" entfällt.
+    private let aiHandwritingDivider = UIView()
+    private var aiKeyListRows: [RoundedActionButton] = []
+    private let aiLimitsHintLabel = UILabel()
     private let rootHelpButton = RoundedActionButton(frame: .zero)
 
     // Sprache Page Views
@@ -6244,6 +6248,10 @@ final class SettingsModalOverlayView: UIView {
         ownHandwritingButton.addTarget(self, action: #selector(openOwnHandwritingPage),
                                        for: .touchUpInside)
         rootScroll.addSubview(ownHandwritingButton)
+        // V224 (#6b): Settings-Trennlinie zwischen „Eigene Handschrift" und „KI-Anbieter".
+        aiHandwritingDivider.backgroundColor = AppTheme.border
+        aiHandwritingDivider.isUserInteractionEnabled = false
+        rootScroll.addSubview(aiHandwritingDivider)
 
         // Untermenü "Eigene Handschrift": grüne Option + Beschreibungstext.
         // V214 (#7): „grüne Option Handschrift hinzufügen" → Apple-Eingabe
@@ -6317,7 +6325,7 @@ final class SettingsModalOverlayView: UIView {
         aiKeysTutorialLabel.textColor = AppTheme.muted
         aiKeysTutorialLabel.textAlignment = .left
         aiKeysTutorialLabel.numberOfLines = 0
-        aiKeysTutorialLabel.text = "So bekommst du einen Groq-API-Key:\n1. Öffne console.groq.com und erstelle einen Account.\n2. Öffne API Keys und wähle Create API Key.\n3. Kopiere den Key (beginnt mit gsk_) und füge ihn hier hinzu.\n\nDu kannst mehrere Keys (mehrere Accounts) hinterlegen. Alle Keys werden\nverschlüsselt im Keychain deines iPads gespeichert und nie wieder angezeigt."
+        aiKeysTutorialLabel.text = "Was ist ein API-Key?\nEin API-Key ist wie ein Passwort: Damit fragt die App bei Groq (deinem KI-Anbieter) Antworten für dich an. Den Key bekommst du kostenlos auf der Groq-Website.\n\nWas ist ein Ablaufdatum?\nEin API-Key läuft irgendwann ab – dieses Feld kannst du aber einfach frei lassen. Das Ablaufdatum ist egal.\n\nBrauche ich einen Namen?\nJa, ein Name ist nötig – egal welchen du wählst. So erkennst du deine Keys später in der Liste wieder."
         aiKeysScroll.addSubview(aiKeysTutorialLabel)
         aiAddKeyButton.setLabel("API-Key hinzufügen", destructive: false)
         aiAddKeyButton.setLeadingIcon(UIImage(systemName: "plus",
@@ -6341,14 +6349,14 @@ final class SettingsModalOverlayView: UIView {
         aiDeleteAllKeysButton.addTarget(self, action: #selector(aiDeleteAllKeysTapped(_:)),
                                         for: .touchUpInside)
         aiKeysScroll.addSubview(aiDeleteAllKeysButton)
-        configureGroupedButton(aiResetProviderButton,
-                               title: "Zurücksetzen",
-                               showsArrow: false,
-                               maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
-        aiResetProviderButton.setLabel("Zurücksetzen (Anbieter + alle Keys)", destructive: true)
-        aiResetProviderButton.addTarget(self, action: #selector(aiResetProviderTapped(_:)),
-                                        for: .touchUpInside)
-        aiKeysScroll.addSubview(aiResetProviderButton)
+        // V224 (#6e): "Zurücksetzen" entfernt ("Alle Keys löschen" reicht).
+        // V224 (#7i): Limits-Hinweis.
+        aiLimitsHintLabel.text = "Mehr API-Keys bringen mehr Nutzungslimit."
+        aiLimitsHintLabel.font = AppTheme.futuraMedium(12.5)
+        aiLimitsHintLabel.textColor = AppTheme.muted
+        aiLimitsHintLabel.textAlignment = .center
+        aiLimitsHintLabel.numberOfLines = 0
+        aiKeysScroll.addSubview(aiLimitsHintLabel)
         refreshAIProviderChrome()
 
         // 1b. Sprache page
@@ -7585,6 +7593,8 @@ final class SettingsModalOverlayView: UIView {
                                            width: max(40, listW - 24), height: 18)
         let ownHandY = specialSectionLabel.frame.maxY + 8
         ownHandwritingButton.setRestingFrame(CGRect(x: pad, y: ownHandY, width: listW, height: rowH))
+        // V224 (#6b): Trennlinie zwischen „Eigene Handschrift" und „KI-Anbieter".
+        aiHandwritingDivider.frame = CGRect(x: pad, y: ownHandY + rowH - 0.5, width: listW, height: 0.6)
         // V223 (#8f): „KI-Anbieter" DIREKT unter „Eigene Handschrift" (Gruppen-Unterkante).
         aiProviderButton.setRestingFrame(CGRect(x: pad, y: ownHandY + rowH, width: listW, height: rowH))
         rootOtherSectionLabel.frame = CGRect(x: pad + 12, y: ownHandY + rowH * 2 + 22,
@@ -7626,12 +7636,18 @@ final class SettingsModalOverlayView: UIView {
             CGSize(width: listW - 32, height: 120)).height)
         aiKeysCountLabel.frame = CGRect(x: pad + 16, y: aiAddKeyButton.frame.maxY + 14,
                                         width: listW - 32, height: max(18, cntH))
-        let delY = aiKeysCountLabel.frame.maxY + 16
+        // V224 (#6d): Key-Namen-Liste (Klick = Lösch-Bestätigung) + Limits-Hinweis.
+        var keyListY = aiKeysCountLabel.frame.maxY + 12
+        for row in aiKeyListRows {
+            row.setRestingFrame(CGRect(x: pad + 16, y: keyListY, width: listW - 32, height: 44))
+            keyListY += 44 + 6
+        }
+        aiLimitsHintLabel.frame = CGRect(x: pad + 16, y: keyListY + 2, width: listW - 32, height: 20)
+        let delY = aiLimitsHintLabel.frame.maxY + 12
         aiDeleteAllKeysButton.setRestingFrame(CGRect(x: pad, y: delY, width: listW, height: rowH))
-        aiResetProviderButton.setRestingFrame(CGRect(x: pad, y: delY + rowH,
-                                                     width: listW, height: rowH))
+        // V224 (#6e): die „Zurücksetzen"-Zeile entfällt.
         aiKeysScroll.contentSize = CGSize(width: w,
-                                          height: max(h + 1, delY + rowH * 2 + 24))
+                                          height: max(h + 1, delY + rowH + 24))
 
         // Sprache
         languageGermanButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
@@ -8007,6 +8023,13 @@ final class SettingsModalOverlayView: UIView {
         currentPageView = incoming
     }
 
+    /// V224 (#7): öffnet die Einstellungen direkt auf „KI-Anbieter" — genutzt vom
+    /// KI-Chat, wenn ohne Anbieter/Key gesendet wird.
+    func openAIProviderRoute() {
+        refreshAIProviderChrome()
+        navigate(to: .aiProvider, forward: true)
+    }
+
     func presentAnimated() {
         backdropView.alpha = 0
         panel.alpha = 0
@@ -8136,10 +8159,30 @@ final class SettingsModalOverlayView: UIView {
         aiProviderEmptyLabel.text = "Der KI-Assistent ist deaktiviert. Wähle unter „Anbieter“ „Groq“, um API-Keys zu hinterlegen."
         aiProviderNoneButton.showsCheckmark = !isGroq
         aiProviderGroqButton.showsCheckmark = isGroq
-        let count = AIProviderKeyStore.keyCount()
+        let names = AIProviderKeyStore.keyNames()
+        let count = names.count
         aiKeysCountLabel.text = count == 0
             ? "Noch keine Keys gespeichert. Die Keys werden verschlüsselt gespeichert und nie wieder angezeigt."
-            : "\(count) Keys gespeichert. Die Keys werden verschlüsselt gespeichert und nie wieder angezeigt."
+            : "\(count) von 10 Keys gespeichert. Tippe auf einen Namen, um genau diesen Key zu löschen."
+        // V224 (#6d): Key-Namen-Liste neu aufbauen (Klick = Lösch-Bestätigung).
+        for row in aiKeyListRows { row.removeFromSuperview() }
+        aiKeyListRows = []
+        for name in names {
+            let row = RoundedActionButton()
+            row.restingColor = AppTheme.surface
+            row.hoverSurfaceColor = AppTheme.pressed.withAlphaComponent(0.68)
+            row.pressedSurfaceColor = AppTheme.pressed
+            row.layer.borderWidth = 0
+            row.setLabel(name, color: AppTheme.ink)
+            row.showsArrow = false
+            row.usesFullPillCorners = true
+            row.customCornerRadius = 22
+            row.accessibilityLabel = name
+            row.addTarget(self, action: #selector(aiKeyRowTapped(_:)), for: .touchUpInside)
+            aiKeysScroll.addSubview(row)
+            aiKeyListRows.append(row)
+        }
+        setNeedsLayout()
     }
 
     @objc private func openAIProviderPage() {
@@ -8174,10 +8217,17 @@ final class SettingsModalOverlayView: UIView {
 
     @objc private func aiAddKeyTapped(_ sender: UIControl) {
         HomePencilHaptics.tap(in: sender)
+        // V224 (#6): „das Key Formular soll auch den Namen enthalten" — Name + Key,
+        // der Name ist erforderlich („Der Name ist erforderlich, egal").
         let alert = UIAlertController(
             title: "API-Key hinzufügen",
-            message: "Der Key wird verschlüsselt gespeichert und nie wieder angezeigt.",
+            message: "Name und Key eintragen. Der Key wird verschlüsselt gespeichert und nie wieder angezeigt.",
             preferredStyle: .alert)
+        alert.addTextField { field in
+            field.placeholder = "Name (z. B. iPad Schule)"
+            field.autocapitalizationType = .sentences
+            field.autocorrectionType = .no
+        }
         alert.addTextField { field in
             field.placeholder = "gsk_…"
             field.isSecureTextEntry = true
@@ -8186,8 +8236,31 @@ final class SettingsModalOverlayView: UIView {
         }
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
         alert.addAction(UIAlertAction(title: "Speichern", style: .default) { [weak self] _ in
-            let key = alert.textFields?.first?.text ?? ""
-            AIProviderKeyStore.addKey(key)
+            let name = alert.textFields?.first?.text ?? ""
+            let key = alert.textFields?.last?.text ?? ""
+            let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanName.isEmpty else {
+                // Name ist Pflicht — ohne Namen wird nichts gespeichert.
+                self?.aiAddKeyTapped(sender)
+                return
+            }
+            AIProviderKeyStore.addKey(key, name: cleanName)
+            self?.refreshAIProviderChrome()
+        })
+        presentHostedAlert(alert)
+    }
+
+    /// V224 (#6): Klick auf einen Key-Namen = sofortige Lösch-Bestätigung.
+    @objc private func aiKeyRowTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        guard let name = sender.accessibilityLabel, !name.isEmpty else { return }
+        let alert = UIAlertController(
+            title: "Key löschen?",
+            message: "Der Key „\(name)“ wird dauerhaft entfernt. Das kann nicht rückgängig gemacht werden.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Löschen", style: .destructive) { [weak self] _ in
+            AIProviderKeyStore.deleteKey(named: name)
             self?.refreshAIProviderChrome()
         })
         presentHostedAlert(alert)
@@ -8201,21 +8274,6 @@ final class SettingsModalOverlayView: UIView {
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
         alert.addAction(UIAlertAction(title: "Alle löschen", style: .destructive) { [weak self] _ in
-            AIProviderKeyStore.deleteAllKeys()
-            self?.refreshAIProviderChrome()
-        })
-        presentHostedAlert(alert)
-    }
-
-    @objc private func aiResetProviderTapped(_ sender: RoundedActionButton) {
-        onInteraction?(sender, sender.wasPressedByPencil)
-        let alert = UIAlertController(
-            title: "KI-Anbieter zurücksetzen?",
-            message: "Der Anbieter wird auf „Keiner“ gesetzt und alle API-Keys werden gelöscht.",
-            preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { [weak self] _ in
-            AIProviderKeyStore.providerRaw = "none"
             AIProviderKeyStore.deleteAllKeys()
             self?.refreshAIProviderChrome()
         })

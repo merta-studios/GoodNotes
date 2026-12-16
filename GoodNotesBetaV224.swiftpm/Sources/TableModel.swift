@@ -111,6 +111,20 @@ struct TableData: Codable, Equatable {
         return max(TableGeometry.minRowHeightNorm, (y1 - y0) / CGFloat(rowCount))
     }
 
+    /// V224 (#5): „Die neue Zeile/Spalte soll auch so groß sein wie die letzte
+    /// Zeile/Spalte" — die LEEREN Maße der letzten Spalte/Zeile (nicht der Durchschnitt).
+    var lastColumnWidth: CGFloat {
+        guard columnCount > 0 else { return TableGeometry.minColumnWidthNorm * 2 }
+        return max(TableGeometry.minColumnWidthNorm,
+                   columnPositions[columnCount] - columnPositions[columnCount - 1])
+    }
+
+    var lastRowHeight: CGFloat {
+        guard rowCount > 0 else { return TableGeometry.minRowHeightNorm * 2 }
+        return max(TableGeometry.minRowHeightNorm,
+                   rowPositions[rowCount] - rowPositions[rowCount - 1])
+    }
+
     func cellRect(row: Int, column: Int) -> CGRect {
         guard row >= 0, row < rowCount, column >= 0, column < columnCount else { return .zero }
         let x0 = columnPositions[column], x1 = columnPositions[column + 1]
@@ -1456,71 +1470,122 @@ enum TableGeometry {
 
     // MARK: - Add & Delete Column / Row Actions
 
-    /// Appends 1 column on the right edge if `columnCount < 25` and there is obstacle-free page space.
+    /// Appends 1 column on the right edge if `columnCount < 25`.
+    /// V224 (#5): „Die neue Zeile/Spalte soll so groß sein wie die letzte" (NICHT
+    /// Durchschnitt) und „wenn nicht genug Platz … dann soll automatisch so viel Platz
+    /// geschaffen werden, dass die Inhalte nicht berührt werden. Also die Inhalte
+    /// rutschen einfach mit. Und auf den Linien soll nichts berührt werden. Falls das
+    /// nicht reicht, dann wird weiterhin die Meldung angezeigt." — bei Platzmangel
+    /// rutscht die GANZE Tabelle (Raster + Zell-Inhalte) so weit nach links, bis die
+    /// volle neue Spalte sauber passt; anderer Inhalt (auch Striche auf Linien) wird
+    /// dabei NIEMALS berührt/verschoben. Erst wenn kein sauberer Rutscher existiert,
+    /// meldet der Aufrufer weiterhin „Kein Platz für eine weitere Spalte!".
     static func appendColumn(tableID: UUID, in strokes: [InkStroke]) -> [InkStroke]? {
         guard let idx = strokes.firstIndex(where: { $0.id == tableID }),
               let table = strokes[idx].tableData,
               table.canAddColumn else { return nil }
         let obstacles = outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
         let curB = table.bounds
-        let maxAvailW = (1 - pageMarginNorm) - curB.maxX
-        guard maxAvailW >= minColumnWidthNorm else { return nil }
-        let desiredAdd = min(table.averageColumnWidth, maxAvailW)
+        let addW = table.lastColumnWidth
+        var grownCols = table.columnPositions
+        grownCols.append(curB.maxX + addW)
 
-        // Binary-search max non-colliding added width up to `desiredAdd`.
-        func candidateRect(addW: CGFloat) -> CGRect {
-            CGRect(x: curB.minX, y: curB.minY, width: curB.width + addW, height: curB.height)
+        func fits(_ cols: [CGFloat]) -> Bool {
+            guard let x0 = cols.first, let x1 = cols.last else { return false }
+            guard x0 >= pageMarginNorm - 1e-6, x1 <= 1 - pageMarginNorm + 1e-6 else { return false }
+            let rect = CGRect(x: x0, y: curB.minY, width: x1 - x0, height: curB.height)
+            return !collides(rect, with: obstacles)
         }
-        var addW = desiredAdd
-        if collides(candidateRect(addW: addW), with: obstacles) {
-            var lo: CGFloat = 0, hi: CGFloat = desiredAdd
-            for _ in 0..<14 {
-                let mid = (lo + hi) * 0.5
-                if collides(candidateRect(addW: mid), with: obstacles) { hi = mid } else { lo = mid }
+        func shifted(_ s: CGFloat) -> [CGFloat] { grownCols.map { $0 - s } }
+
+        var finalCols: [CGFloat]?
+        if fits(grownCols) {
+            finalCols = grownCols
+        } else {
+            // Minimalen Linksrutsch suchen, der alles sauber macht (Inhalte ziehen mit).
+            let maxShift = max(0, curB.minX - pageMarginNorm)
+            if maxShift > 1e-6, fits(shifted(maxShift)) {
+                var lo: CGFloat = 0, hi = maxShift
+                for _ in 0..<18 {
+                    let mid = (lo + hi) * 0.5
+                    if fits(shifted(mid)) { hi = mid } else { lo = mid }
+                }
+                finalCols = shifted(hi)
             }
-            addW = lo
         }
-        guard addW >= minColumnWidthNorm else { return nil }
+        guard let newCols = finalCols else { return nil }
 
-        var newCols = table.columnPositions
-        newCols.append(curB.maxX + addW)
-        var updated = strokes
-        updated[idx].tableData = TableData(columnPositions: newCols, rowPositions: table.rowPositions,
-                                           removedDividers: table.removedDividers)
-        return updated
+        let newTable = TableData(columnPositions: newCols, rowPositions: table.rowPositions,
+                                 removedDividers: table.removedDividers)
+        return translatedTableAndCellContents(strokes: strokes, tableID: tableID,
+                                              from: table, to: newTable)
     }
 
-    /// Appends 1 row on the bottom edge if `rowCount < 25` and there is obstacle-free page space.
+    /// Appends 1 row on the bottom edge if `rowCount < 25`. V224 (#5): exakt wie
+    /// `appendColumn` — letzte Zeilenhöhe + Auto-Rutschen nach oben, sonst Meldung.
     static func appendRow(tableID: UUID, in strokes: [InkStroke]) -> [InkStroke]? {
         guard let idx = strokes.firstIndex(where: { $0.id == tableID }),
               let table = strokes[idx].tableData,
               table.canAddRow else { return nil }
         let obstacles = outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
         let curB = table.bounds
-        let maxAvailH = (1 - pageMarginNorm) - curB.maxY
-        guard maxAvailH >= minRowHeightNorm else { return nil }
-        let desiredAdd = min(table.averageRowHeight, maxAvailH)
+        let addH = table.lastRowHeight
+        var grownRows = table.rowPositions
+        grownRows.append(curB.maxY + addH)
 
-        func candidateRect(addH: CGFloat) -> CGRect {
-            CGRect(x: curB.minX, y: curB.minY, width: curB.width, height: curB.height + addH)
+        func fits(_ rows: [CGFloat]) -> Bool {
+            guard let y0 = rows.first, let y1 = rows.last else { return false }
+            guard y0 >= pageMarginNorm - 1e-6, y1 <= 1 - pageMarginNorm + 1e-6 else { return false }
+            let rect = CGRect(x: curB.minX, y: y0, width: curB.width, height: y1 - y0)
+            return !collides(rect, with: obstacles)
         }
-        var addH = desiredAdd
-        if collides(candidateRect(addH: addH), with: obstacles) {
-            var lo: CGFloat = 0, hi: CGFloat = desiredAdd
-            for _ in 0..<14 {
-                let mid = (lo + hi) * 0.5
-                if collides(candidateRect(addH: mid), with: obstacles) { hi = mid } else { lo = mid }
+        func shifted(_ s: CGFloat) -> [CGFloat] { grownRows.map { $0 - s } }
+
+        var finalRows: [CGFloat]?
+        if fits(grownRows) {
+            finalRows = grownRows
+        } else {
+            let maxShift = max(0, curB.minY - pageMarginNorm)
+            if maxShift > 1e-6, fits(shifted(maxShift)) {
+                var lo: CGFloat = 0, hi = maxShift
+                for _ in 0..<18 {
+                    let mid = (lo + hi) * 0.5
+                    if fits(shifted(mid)) { hi = mid } else { lo = mid }
+                }
+                finalRows = shifted(hi)
             }
-            addH = lo
         }
-        guard addH >= minRowHeightNorm else { return nil }
+        guard let newRows = finalRows else { return nil }
 
-        var newRows = table.rowPositions
-        newRows.append(curB.maxY + addH)
-        var updated = strokes
-        updated[idx].tableData = TableData(columnPositions: table.columnPositions, rowPositions: newRows,
-                                           removedDividers: table.removedDividers)
-        return updated
+        let newTable = TableData(columnPositions: table.columnPositions, rowPositions: newRows,
+                                 removedDividers: table.removedDividers)
+        return translatedTableAndCellContents(strokes: strokes, tableID: tableID,
+                                              from: table, to: newTable)
+    }
+
+    /// V224 (#5): reine Tabellen-Übersetzung — das Raster wandert, die Zell-Inhalte
+    /// rutschen mit (wie beim Verschieben der Tabelle, `applyTableAndCellShifts`),
+    /// Striche auf Linien und anderer Außen-Inhalt bleiben unangetastet.
+    private static func translatedTableAndCellContents(strokes: [InkStroke], tableID: UUID,
+                                                       from: TableData, to: TableData) -> [InkStroke] {
+        var result = strokes
+        for i in result.indices {
+            if result[i].id == tableID {
+                result[i].tableData = to
+            } else if isTableCompatible(result[i], excludingTableID: tableID),
+                      let group = ownedCellGroup(of: result[i], in: from),
+                      group.colRange.lowerBound < to.columnCount,
+                      group.rowRange.lowerBound < to.rowCount {
+                let dx = to.columnPositions[group.colRange.lowerBound]
+                    - from.columnPositions[group.colRange.lowerBound]
+                let dy = to.rowPositions[group.rowRange.lowerBound]
+                    - from.rowPositions[group.rowRange.lowerBound]
+                if abs(dx) > 1e-6 || abs(dy) > 1e-6 {
+                    result[i] = SelectionGeometry.translated(result[i], dx: dx, dy: dy)
+                }
+            }
+        }
+        return result
     }
 
     /// Deletes column `colIndex` (when `columnCount > 1`), removing strokes owned by that column
