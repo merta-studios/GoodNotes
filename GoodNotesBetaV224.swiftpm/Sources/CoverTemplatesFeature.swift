@@ -179,6 +179,9 @@ final class CoverTemplateStore {
         var version: Int = 1
         var categories: [CoverTemplateCategory]
         var lastUsed: CoverTemplateDescriptor?
+        /// V224 (#2): „Empfohlen soll auch Umschläge merken" — zuletzt benutzte
+        /// Umschläge (move-to-front, keine Duplikate), wie bei Papier.
+        var recentCovers: [CoverTemplateDescriptor]?
     }
 
     private let fileURL: URL
@@ -187,6 +190,11 @@ final class CoverTemplateStore {
     private let previewCache = NSCache<NSString, UIImage>()
     private(set) var categories: [CoverTemplateCategory] = []
     var lastUsedCover: CoverTemplateDescriptor = .defaultCover
+    /// V224 (#2): zuletzt benutzte Umschläge — werden in „Seite hinzufügen →
+    /// Empfohlen" als Karten gezeigt (Klick fügt sie unverändert ein wie Papier).
+    private(set) var recentCovers: [CoverTemplateDescriptor] = []
+    /// V224 (#2): wie viele Umschlag-Karten „Empfohlen" höchstens zeigt.
+    static let maxPersistedRecents = 10
 
     private init() {
         let fm = FileManager.default
@@ -326,14 +334,18 @@ final class CoverTemplateStore {
            !payload.categories.isEmpty {
             categories = payload.categories
             lastUsedCover = payload.lastUsed ?? .defaultCover
+            recentCovers = payload.recentCovers ?? []
         } else {
             categories = Self.builtInCategories()
             lastUsedCover = .defaultCover
+            recentCovers = []
         }
     }
 
     private func save() {
-        let payload = PersistedPayload(version: 1, categories: categories, lastUsed: lastUsedCover)
+        let payload = PersistedPayload(version: 1, categories: categories,
+                                       lastUsed: lastUsedCover,
+                                       recentCovers: recentCovers)
         let enc = JSONEncoder()
         if let data = try? enc.encode(payload) {
             try? data.write(to: fileURL, options: .atomic)
@@ -343,6 +355,14 @@ final class CoverTemplateStore {
 
     func recordUsed(_ descriptor: CoverTemplateDescriptor) {
         lastUsedCover = descriptor
+        // V224 (#2): „immer wenn man … einen Umschlag … bereits verwendet hat, also
+        // vorhanden ist, dann soll es nicht dupliziert werden, sondern nach vorne
+        // rücken" — Move-to-front DEDUP über die ID.
+        recentCovers.removeAll { $0.id == descriptor.id }
+        recentCovers.insert(descriptor, at: 0)
+        if recentCovers.count > Self.maxPersistedRecents {
+            recentCovers = Array(recentCovers.prefix(Self.maxPersistedRecents))
+        }
         save()
     }
 

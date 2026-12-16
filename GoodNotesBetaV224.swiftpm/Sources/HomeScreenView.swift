@@ -4404,6 +4404,15 @@ final class ImportModalOverlayView: UIView {
             guard let doc = CGPDFDocument(url as CFURL) else { return nil }
             return max(1, doc.numberOfPages)
         }
+        // V224 (#4): „Share-Sheet-Import wird abgelehnt (ungültige Datei)" — ROOT CAUSE:
+        // der Analyzer kannte NUR PDF/Bilder; `.godnotesadvanced` kam nie weiter zum
+        // (bereits existierenden) Decoder. Jetzt exakt wie PDF: dekodieren, Seitenzahl
+        // liefern; defekte Datei = weiterhin „Diese Datei kann nicht importiert werden".
+        if ext == GodNotesAdvancedFile.fileExtension {
+            guard let data = try? Data(contentsOf: url), !data.isEmpty,
+                  let file = try? GodNotesAdvancedFile.decode(from: data) else { return nil }
+            return max(1, file.pages.count)
+        }
         let imgExts = ["png", "jpg", "jpeg", "heic", "webp", "tiff", "gif", "bmp"]
         if imgExts.contains(ext) {
             return CGImageSourceCreateWithURL(url as CFURL, nil) != nil ? 1 : nil

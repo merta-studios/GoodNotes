@@ -9,7 +9,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV223App: App {
+struct GoodNotesBetaV224App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
@@ -75,6 +75,10 @@ private final class NotebookHostViewController: UIViewController {
         rootView.addSubview(editorClipContainer)
 
         notebookView.hostViewController = self
+        // V224 (#7): Senden ohne Anbieter/Key im KI-Chat → KI-Anbieter-Einstellungen.
+        notebookView.onOpenAISettings = { [weak self] in
+            self?.presentHomeSettingsOverlay(openAIProvider: true)
+        }
         notebookView.onTapHome = { [weak self] in
             self?.notebookView.prepareForReturningHome()
             self?.transitionEditorToHome()
@@ -387,8 +391,13 @@ private final class NotebookHostViewController: UIViewController {
 
     // MARK: - Home Screen & Share Sheet Modals
 
-    private func presentHomeSettingsOverlay() {
-        guard homeSettingsOverlay == nil else { return }
+    /// V224 (#7): `openAIProvider: true` öffnet direkt „KI-Anbieter" (KI-Chat
+    /// ohne Anbieter/Key gesendet).
+    private func presentHomeSettingsOverlay(openAIProvider: Bool = false) {
+        if let existing = homeSettingsOverlay {
+            if openAIProvider { existing.openAIProviderRoute() }
+            return
+        }
         homeScreenView.dismissPopovers(animated: false)
         let overlay = SettingsModalOverlayView(frame: view.bounds)
         overlay.onDismiss = { [weak self, weak overlay] in
@@ -420,6 +429,9 @@ private final class NotebookHostViewController: UIViewController {
         rootView.addSubview(overlay)
         homeSettingsOverlay = overlay
         overlay.presentAnimated()
+        if openAIProvider {
+            overlay.openAIProviderRoute()
+        }
     }
 
     private func presentHomeManageCoverTemplatesOverlay() {

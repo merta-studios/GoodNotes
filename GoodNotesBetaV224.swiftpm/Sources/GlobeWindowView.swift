@@ -104,6 +104,25 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private var chatChipCloseButtons: [UIButton] = []
     private var chatAttachments: [UIImage] = []
     private var chatInputH: CGFloat = 30
+    // V224 (#7): KI-Chat-System — Verlauf (Dokument-Stil, älteste Nachricht oben),
+    // Sync-Status, Rate-Limit-Anzeige (Min-Countdown + Tages-Balken), Typewriter.
+    private let chatSyncLabel = UILabel()
+    private let chatHistoryScroll = UIScrollView()
+    private var chatMessageViews: [(container: UIView, label: UILabel, role: String)] = []
+    private var chatHistory: [AIChatMessage] = []
+    private var chatTypewriterTimer: Timer?
+    private var chatTypewriterFullText = ""
+    private var chatTypewriterIndex = 0
+    private weak var chatTypewriterLabel: UILabel?
+    private let chatRateLabel = UILabel()
+    private let chatDailyBarBack = UIView()
+    private let chatDailyBarFill = UIView()
+    private let chatDailyLabel = UILabel()
+    private var chatDayFraction: CGFloat = 1
+    private var chatCountdownTimer: Timer?
+    private var chatSendInFlight = false
+    /// V224 (#7): „Senden ohne Anbieter/Key → KI-Anbieter-Einstellungen öffnen".
+    var onOpenAISettings: (() -> Void)?
     private let backButton = UIButton(type: .system)
     private var detailVisible = false
     private let closeButton = UIButton(type: .system)
@@ -419,7 +438,49 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatSendButton.layer.cornerRadius = 0
         chatSendButton.layer.borderWidth = 1
         chatSendButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        // V224 (#7b): „Senden-Button erst, wenn mindestens 1 Zeichen im Textfeld" +
+        // V224 (#7): echte Senden-Aktion.
+        chatSendButton.addTarget(self, action: #selector(chatSendTapped), for: .touchUpInside)
+        chatSendButton.isHidden = true
         detailView.addSubview(chatSendButton)
+
+        // V224 (#7): Sync-Status oben im Chat („synchronisiert"/„nicht synchronisiert").
+        chatSyncLabel.font = AppTheme.futuraMedium(11.5)
+        chatSyncLabel.textColor = UIColor.white.withAlphaComponent(0.55)
+        chatSyncLabel.textAlignment = .right
+        chatSyncLabel.text = "nicht synchronisiert"
+        detailView.addSubview(chatSyncLabel)
+
+        // V224 (#7c): scrollbarer Verlauf — älteste Nachricht OBEN, neue darunter.
+        chatHistoryScroll.backgroundColor = .clear
+        chatHistoryScroll.alwaysBounceVertical = true
+        chatHistoryScroll.showsVerticalScrollIndicator = true
+        detailView.addSubview(chatHistoryScroll)
+
+        // V224 (#7f/7g): „Du kannst wieder schreiben in: X" + Tageslimit-Balken.
+        chatRateLabel.font = AppTheme.futuraDemi(13)
+        chatRateLabel.textColor = UIColor.systemOrange
+        chatRateLabel.textAlignment = .center
+        chatRateLabel.isHidden = true
+        detailView.addSubview(chatRateLabel)
+        chatDailyBarBack.backgroundColor = UIColor.white.withAlphaComponent(0.18)
+        chatDailyBarBack.layer.cornerRadius = 3
+        detailView.addSubview(chatDailyBarBack)
+        chatDailyBarFill.backgroundColor = UIColor.systemGreen
+        chatDailyBarFill.layer.cornerRadius = 3
+        chatDailyBarBack.addSubview(chatDailyBarFill)
+        chatDailyLabel.font = AppTheme.futuraMedium(11.5)
+        chatDailyLabel.textColor = UIColor.white.withAlphaComponent(0.55)
+        chatDailyLabel.textAlignment = .center
+        chatDailyLabel.text = "Nutzungslimits: 100 % übrig"
+        detailView.addSubview(chatDailyLabel)
+
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(chatServiceStateChanged),
+            name: AIChatService.didChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(chatTextsChanged),
+            name: UITextView.textDidChangeNotification, object: nil)
 
         chatAttachmentsBar.isHidden = true
         detailView.addSubview(chatAttachmentsBar)
@@ -671,12 +732,14 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // Resize-Greifer, „Wie kann ich dir helfen?" zentral, „Chats:"-Seite von links.
         if !chatInputTextView.isHidden {
             let backSideL: CGFloat = 30
+            // V224 (#7): Sync-Status oben rechts neben dem Zurück-Button.
+            chatSyncLabel.frame = CGRect(x: 46, y: 8, width: max(40, w - 46 - 46), height: 30)
             // V218 (#9): „Chats"-Button direkt unter dem Zurück-Button.
             // V221 (#6): „Menü-Button quadratisch" — 30×30 wie alle anderen Knöpfe.
             chatMenuButton.frame = CGRect(x: 8, y: 8 + backSideL + 8, width: 30, height: 30)
             // V218 (#9): „Wie kann ich dir helfen?" NUR beim KI-Assistenten.
             chatHelpLabel.frame = CGRect(x: 0, y: round(h * 0.5) - 20, width: w, height: 40)
-            chatHelpLabel.isHidden = !chatAttachments.isEmpty
+            chatHelpLabel.isHidden = !chatAttachments.isEmpty || !chatMessageViews.isEmpty
             // Bottom-Row: [Plus 30][Textbox][Absenden 30][Greifer 26]
             let sendSide: CGFloat = 30
             let plusSide: CGFloat = 30
@@ -693,6 +756,17 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             chatInputTextView.frame = CGRect(x: 8 + plusSide + 8, y: inputY,
                                              width: max(60, sendX - 8 - (8 + plusSide + 8)),
                                              height: chatInputH)
+            // V224 (#7): Verlauf zwischen oberer Zeile und der Limit-Zeile.
+            let stackBottom = inputY - (chatAttachments.isEmpty ? 0 : (48 + 8))
+            chatRateLabel.frame = CGRect(x: 8, y: stackBottom - 22, width: w - 16, height: 20)
+            chatDailyBarBack.frame = CGRect(x: 8, y: stackBottom - 32, width: w - 16, height: 6)
+            chatDailyBarFill.frame = CGRect(x: 0, y: 0,
+                                            width: round(max(0, min(1, chatDayFraction)) * max(0, w - 16)),
+                                            height: 6)
+            chatDailyLabel.frame = CGRect(x: 8, y: stackBottom - 52, width: w - 16, height: 18)
+            chatHistoryScroll.frame = CGRect(x: 8, y: 44, width: w - 16,
+                                             height: max(30, stackBottom - 56 - 44))
+            layoutChatMessages()
             let chipsH: CGFloat = chatAttachments.isEmpty ? 0 : (48 + 8)
             chatAttachmentsBar.frame = CGRect(x: 8, y: inputY - chipsH,
                                               width: w - 16, height: chipsH)
@@ -715,7 +789,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             // Layouts mitten in der Animation. bounds/center sind transform-sicher.
             chatSidebarView.bounds = CGRect(x: 0, y: 0, width: sbW, height: h)
             chatSidebarView.center = CGPoint(x: sbW * 0.5, y: h * 0.5)
-            chatSidebarTitle.frame = CGRect(x: 14, y: 8 + 30 + 12, width: sbW - 28, height: 24)
+            chatSidebarTitle.frame = CGRect(x: 46, y: 8, width: sbW - 46 - 14, height: 30)
             // V221 (#6): „Seitenleiste offen → Menü bleibt, KEIN ✕ (Pfeil-zurück regelt)"
             // — das ✕ der Seitenleiste entfällt; der Hamburger bleibt sichtbar und
             // bedienbar (liegt ÜBER der Seitenleiste), der Zurück-Knopf schließt sie.
@@ -726,6 +800,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             // Letztes nach vorn (über Chat-Verlauf/Eingabezeile/Anhänge).
             detailView.bringSubviewToFront(chatSidebarDim)
             detailView.bringSubviewToFront(chatSidebarView)
+            // V224 (#6): Der Zurück-Button ist das EINZIGE über der Sidebar (sie
+            // war sonst nicht schließbar, weil er dahinter lag) + „Chats:" rechts
+            // daneben (siehe chatSidebarTitle-Frame oben).
+            detailView.bringSubviewToFront(backButton)
             if !chatSidebarVisible {
                 detailView.bringSubviewToFront(chatMenuButton)
             }
@@ -1126,6 +1204,199 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             chatInputH = target
             setNeedsLayout()
         }
+        // V224 (#7b): Senden nur bei ≥1 Zeichen.
+        refreshChatChrome()
+    }
+
+    // MARK: - V224 (#7): KI-Chat-System
+
+    @objc private func chatTextsChanged(_ note: Notification) {
+        guard let tv = note.object as? UITextView, tv === chatInputTextView else { return }
+        refreshChatChrome()
+    }
+
+    @objc private func chatServiceStateChanged() {
+        refreshChatChrome()
+    }
+
+    /// Senden: Nachricht in den Verlauf, Text raus aus der Textbox, Antwort
+    /// buchstabenweise (unregelmäßige ms). Ohne Anbieter/Key → Einstellungen.
+    @objc private func chatSendTapped() {
+        let text = chatInputTextView.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty, !chatSendInFlight else { return }
+        let service = AIChatService.shared
+        // 7a/7c: ohne Anbieter → KI-Anbieter-Einstellungen; ohne Key ebenso.
+        guard service.hasProvider, service.hasKeys else {
+            onOpenAISettings?()
+            return
+        }
+        // 7f: Min-Limit erschöpft → gesperrt (Countdown sichtbar).
+        if let blocked = service.minuteBlockedUntil, blocked > Date() {
+            refreshChatChrome()
+            return
+        }
+        chatSendInFlight = true
+        appendChatMessage(role: "user", text: text)
+        chatHistory.append(AIChatMessage(role: "user", content: text))
+        chatInputTextView.text = ""
+        textViewDidChange(chatInputTextView)
+        refreshChatChrome()
+        // Antwort-Platzhalter (Ziel des Typewriters).
+        let answerLabel = appendChatMessage(role: "assistant", text: "")
+        AIChatService.shared.send(history: chatHistory) { [weak self] outcome in
+            guard let self else { return }
+            self.chatSendInFlight = false
+            switch outcome {
+            case .success(let answer):
+                self.chatHistory.append(AIChatMessage(role: "assistant", content: answer))
+                self.startTypewriter(answer, into: answerLabel)
+            case .failure(let error):
+                // 7l: Fehler — Nachricht bleibt sichtbar + rote Warnung (Ausrufezeichen),
+                // der Text geht ZURÜCK in die Textbox, der Fehler-Kontext wird beim
+                // nächsten Senden mitgegeben (siehe AIChatService).
+                self.removeChatMessage(answerLabel)
+                self.markLastMessageError(error)
+                self.chatInputTextView.text = text
+                self.textViewDidChange(self.chatInputTextView)
+            }
+            self.refreshChatChrome()
+        }
+    }
+
+    /// Fügt eine Nachricht oben im Verlauf an (Dokument-Stil: neue unter die alten).
+    @discardableResult
+    private func appendChatMessage(role: String, text: String) -> UILabel {
+        let container = UIView()
+        let isUser = role == "user"
+        container.backgroundColor = isUser
+            ? UIColor.white.withAlphaComponent(0.14)
+            : UIColor.white.withAlphaComponent(0.07)
+        container.layer.cornerRadius = 10
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.font = UIFont.systemFont(ofSize: 13.5)
+        label.textColor = .white
+        label.text = (isUser ? "Du:\n" : "KI:\n") + text
+        container.addSubview(label)
+        chatHistoryScroll.addSubview(container)
+        chatMessageViews.append((container, label, role))
+        layoutChatMessages()
+        // zum neuesten Inhalt scrollen
+        let bottom = chatHistoryScroll.contentSize.height - chatHistoryScroll.bounds.height
+        if bottom > 0 {
+            chatHistoryScroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: true)
+        }
+        return label
+    }
+
+    private func removeChatMessage(_ label: UILabel) {
+        guard let idx = chatMessageViews.firstIndex(where: { $0.label === label }) else { return }
+        chatMessageViews[idx].container.removeFromSuperview()
+        chatMessageViews.remove(at: idx)
+        layoutChatMessages()
+    }
+
+    /// 7l: letzte Nutzer-Nachricht mit roter Warnung (Ausrufezeichen) markieren.
+    private func markLastMessageError(_ error: String) {
+        guard let entry = chatMessageViews.last(where: { $0.role == "user" }) else { return }
+        entry.label.textColor = .systemRed
+        if let existing = entry.label.text {
+            entry.label.text = existing + "\n⚠️ " + error
+        }
+        entry.container.backgroundColor = UIColor.systemRed.withAlphaComponent(0.16)
+        layoutChatMessages()
+    }
+
+    private func layoutChatMessages() {
+        let scrollW = chatHistoryScroll.bounds.width
+        guard scrollW > 1 else { return }
+        let w = scrollW - 16
+        var y: CGFloat = 8
+        for entry in chatMessageViews {
+            let size = entry.label.sizeThatFits(
+                CGSize(width: w - 24, height: .greatestFiniteMagnitude))
+            let h = ceil(size.height) + 18
+            entry.container.frame = CGRect(x: 8, y: y, width: w, height: h)
+            entry.label.frame = CGRect(x: 12, y: 9, width: w - 24, height: h - 18)
+            y += h + 8
+        }
+        chatHistoryScroll.contentSize = CGSize(width: scrollW, height: max(y + 8, 1))
+    }
+
+    /// 7e/7g: Antwort buchstabenweise mit unregelmäßigen Pausen (12–48 ms).
+    private func startTypewriter(_ full: String, into label: UILabel) {
+        chatTypewriterTimer?.invalidate()
+        chatTypewriterFullText = full
+        chatTypewriterIndex = 0
+        chatTypewriterLabel = label
+        label.text = "KI:\n"
+        scheduleTypewriterTick()
+    }
+
+    private func scheduleTypewriterTick() {
+        chatTypewriterTimer?.invalidate()
+        let delay = Double.random(in: 0.012...0.048)
+        chatTypewriterTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) {
+            [weak self] _ in
+            guard let self else { return }
+            let full = self.chatTypewriterFullText
+            guard self.chatTypewriterIndex < full.count else {
+                self.chatTypewriterTimer = nil
+                self.chatTypewriterLabel = nil
+                self.layoutChatMessages()
+                return
+            }
+            let idx = full.index(full.startIndex, offsetBy: self.chatTypewriterIndex)
+            let base = "KI:\n"
+            self.chatTypewriterLabel?.text = base + String(full[...idx])
+            self.chatTypewriterIndex += 1
+            self.layoutChatMessages()
+            self.scheduleTypewriterTick()
+        }
+    }
+
+    /// 7b/7d/7f/7g: Senden-Knopf, Sync-Status, Countdown, Tageslimit.
+    private func refreshChatChrome() {
+        let service = AIChatService.shared
+        // 7d: Sync-Status.
+        chatSyncLabel.text = service.isSynced ? "synchronisiert" : "nicht synchronisiert"
+        chatSyncLabel.textColor = service.isSynced
+            ? UIColor.systemGreen.withAlphaComponent(0.9)
+            : UIColor.white.withAlphaComponent(0.55)
+        // 7b: Senden nur bei ≥1 Zeichen (und nicht während der Antwort).
+        let text = chatInputTextView.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasText = !text.isEmpty
+        chatSendButton.isHidden = !hasText
+        let sendEnabled = hasText && !chatSendInFlight
+            && (service.minuteBlockedUntil ?? .distantPast) <= Date()
+        chatSendButton.isEnabled = sendEnabled
+        chatSendButton.alpha = sendEnabled ? 1 : 0.45
+        // 7f: „Du kannst wieder schreiben in: X" — Live-Sekunden-Countdown.
+        if let blocked = service.minuteBlockedUntil, blocked > Date() {
+            chatRateLabel.isHidden = false
+            let secs = max(0, Int(ceil(blocked.timeIntervalSinceNow)))
+            chatRateLabel.text = "Du kannst wieder schreiben in: \(secs)"
+            ensureCountdownTimer()
+        } else {
+            chatRateLabel.isHidden = true
+        }
+        // 7g: Tageslimit-Balken + „Nutzungslimits: X % übrig".
+        chatDayFraction = CGFloat(service.dayRemainingFraction)
+        chatDailyLabel.text = "Nutzungslimits: \(service.dayRemainingPercent) % übrig"
+        setNeedsLayout()
+    }
+
+    private func ensureCountdownTimer() {
+        guard chatCountdownTimer == nil else { return }
+        chatCountdownTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) {
+            [weak self] _ in
+            guard let self else { return }
+            if (AIChatService.shared.minuteBlockedUntil ?? .distantPast) <= Date() {
+                self.chatCountdownTimer?.invalidate()
+                self.chatCountdownTimer = nil
+            }
+            self.refreshChatChrome()
+        }
     }
 
     // V216 (G3): öffentliche API für die Lasso-„KI-Assistent"-Aktion.
@@ -1298,12 +1569,21 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // V215 (#3): „KI-Assistent" bekommt unten die Chat-TextBox wie bei YouTube.
         let isChat = (title == "KI-Assistent")
         // V218 (#9): „Wie kann ich dir helfen?" NUR beim KI-Assistenten — sonst nie.
-        chatHelpLabel.isHidden = !isChat || !chatAttachments.isEmpty
+        chatHelpLabel.isHidden = !isChat || !chatAttachments.isEmpty || !chatMessageViews.isEmpty
         chatMenuButton.isHidden = !isChat
         chatPlusButton.isHidden = !isChat
         chatInputTextView.isHidden = !isChat
         chatSendButton.isHidden = !isChat
         chatAttachmentsBar.isHidden = !isChat || chatAttachments.isEmpty
+        // V224 (#7): Sync-Status, Verlauf und Limits nur beim KI-Assistenten.
+        chatSyncLabel.isHidden = !isChat
+        chatHistoryScroll.isHidden = !isChat
+        chatDailyLabel.isHidden = !isChat
+        chatDailyBarBack.isHidden = !isChat
+        if !isChat {
+            chatRateLabel.isHidden = true
+        }
+        refreshChatChrome()
         if !isVideo {
             playerView.isHidden = true
             playerView.loadHTMLString("", baseURL: nil)

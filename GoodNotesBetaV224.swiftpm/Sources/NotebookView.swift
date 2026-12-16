@@ -13,6 +13,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// so all Bar 3 / Selection Bar `showPenPanel` child VCs attach to the exact VC
     /// that owns `NotebookView`, preventing `UIViewControllerHierarchyInconsistency`.
     weak var hostViewController: UIViewController?
+    /// V224 (#7): Senden ohne Anbieter/Key im KI-Chat → KI-Anbieter-Einstellungen.
+    var onOpenAISettings: (() -> Void)?
 
     /// V185 (#11): Invoked when the user taps the Home (`haus`) button in Bar 1.
     /// Keeps the Editor and all open tabs resident in memory while returning to the Home Screen.
@@ -12730,6 +12732,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // V221 (#6): „Lasso-Bar IMMER über dem Fenster" — nach jedem Layout des
         // Fensters heilt `enforceCanvasOverlayZOrder` die Z-Ordnung.
+        globe.onOpenAISettings = { [weak self] in
+            self?.onOpenAISettings?()
+        }
         globe.onEnsureZOrder = { [weak self] in
             self?.enforceCanvasOverlayZOrder()
         }
@@ -13975,6 +13980,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else {
             if restoreHidden {
                 sidebarSelectedTile.alpha = 0
+                // V224 (#3): der nicht-animierte Pfad vergaß die Lupe — die Kachel
+                // blieb nach dem Schließen weiß markiert.
+                searchSelectedTile.alpha = 0
                 sidebarSelectedTile.transform = .identity
             }
             finish()
@@ -16928,15 +16936,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                         dir: URL,
                                         progress: ExportProgressOverlayView) {
         let pool = exportSourcePages
-        progress.setProgress(fraction: 0.15, statusText: "Seiten-Daten schreiben…")
+        // V224 (#4): „Seite x von y" wie beim PDF-Export auch fürs Eigenformat — der
+        // Fortschritt tickt pro Seite (Seiten-Daten sammeln), dann schreibt der Encoder
+        // die Datei. Vorher stand nur „Seiten-Daten schreiben…" bei 15 % und dann „Fertig".
+        let total = max(1, indices.count)
+        progress.setProgress(fraction: 0.12, statusText: total > 1 ? "Seite 1 von \(total) · Schreiben…" : "Seiten-Daten schreiben…")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            if self.exportSessionCancelled || progress.isCancelled {
-                DispatchQueue.main.async { self.cleanupExport(dir: dir, progress: progress) }
-                return
-            }
-            let pages = indices.compactMap { idx -> NotebookPage? in
-                pool.indices.contains(idx) ? pool[idx] : nil
+            var pages: [NotebookPage] = []
+            pages.reserveCapacity(total)
+            for (position, idx) in indices.enumerated() {
+                if self.exportSessionCancelled || progress.isCancelled {
+                    DispatchQueue.main.async { self.cleanupExport(dir: dir, progress: progress) }
+                    return
+                }
+                if pool.indices.contains(idx) { pages.append(pool[idx]) }
+                let frac = 0.12 + (CGFloat(position + 1) / CGFloat(total)) * 0.72
+                let label = total > 1
+                    ? "Seite \(position + 1) von \(total) · Schreiben…"
+                    : "Seiten-Daten schreiben…"
+                DispatchQueue.main.async {
+                    progress.setProgress(fraction: frac, statusText: label)
+                }
             }
             do {
                 let data = try GodNotesAdvancedFile(pages: pages).encoded()
@@ -18555,7 +18576,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 searchSelectedTile.frame = bar2Left[1].frame.insetBy(dx: 1, dy: 1)
                 worldSelectedTile.frame = bar2Left[2].frame.insetBy(dx: 1, dy: 1)
                 worldSelectedTile.alpha = (globeWindow != nil) ? 1 : 0
-            sidebarSelectedTile.alpha = isSidebarOpen ? 1 : 0
+            // V224 (#3): Layout-Overrides DÜRFEN den Modus nicht ignorieren — vorher
+            // schaltete JEDES layoutSubviews die Weißmarkierung der Seitenleiste zurück,
+            // sobald `isSidebarOpen` galt (auch bei offener Lupe) = „Seitenleiste bleibt
+            // weiß markiert". Jetzt modus-basiert wie in `syncSidebarTiles`.
+            sidebarSelectedTile.alpha = (isSidebarOpen && sidebarContentMode == .pages) ? 1 : 0
+            searchSelectedTile.alpha = (isSidebarOpen && sidebarContentMode == .search) ? 1 : 0
             bar2CompactLeftDivider.isHidden = true
             if needsReadOnlyScroll {
                 bar2ScrollView.isScrollEnabled = true
@@ -18642,7 +18668,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 searchSelectedTile.frame = bar2Left[1].frame.insetBy(dx: 1, dy: 1)
                 worldSelectedTile.frame = bar2Left[2].frame.insetBy(dx: 1, dy: 1)
                 worldSelectedTile.alpha = (globeWindow != nil) ? 1 : 0
-                sidebarSelectedTile.alpha = isSidebarOpen ? 1 : 0
+                // V224 (#3): siehe oben — Layout darf die Lupe nie überschreiben.
+                sidebarSelectedTile.alpha = (isSidebarOpen && sidebarContentMode == .pages) ? 1 : 0
+                searchSelectedTile.alpha = (isSidebarOpen && sidebarContentMode == .search) ? 1 : 0
 
                 cx += 5
                 bar2CompactLeftDivider.frame = CGRect(x: cx, y: 9, width: 1, height: 28)
@@ -18780,7 +18808,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 searchSelectedTile.frame = bar2Left[1].frame.insetBy(dx: 1, dy: 1)
                 worldSelectedTile.frame = bar2Left[2].frame.insetBy(dx: 1, dy: 1)
                 worldSelectedTile.alpha = (globeWindow != nil) ? 1 : 0
-            sidebarSelectedTile.alpha = isSidebarOpen ? 1 : 0
+            // V224 (#3): siehe oben — Layout darf die Lupe nie überschreiben.
+            sidebarSelectedTile.alpha = (isSidebarOpen && sidebarContentMode == .pages) ? 1 : 0
+            searchSelectedTile.alpha = (isSidebarOpen && sidebarContentMode == .search) ? 1 : 0
             for (index, button) in bar2Right.enumerated() {
                 let rx = bounds.width - 13 - CGFloat(bar2Right.count - index) * 43
                 let ySquare = (secondBarHeight - buttonSize) * 0.5
