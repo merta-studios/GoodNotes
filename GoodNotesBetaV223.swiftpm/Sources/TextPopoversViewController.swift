@@ -5610,6 +5610,10 @@ final class SettingsModalOverlayView: UIView {
         case templatesManage
         /// V210 (#6): „Besondere Funktionen" → „Eigene Handschrift" (leeres Untermenü).
         case ownHandwriting
+        /// V223 (#8f): „Besondere Funktionen" → „KI-Anbieter" (Groq/Keiner + API-Keys).
+        case aiProvider
+        case aiProviderChoice
+        case aiKeys
 
         var title: String {
             switch self {
@@ -5630,6 +5634,9 @@ final class SettingsModalOverlayView: UIView {
             case .trash: return "Papierkorb"
             case .templatesManage: return "Vorlagen verwalten"
             case .ownHandwriting: return "Eigene Handschrift"
+            case .aiProvider: return "KI-Anbieter"
+            case .aiProviderChoice: return "Anbieter"
+            case .aiKeys: return "API-Keys"
             }
         }
     }
@@ -5678,6 +5685,23 @@ final class SettingsModalOverlayView: UIView {
     /// V214 (#7): grüne Option „Handschrift hinzufügen" (Apple-Eingabe „Benenne deine
     /// Handschrift:") — Bestätigen/Abbrechen schließt nur die Eingabe.
     private let addHandwritingButton = RoundedActionButton(frame: .zero)
+    // V223 (#8f): „Besondere Funktionen" → „KI-Anbieter" — Untermenü mit der Option
+    // „Anbieter" (Groq/Keiner); bei Groq zusätzlich API-Key-Verwaltung (Keychain).
+    private let aiProviderButton = RoundedActionButton(frame: .zero)
+    private let aiProviderScroll = BubbleScrollView()
+    private let aiProviderRowButton = RoundedActionButton(frame: .zero)
+    private let aiProviderKeysDivider = UIView()
+    private let aiProviderKeysRowButton = RoundedActionButton(frame: .zero)
+    private let aiProviderEmptyLabel = UILabel()
+    private let aiProviderChoiceScroll = BubbleScrollView()
+    private let aiProviderNoneButton = RoundedActionButton(frame: .zero)
+    private let aiProviderGroqButton = RoundedActionButton(frame: .zero)
+    private let aiKeysScroll = BubbleScrollView()
+    private let aiKeysTutorialLabel = UILabel()
+    private let aiAddKeyButton = RoundedActionButton(frame: .zero)
+    private let aiKeysCountLabel = UILabel()
+    private let aiDeleteAllKeysButton = RoundedActionButton(frame: .zero)
+    private let aiResetProviderButton = RoundedActionButton(frame: .zero)
     private let rootHelpButton = RoundedActionButton(frame: .zero)
 
     // Sprache Page Views
@@ -6101,7 +6125,8 @@ final class SettingsModalOverlayView: UIView {
                        docEditScroll, toolbarScroll, lassoScroll,
                        stylusScroll, sensitivityScroll, hoverPreviewScroll, doubleTapScroll, squeezeScroll,
                        paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll,
-                       templatesManageScroll, handwritingScroll] {
+                       templatesManageScroll, handwritingScroll,
+                       aiProviderScroll, aiProviderChoiceScroll, aiKeysScroll] {
             scroll.showsVerticalScrollIndicator = true
             scroll.showsHorizontalScrollIndicator = false
             scroll.alwaysBounceVertical = true
@@ -6210,10 +6235,12 @@ final class SettingsModalOverlayView: UIView {
         specialSectionLabel.textColor = AppTheme.muted
         rootScroll.addSubview(specialSectionLabel)
 
+        // V223 (#8f): Gruppe „Besondere Funktionen" hat jetzt zwei Zeilen —
+        // Eigene Handschrift (oben) + KI-Anbieter (unten).
         configureGroupedButton(ownHandwritingButton,
                                title: "Eigene Handschrift",
                                showsArrow: true,
-                               maskedCorners: nil)
+                               maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
         ownHandwritingButton.addTarget(self, action: #selector(openOwnHandwritingPage),
                                        for: .touchUpInside)
         rootScroll.addSubview(ownHandwritingButton)
@@ -6237,6 +6264,92 @@ final class SettingsModalOverlayView: UIView {
         handwritingDescriptionLabel.textAlignment = .center
         handwritingDescriptionLabel.numberOfLines = 0
         handwritingScroll.addSubview(handwritingDescriptionLabel)
+
+        // V223 (#8f): „Besondere Funktionen" → „KI-Anbieter".
+        configureGroupedButton(aiProviderButton,
+                               title: "KI-Anbieter",
+                               showsArrow: true,
+                               maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
+        aiProviderButton.addTarget(self, action: #selector(openAIProviderPage),
+                                   for: .touchUpInside)
+        rootScroll.addSubview(aiProviderButton)
+
+        configureGroupedButton(aiProviderRowButton,
+                               title: "Anbieter",
+                               showsArrow: true,
+                               maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
+        aiProviderRowButton.addTarget(self, action: #selector(openAIProviderChoicePage),
+                                      for: .touchUpInside)
+        aiProviderScroll.addSubview(aiProviderRowButton)
+        aiProviderKeysDivider.backgroundColor = AppTheme.border
+        aiProviderScroll.addSubview(aiProviderKeysDivider)
+        configureGroupedButton(aiProviderKeysRowButton,
+                               title: "API-Keys",
+                               showsArrow: true,
+                               maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
+        aiProviderKeysRowButton.addTarget(self, action: #selector(openAIKeysPage),
+                                          for: .touchUpInside)
+        aiProviderScroll.addSubview(aiProviderKeysRowButton)
+        aiProviderEmptyLabel.font = AppTheme.futuraMedium(12.5)
+        aiProviderEmptyLabel.textColor = AppTheme.muted
+        aiProviderEmptyLabel.textAlignment = .center
+        aiProviderEmptyLabel.numberOfLines = 0
+        aiProviderScroll.addSubview(aiProviderEmptyLabel)
+
+        configureGroupedButton(aiProviderNoneButton,
+                               title: "Keiner",
+                               showsArrow: false,
+                               maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
+        aiProviderNoneButton.showsCheckmark = true
+        aiProviderNoneButton.addTarget(self, action: #selector(aiProviderNoneTapped(_:)),
+                                       for: .touchUpInside)
+        aiProviderChoiceScroll.addSubview(aiProviderNoneButton)
+        configureGroupedButton(aiProviderGroqButton,
+                               title: "Groq",
+                               showsArrow: false,
+                               maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
+        aiProviderGroqButton.showsCheckmark = true
+        aiProviderGroqButton.addTarget(self, action: #selector(aiProviderGroqTapped(_:)),
+                                       for: .touchUpInside)
+        aiProviderChoiceScroll.addSubview(aiProviderGroqButton)
+
+        aiKeysTutorialLabel.font = AppTheme.futuraMedium(12.5)
+        aiKeysTutorialLabel.textColor = AppTheme.muted
+        aiKeysTutorialLabel.textAlignment = .left
+        aiKeysTutorialLabel.numberOfLines = 0
+        aiKeysTutorialLabel.text = "So bekommst du einen Groq-API-Key:\n1. Öffne console.groq.com und erstelle einen Account.\n2. Öffne API Keys und wähle Create API Key.\n3. Kopiere den Key (beginnt mit gsk_) und füge ihn hier hinzu.\n\nDu kannst mehrere Keys (mehrere Accounts) hinterlegen. Alle Keys werden\nverschlüsselt im Keychain deines iPads gespeichert und nie wieder angezeigt."
+        aiKeysScroll.addSubview(aiKeysTutorialLabel)
+        aiAddKeyButton.setLabel("API-Key hinzufügen", destructive: false)
+        aiAddKeyButton.setLeadingIcon(UIImage(systemName: "plus",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
+        aiAddKeyButton.showsArrow = false
+        aiAddKeyButton.usesFullPillCorners = true
+        aiAddKeyButton.customCornerRadius = 22
+        aiAddKeyButton.addTarget(self, action: #selector(aiAddKeyTapped(_:)),
+                                 for: .touchUpInside)
+        aiKeysScroll.addSubview(aiAddKeyButton)
+        aiKeysCountLabel.font = AppTheme.futuraMedium(12)
+        aiKeysCountLabel.textColor = AppTheme.muted
+        aiKeysCountLabel.textAlignment = .left
+        aiKeysCountLabel.numberOfLines = 0
+        aiKeysScroll.addSubview(aiKeysCountLabel)
+        configureGroupedButton(aiDeleteAllKeysButton,
+                               title: "Alle Keys löschen",
+                               showsArrow: false,
+                               maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
+        aiDeleteAllKeysButton.setLabel("Alle Keys löschen", destructive: true)
+        aiDeleteAllKeysButton.addTarget(self, action: #selector(aiDeleteAllKeysTapped(_:)),
+                                        for: .touchUpInside)
+        aiKeysScroll.addSubview(aiDeleteAllKeysButton)
+        configureGroupedButton(aiResetProviderButton,
+                               title: "Zurücksetzen",
+                               showsArrow: false,
+                               maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
+        aiResetProviderButton.setLabel("Zurücksetzen (Anbieter + alle Keys)", destructive: true)
+        aiResetProviderButton.addTarget(self, action: #selector(aiResetProviderTapped(_:)),
+                                        for: .touchUpInside)
+        aiKeysScroll.addSubview(aiResetProviderButton)
+        refreshAIProviderChrome()
 
         // 1b. Sprache page
         configureGroupedButton(languageGermanButton,
@@ -7325,6 +7438,9 @@ final class SettingsModalOverlayView: UIView {
         case .trash: return trashContentView
         case .templatesManage: return templatesManageScroll
         case .ownHandwriting: return handwritingScroll
+        case .aiProvider: return aiProviderScroll
+        case .aiProviderChoice: return aiProviderChoiceScroll
+        case .aiKeys: return aiKeysScroll
         }
     }
 
@@ -7441,7 +7557,8 @@ final class SettingsModalOverlayView: UIView {
                        docEditScroll, toolbarScroll, lassoScroll,
                        stylusScroll, sensitivityScroll, hoverPreviewScroll, doubleTapScroll, squeezeScroll,
                        paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll,
-                       templatesManageScroll, handwritingScroll] {
+                       templatesManageScroll, handwritingScroll,
+                       aiProviderScroll, aiProviderChoiceScroll, aiKeysScroll] {
             if scroll.transform == .identity {
                 scroll.frame = bounds
             }
@@ -7468,7 +7585,9 @@ final class SettingsModalOverlayView: UIView {
                                            width: max(40, listW - 24), height: 18)
         let ownHandY = specialSectionLabel.frame.maxY + 8
         ownHandwritingButton.setRestingFrame(CGRect(x: pad, y: ownHandY, width: listW, height: rowH))
-        rootOtherSectionLabel.frame = CGRect(x: pad + 12, y: ownHandY + rowH + 22,
+        // V223 (#8f): „KI-Anbieter" DIREKT unter „Eigene Handschrift" (Gruppen-Unterkante).
+        aiProviderButton.setRestingFrame(CGRect(x: pad, y: ownHandY + rowH, width: listW, height: rowH))
+        rootOtherSectionLabel.frame = CGRect(x: pad + 12, y: ownHandY + rowH * 2 + 22,
                                              width: max(40, listW - 24), height: 18)
         let trashY = rootOtherSectionLabel.frame.maxY + 8
         trashButton.setRestingFrame(CGRect(x: pad, y: trashY, width: listW, height: rowH))
@@ -7485,6 +7604,34 @@ final class SettingsModalOverlayView: UIView {
                                             width: listW - 32, height: 50)
         handwritingScroll.contentSize = CGSize(width: w,
                                                height: max(h + 1, 24 + 88 + 14 + 50 + 24))
+
+        // V223 (#8f): KI-Anbieter-Seiten.
+        aiProviderRowButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
+        aiProviderKeysDivider.frame = CGRect(x: pad, y: 20 + rowH - 0.5, width: listW, height: 0.6)
+        aiProviderKeysRowButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
+        aiProviderEmptyLabel.frame = CGRect(x: pad + 16, y: 20 + rowH * 2 + 24,
+                                            width: listW - 32, height: 72)
+        aiProviderScroll.contentSize = CGSize(width: w,
+                                              height: max(h + 1, 20 + rowH * 2 + 24 + 72 + 24))
+        aiProviderNoneButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
+        aiProviderGroqButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
+        aiProviderChoiceScroll.contentSize = CGSize(width: w,
+                                                    height: max(h + 1, 20 + rowH * 2 + 24))
+        let tutH = ceil(aiKeysTutorialLabel.sizeThatFits(
+            CGSize(width: listW - 32, height: 400)).height)
+        aiKeysTutorialLabel.frame = CGRect(x: pad + 16, y: 22, width: listW - 32, height: tutH)
+        let aiY = aiKeysTutorialLabel.frame.maxY + 16
+        aiAddKeyButton.frame = CGRect(x: pad + 16, y: aiY, width: listW - 32, height: 50)
+        let cntH = ceil(aiKeysCountLabel.sizeThatFits(
+            CGSize(width: listW - 32, height: 120)).height)
+        aiKeysCountLabel.frame = CGRect(x: pad + 16, y: aiAddKeyButton.frame.maxY + 14,
+                                        width: listW - 32, height: max(18, cntH))
+        let delY = aiKeysCountLabel.frame.maxY + 16
+        aiDeleteAllKeysButton.setRestingFrame(CGRect(x: pad, y: delY, width: listW, height: rowH))
+        aiResetProviderButton.setRestingFrame(CGRect(x: pad, y: delY + rowH,
+                                                     width: listW, height: rowH))
+        aiKeysScroll.contentSize = CGSize(width: w,
+                                          height: max(h + 1, delY + rowH * 2 + 24))
 
         // Sprache
         languageGermanButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
@@ -7963,6 +8110,116 @@ final class SettingsModalOverlayView: UIView {
 
     @objc private func languageGermanTapped(_ sender: RoundedActionButton) {
         onInteraction?(sender, sender.wasPressedByPencil)
+    }
+
+    // MARK: - V223 (#8f) KI-Anbieter (Groq/Keiner + verschlüsselte API-Keys)
+
+    private func presentHostedAlert(_ alert: UIAlertController) {
+        var r: UIResponder? = self
+        while let cur = r {
+            if let vc = cur as? UIViewController {
+                vc.present(alert, animated: true)
+                return
+            }
+            r = cur.next
+        }
+    }
+
+    private func refreshAIProviderChrome() {
+        let isGroq = AIProviderKeyStore.providerRaw == "groq"
+        aiProviderRowButton.setDetailValue(isGroq ? "Groq" : "Keiner")
+        // „Untermenü zunächst leer, nur Option Anbieter" — die Key-Verwaltung gibt
+        // es erst bei aktivem Anbieter (Groq); bei „Keiner" ist das System deaktiviert.
+        aiProviderKeysRowButton.isHidden = !isGroq
+        aiProviderKeysDivider.isHidden = !isGroq
+        aiProviderEmptyLabel.isHidden = isGroq
+        aiProviderEmptyLabel.text = "Der KI-Assistent ist deaktiviert. Wähle unter „Anbieter“ „Groq“, um API-Keys zu hinterlegen."
+        aiProviderNoneButton.showsCheckmark = !isGroq
+        aiProviderGroqButton.showsCheckmark = isGroq
+        let count = AIProviderKeyStore.keyCount()
+        aiKeysCountLabel.text = count == 0
+            ? "Noch keine Keys gespeichert. Die Keys werden verschlüsselt gespeichert und nie wieder angezeigt."
+            : "\(count) Keys gespeichert. Die Keys werden verschlüsselt gespeichert und nie wieder angezeigt."
+    }
+
+    @objc private func openAIProviderPage() {
+        onInteraction?(aiProviderButton, aiProviderButton.wasPressedByPencil)
+        refreshAIProviderChrome()
+        navigate(to: .aiProvider, forward: true)
+    }
+
+    @objc private func openAIProviderChoicePage() {
+        onInteraction?(aiProviderRowButton, aiProviderRowButton.wasPressedByPencil)
+        refreshAIProviderChrome()
+        navigate(to: .aiProviderChoice, forward: true)
+    }
+
+    @objc private func openAIKeysPage() {
+        onInteraction?(aiProviderKeysRowButton, aiProviderKeysRowButton.wasPressedByPencil)
+        refreshAIProviderChrome()
+        navigate(to: .aiKeys, forward: true)
+    }
+
+    @objc private func aiProviderNoneTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AIProviderKeyStore.providerRaw = "none"
+        refreshAIProviderChrome()
+    }
+
+    @objc private func aiProviderGroqTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AIProviderKeyStore.providerRaw = "groq"
+        refreshAIProviderChrome()
+    }
+
+    @objc private func aiAddKeyTapped(_ sender: UIControl) {
+        HomePencilHaptics.tap(in: sender)
+        let alert = UIAlertController(
+            title: "API-Key hinzufügen",
+            message: "Der Key wird verschlüsselt gespeichert und nie wieder angezeigt.",
+            preferredStyle: .alert)
+        alert.addTextField { field in
+            field.placeholder = "gsk_…"
+            field.isSecureTextEntry = true
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Speichern", style: .default) { [weak self] _ in
+            let key = alert.textFields?.first?.text ?? ""
+            AIProviderKeyStore.addKey(key)
+            self?.refreshAIProviderChrome()
+        })
+        presentHostedAlert(alert)
+    }
+
+    @objc private func aiDeleteAllKeysTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        let alert = UIAlertController(
+            title: "Alle API-Keys löschen?",
+            message: "Alle gespeicherten Keys werden dauerhaft entfernt. Das kann nicht rückgängig gemacht werden.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Alle löschen", style: .destructive) { [weak self] _ in
+            AIProviderKeyStore.deleteAllKeys()
+            self?.refreshAIProviderChrome()
+        })
+        presentHostedAlert(alert)
+    }
+
+    @objc private func aiResetProviderTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        let alert = UIAlertController(
+            title: "KI-Anbieter zurücksetzen?",
+            message: "Der Anbieter wird auf „Keiner“ gesetzt und alle API-Keys werden gelöscht.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { [weak self] _ in
+            AIProviderKeyStore.providerRaw = "none"
+            AIProviderKeyStore.deleteAllKeys()
+            self?.refreshAIProviderChrome()
+        })
+        presentHostedAlert(alert)
     }
 
     @objc private func resetAllSettingsTapped(_ sender: RoundedActionButton) {

@@ -279,7 +279,10 @@ final class RoundedActionButton: AccessoryButton {
         layer.cornerRadius = usesFullPillCorners ? (bounds.height / 2) : customCornerRadius
         // V155 (P6): with `swatchBeforeValue` the circle travels to the value
         // side, so the title column keeps the full left edge.
-        let swatchAtValue = hasLeadingIcon && swatchBeforeValue && hasDetailValue
+        // V223 (#4): „die Texte sind zu weit rechts verrutscht" — `swatchOnlyValue`
+        // (Umschlag-Farbreihen) zählt WIE `hasDetailValue` für den Swatch-am-Wert-Platz;
+        // sonst fiel der Swatch auf die LEADING-Position und schob den Titel auf x=50.
+        let swatchAtValue = hasLeadingIcon && swatchBeforeValue && (hasDetailValue || swatchOnlyValue)
         let leftX: CGFloat
         if hasLeadingIcon && !swatchAtValue {
             let iconSize: CGFloat = 22

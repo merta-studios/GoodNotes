@@ -125,12 +125,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // HitTest ist der zentrale Chokepoint für ALLE Button-Taps, Bar-Züge usw.;
         // der Guard macht Wiederholungen unschädlich (nach dem Commit ist die ID nil).
         if event != nil, editingTextStrokeID != nil {
-            func insideChrome(_ v: UIView) -> Bool {
-                guard !v.isHidden, v.alpha > 0.01 else { return false }
-                return v.convert(v.bounds, to: self).insetBy(dx: -6, dy: -6).contains(point)
+            // V223 (#5): „beim Schreiben mit Apple Pencil im Textfeld springt es
+            // ständig in den normalen Textfeld-Modus" — Palm-Rejection: der Hook feuert
+            // NICHT für Handballen-Touches (großer Radius, ggf. während der Pencil
+            // aktiv schreibt). Echte Finger-Wegklicks und Pencil-Taps außerhalb lösen
+            // den Commit weiter aus (V222-2 bleibt erhalten).
+            let touches = event?.allTouches ?? []
+            let pencilWriting = touches.contains {
+                $0.type == .pencil
+                    && ($0.phase == .began || $0.phase == .moved || $0.phase == .stationary)
             }
-            if !insideChrome(textEditorContainer) && !insideChrome(textDock) {
-                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+            let palmStrike = touches.contains { t in
+                t.phase == .began && t.type != .pencil
+                    && (t.majorRadius > 40 || (pencilWriting && t.majorRadius > 30))
+            }
+            if !palmStrike {
+                func insideChrome(_ v: UIView) -> Bool {
+                    guard !v.isHidden, v.alpha > 0.01 else { return false }
+                    return v.convert(v.bounds, to: self).insetBy(dx: -6, dy: -6).contains(point)
+                }
+                if !insideChrome(textEditorContainer) && !insideChrome(textDock) {
+                    commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+                }
             }
         }
         // V215 (#1): „wieso kann man während man die scroll bar zieht andere Sachen
@@ -452,8 +468,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// System kaputt!"). Wirkt wie V220 nur als Delta-Modifikation in `handleOwnedPan`.
     private var panIsVerticallyLocked: Bool {
         guard !isZoomViewActive else { return false }
-        let widest = documentLayout.contentSize.width
-        return widest > 0 && widest * fingerScrollView.zoomScale <= canvasRect.width + 1
+        // V223 (#1): „Erkennung 'passt zwischen die Ränder' muss stimmen" — geprüft
+        // wird der SICHTBARE Spann (Band) wie in `horizontalOffsetRange`, nicht die
+        // breiteste Seite irgendwo im Dokument (die sperrte das Hoch/Runter-Scrollen
+        // nie, obwohl die sichtbare Seite längst zwischen die Ränder passte).
+        let zoomScale = fingerScrollView.zoomScale
+        let invZoom = 1 / max(0.01, zoomScale)
+        let offsetY = fingerScrollView.contentOffset.y
+        let span = stableHorizontalSpan(bandMinY: offsetY * invZoom,
+                                        bandMaxY: (offsetY + canvasRect.height) * invZoom)
+        let scaledSpanWidth = (span.maxX - span.minX) * zoomScale
+        return scaledSpanWidth > 0 && scaledSpanWidth <= canvasRect.width + 1
     }
     private var tabSwitchToken: UInt64 = 0
     /// V221 (#1): Escape-Status — der Nutzer hat das Lade-Fenster geschlossen, während
@@ -3270,6 +3295,34 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
+    // MARK: - V223 (#8): Klick irgendwo beendet Texteingabe (global)
+
+    private var globalEndEditingTap: UITapGestureRecognizer?
+
+    private func installGlobalEndEditingTapIfNeeded() {
+        guard globalEndEditingTap == nil, let win = window else { return }
+        let tap = UITapGestureRecognizer(target: self, action: #selector(globalTapEndsEditing(_:)))
+        tap.cancelsTouchesInView = false
+        win.addGestureRecognizer(tap)
+        globalEndEditingTap = tap
+    }
+
+    @objc private func globalTapEndsEditing(_ g: UITapGestureRecognizer) {
+        guard g.state == .ended else { return }
+        let v = g.view?.hitTest(g.location(in: g.view), with: nil)
+        // Tippen IN ein aktives Textfeld/-View setzt nur den Cursor — kein End-Eingabe.
+        if v is UITextField || v is UITextView { return }
+        // Notiz-Textbox-Editor/Text-Dock: der V222-2-Hook in `hitTest` regelt das
+        // Wegklick-Verhalten bewusst anders — hier nicht doppelt eingreifen.
+        if let v, v.isDescendant(of: textEditorContainer) || v.isDescendant(of: textDock) {
+            return
+        }
+        window?.endEditing(true)
+        if editingTextStrokeID != nil {
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+        }
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { cancelInkTileBake() }
@@ -3281,6 +3334,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if pageSize.width > 0 && inkLayerCount < 0 { rebuildInkLayers() }
         setNeedsDisplay()
         if window != nil {
+            // V223 (#8): „am Besten wäre einfach, ein Klick irgendwo beendet die
+            // Texteingabe" — globaler Tap auf dem Fenster beendet JEDEN Text-Eingabe-
+            // modus (System-Textfelder + Notiz-Textboxen), egal wo man tippt.
+            installGlobalEndEditingTapIfNeeded()
             // V151 (#5): attach-time prime so the FIRST gesture after launch,
             // app switch, or a Stage Manager reconfiguration never reads stale
             // scroll/PencilKit/Metal geometry.
@@ -10629,6 +10686,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if let snapshot {
                 globeWindow?.attachChatImage(snapshot)
             }
+            // V223 (#5): „wenn man den KI-Assistent wählt in der Auswahl, soll die
+            // Auswahl automatisch auch entfernt werden" — das Bild hängt am Chat, die
+            // Lasso-Auswahl geht weg.
+            if !selectedIDs.isEmpty { clearSelection() }
         case .createObject:
             presentCreateObjectOverlay()
         case .copy, .cut:
@@ -12678,8 +12739,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V210 (#5): „die Lasso Bar ist noch nicht darüber" — die Z-Order-Enforce muss
         // NACH dem Present laufen (der Globe ist als letztes addiert = sonst topmost).
         enforceCanvasOverlayZOrder()
-        UIView.animate(withDuration: 0.18, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+        // V223 (#8): „das Fenster poppt so rein … weicher einblenden lassen" — längeres
+        // EaseOut-Fade statt 0.18-Snap (kein Scale: `frame` unter transform ist unsicher).
+        UIView.animate(withDuration: 0.3, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             globe.alpha = 1
         }
     }
@@ -12809,6 +12872,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         bar2Right[0].suppressHoverHalo = addPageOpen
         bar2Right[1].suppressHoverHalo = shareOpen
         bar2Right[2].suppressHoverHalo = moreOpen
+        // V223 (#6): „wenn ich die Lupe öffne, ist der Seitenleiste-Button trotzdem
+        // weiß markiert" — die Auswahl-Kacheln folgen IMMER demselben Zustand wie das
+        // Artwork (belt & braces gegen stale Pfade).
+        sidebarSelectedTile.alpha = sidebarPagesActive ? 1 : 0
+        searchSelectedTile.alpha = searchActive ? 1 : 0
         UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.addPageSelectedTile.alpha = addPageOpen ? 1 : 0
@@ -13742,6 +13810,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func syncSidebarTiles() {
         sidebarSelectedTile.alpha = (isSidebarOpen && sidebarContentMode == .pages) ? 1 : 0
         searchSelectedTile.alpha = (isSidebarOpen && sidebarContentMode == .search) ? 1 : 0
+        // V223 (#6): „Lupe/Seitenleiste-Kacheln" — Weiße Auswahl-Kachel UND farbiges
+        // Artwork ziehen IMMER gemeinsam. Vorher rief `transitionSidebarContent` nur
+        // `syncSidebarTiles` auf: Seitenleiste→Lupe ließ die Lupe schwarz („nicht
+        // gefärbt") und Lupe→Seitenleiste ließ die Lupe grün („bleibt gefärbt").
+        updateBar2NavIcons()
     }
 
     private func layoutSidebarSheetFrame() {
@@ -16387,14 +16460,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self?.externalExportPages = nil
             self?.dismissExportModalOverlay()
         }
-        overlay.onConfirm = { [weak self] request in
+        overlay.onConfirm = { [weak self, weak overlay] request in
             guard let self else { return }
             switch request.format {
-            case .goodnotes, .goodnotesAdvanced:
-                // V181 (#9): noch nicht verfügbar — Hinweis statt Export.
+            case .goodnotes:
+                // V223 (#7): „grüner Haken → schwarze Warnung ‚nicht verfügbar' + danach
+                // App komplett eingefroren (Fenster nicht schließbar)" — zwei Bugs:
+                // (1) dieser alte V181-Gate-`return` erwischte AUCH `.goodnotesAdvanced`
+                //     (V222 #8 machte es zum echten Ziel, vergaß aber das Gate);
+                // (2) `confirmButtonTapped` setzt VORHER `setExportInProgress(true)`;
+                //     der Early-Return ließ es gesetzt → Button/Kreuz tot = Freeze.
+                //     Jetzt wird der In-Progress-Zustand IMMER zurückgesetzt.
+                overlay?.setExportInProgress(false)
                 self.showNotice("GoodNotes-Export noch nicht verfügbar — bald verfügbar")
                 return
-            case .pdf, .image:
+            case .pdf, .image, .goodnotesAdvanced:
                 break
             }
             self.startExport(request: request)
@@ -16468,7 +16548,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let pagePool = exportSourcePages
         let rawIndices = exportModalPageIndices.isEmpty ? [activePageIndex] : exportModalPageIndices
         let indices = rawIndices.filter { pagePool.indices.contains($0) }
-        guard !indices.isEmpty else { return }
+        guard !indices.isEmpty else {
+            // V223 (#7): Freeze-Failsafe — kein Export möglich = Modal nie im
+            // In-Progress-Zustand hängen lassen (sonst unklickbar).
+            isExportJobStarting = false
+            exportModalOverlay?.setExportInProgress(false)
+            return
+        }
 
         // V222 (#8): GodNotes Advanced ist JETZT ein echtes Export-Ziel.
         guard request.format == .pdf || request.format == .image
@@ -21013,11 +21099,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let spanMaxX = span.maxX * zoomScale
         let spanWidth = max(1, spanMaxX - spanMinX)
         let spanMidX = (spanMinX + spanMaxX) * 0.5
+        // V223 (#1): „bei reingezoomtem Zustand, bei dem die breiteste Seite noch
+        // zwischen die Sichtbereich-Ränder passt, ist trotzdem seitliches Scrollen
+        // möglich" — die Passt-Prüfung gilt für ALLE Zoom-Stufen. Vorher bekam jeder
+        // Zoom > 1.02 Comfort-Slack und damit eine x-Range, obwohl der Spann schon
+        // zwischen die Ränder passte; erst bei Zoom <= 1.02 kollabierte die Range.
+        if spanWidth <= canvasRect.width {
+            let centered = spanMidX - canvasRect.width * 0.5
+            return (centered, centered)
+        }
         if zoomScale <= 1.02 {
-            if spanWidth <= canvasRect.width {
-                let centered = spanMidX - canvasRect.width * 0.5
-                return (centered, centered)
-            }
             return (spanMinX, spanMaxX - canvasRect.width)
         }
         let comfort = edgeOverscrollInset(scaled: spanWidth, viewport: canvasRect.width,

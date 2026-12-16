@@ -206,6 +206,17 @@ final class TemplateCardButton: AccessoryButton {
         didSet { updateBadges() }
     }
 
+    /// V223 (#4): „Umschläge links nicht abgerundet … nur bei den Umschlägen" —
+    /// Cover-Vorschauen haben flache linke Kanten, Papier-Vorschauen bleiben rund.
+    var isCoverPreview: Bool = false {
+        didSet {
+            previewImageView.layer.maskedCorners = isCoverPreview
+                ? [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+                : [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                   .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        }
+    }
+
     init(title: String, subtitle: String?, preview: UIImage, highlighted: Bool = false) {
         self.isSelectedCard = highlighted
         super.init(frame: .zero)
@@ -369,6 +380,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         didSet { updateEmbeddedChrome() }
     }
     var onEmbeddedBack: ((PageTemplateDescriptor) -> Void)?
+    /// V223 (#4f): „Notizbuch erstellen … nimm da auch die neue Version" — im
+    /// eingebetteten Umschlag-Modus gibt der Zurück-Knopf den gewählten
+    /// `CoverTemplateDescriptor` zurück (parallel zu `onEmbeddedBack` für Papier).
+    var onEmbeddedCoverBack: ((CoverTemplateDescriptor) -> Void)?
     var onEmbeddedClose: (() -> Void)?
     /// V204 (#7a/#7c): die letzte Bestätigung kam aus dem Umschlag-Modus — der Empfänger
     /// setzt den Umschlag als ERSTE SEITE des Dokuments („Nach dem Erstellen taucht der
@@ -526,11 +541,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private var coverColorRowDividers: [UIView] = []
     /// V221 (#8): welcher Farb-Slot gerade sein Fenster offen hat (Toggle).
     private var coverColorSlotOpen: Int? = nil
-    /// V222 (#6e): „beim Vorlagen bearbeiten bleibt oben die Papier-/Umschlag-Auswahl
-    /// … Also da soll die seitliche Auswahlliste einfach vorübergehend weg sein, und
-    /// wenn ich dann wieder zurück gehe zu der Modus Auswahl“ — solange ein
-    /// Einstellungs-Fenster offen ist, bleibt die Template-Auswahlreihe (die Karten
-    /// nebeneinander) weg; das Papier/Umschlag-Segment oben bleibt IMMER sichtbar.
+    /// V223 (#4): V222-6e zurückgenommen — die Template-Auswahlreihe bleibt beim
+    /// Öffnen einer Option sichtbar („mach sie da wieder hin").
     private var settingsHidesTemplateStrip = false
     /// V221 (#8): Slot für den Apple-Farbwähler (Umschlag-Farbe 1/2/3).
     private var coverColorPickerSlot: Int? = nil
@@ -1426,9 +1438,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         let window = makeWindow(true)
         activeSettingsWindow = window
         activeSettingsSource = source
-        // V222 (#6e): Auswahlreihe vorübergehend weg, solange bearbeitet wird.
-        settingsHidesTemplateStrip = true
-        setNeedsLayout()
+        // V223 (#4): V222-6e ZURÜCKGENOMMEN — „klickt man eine Option an, dann sind
+        // unten die Papiervorlagen/Umschlagvorlagen weg … mach sie da wieder hin" —
+        // die Auswahlreihe bleibt beim Öffnen einer Option sichtbar.
         window.onClose = { [weak self] in
             self?.dismissSettingsWindow(animated: true)
         }
@@ -1595,11 +1607,6 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     private func dismissSettingsWindow(animated: Bool) {
         coverColorSlotOpen = nil
-        // V222 (#6e): zurück zur Modus-Auswahl → Auswahlreihe wieder da.
-        if settingsHidesTemplateStrip {
-            settingsHidesTemplateStrip = false
-            setNeedsLayout()
-        }
         guard let bubble = settingsBubble else {
             settingsBubble = nil
             activeSettingsWindow = nil
@@ -1666,6 +1673,14 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                view.isDescendant(of: orientationRowButton) ||
                view.isDescendant(of: colorRowButton) ||
                view.isDescendant(of: lineThicknessRowButton) {
+                return false
+            }
+            // V223 (#4): „Farb-Option erneut klickt bei offenem Fenster MUSS schließen"
+            // — ROOT CAUSE: die Cover-Farbreihen waren NICHT vom Auflösungs-Gesture
+            // ausgenommen; der Tap löste das Fenster AUF und der Zeilen-Handler öffnete
+            // es sofort wieder (Toggle sah nie den offenen Zustand). Jetzt entscheidet
+            // die Zeile selbst (Toggle-Guard).
+            if coverColorRowButtons.contains(where: { view.isDescendant(of: $0) }) {
                 return false
             }
         }
@@ -1979,6 +1994,15 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         paperCoverSegment.selectedSegmentIndex = coverModeActive ? 1 : 0
         // V206 (#6): Titel wechseln MIT dem Modus — „Papier Vorlagen"/„Umschlag Vorlagen".
         templatesTitleLabel.text = coverModeActive ? "Umschlag Vorlagen" : "Papier Vorlagen"
+        // V223 (#4): „bei den Umschlageinstellungen steht noch Papiereinstellungen,
+        // nenne das um zu Umschlageinstellungen" — Caption folgt dem Modus.
+        settingsCaptionLabel.text = coverModeActive ? "Umschlageinstellungen" : "Papier Einstellungen:"
+        // V223 (#4): „die Umschläge links nicht abgerundet … da darf es keine
+        // Abrundung links geben" — NUR bei Umschlägen flache linke Kante.
+        heroPreviewImageView.layer.maskedCorners = coverModeActive
+            ? [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+            : [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+               .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         if isEmbeddedInModal, mode == .browse {
             titleLabel.text = coverModeActive ? "Umschlag" : "Papier"
         }
@@ -2074,13 +2098,11 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             // SICHTBAREN Reihen bilden die Gruppe (oben/mitte/unten bzw. allein).
             let visibleRows = coverColorRowButtons.enumerated()
                 .filter { $0.offset < cover.colorSlotCount }.map { $0.element }
+            // V223 (#4): „die erste Farboption ist oben abgerundet, obwohl sie mit
+            // Ausrichtung verbunden sein müsste" — die Farbreihen FÜHREN die Gruppe
+            // (Größe/Ausrichtung) fort: erste = .middle, letzte = .bottom.
             for (idx, row) in visibleRows.enumerated() {
-                if visibleRows.count == 1 {
-                    row.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
-                                               .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-                } else if idx == 0 {
-                    row.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-                } else if idx == visibleRows.count - 1 {
+                if visibleRows.count == 1 || idx == visibleRows.count - 1 {
                     row.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
                 } else {
                     row.layer.maskedCorners = []
@@ -2167,6 +2189,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                     subtitle: nil,
                     preview: preview,
                     highlighted: selectedCoverItem?.id == cover.id)
+                card.isCoverPreview = true
                 card.categoryID = cat.id
                 card.itemID = cover.id.uuidString
                 card.isEditingCard = editing
@@ -3175,10 +3198,25 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
     @objc private func embeddedBackTapped() {
         dismissSettingsWindow(animated: false)
+        // V223 (#4f): im eingebetteten Umschlag-Modus geht die gewählte Umschlag-
+        // Vorlage zurück (kein gerendertes Bild-Template).
+        if coverModeActive, let cover = selectedCoverItem, !cover.isNoCover {
+            onEmbeddedCoverBack?(cover)
+            return
+        }
         let desc = currentDescriptor
         PageTemplateStore.shared.recordUsed(desc)
         confirmIsCover = coverModeActive
         onEmbeddedBack?(desc)
+    }
+
+    /// V223 (#4f): „kopiere exakt die neue Version" — der Erstellen-Fenster-Umschlag-
+    /// Picker startet wie der Papier-Picker in diesem Overlay, nur im Umschlag-Modus.
+    func startInCoverMode(initialCover: CoverTemplateDescriptor?) {
+        if let initialCover, !initialCover.isNoCover {
+            selectedCoverItem = initialCover
+        }
+        setCoverMode(true, animated: false)
     }
 
     @objc private func embeddedCloseTapped() {
@@ -3513,12 +3551,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         }
 
         let lightH = max(contentRect.height - lightStartY, innerY)
-        // V222 (#6e): während des Bearbeitens ist die Auswahlreihe vorübergehend weg.
-        templatesLightSection.isHidden = settingsHidesTemplateStrip
+        // V223 (#4): Auswahlreihe bleibt sichtbar (V222-6e zurückgenommen).
+        templatesLightSection.isHidden = false
         templatesLightSection.frame = CGRect(x: 0, y: lightStartY, width: panelW, height: lightH)
-        bodyScrollView.contentSize = CGSize(
-            width: panelW,
-            height: lightStartY + (settingsHidesTemplateStrip ? 0 : lightH))
+        bodyScrollView.contentSize = CGSize(width: panelW, height: lightStartY + lightH)
         settingsSheetBackdrop.frame = bounds
         if settingsBubble != nil {
             layoutSettingsBubble(animated: false)

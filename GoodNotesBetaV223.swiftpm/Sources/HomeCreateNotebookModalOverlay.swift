@@ -42,7 +42,9 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
 
     // Active pushed sub-picker (inside `panelClip`!)
     private var activePaperOverlay: MoreTemplatesOverlayView?
-    private var activeCoverOverlay: CoverTemplatesOverlayView?
+    // V223 (#4f): der Umschlag-Picker ist jetzt dieselbe „neue Version" (`MoreTemplatesOverlayView`)
+    // wie der Papier-Picker — nicht mehr die alte `CoverTemplatesOverlayView`.
+    private var activeCoverOverlay: MoreTemplatesOverlayView?
     private var pendingPaperImportCategoryID: String?
 
     init() {
@@ -235,10 +237,15 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
         HomePencilHaptics.tap(in: coverChoiceCard)
         guard activeCoverOverlay == nil, activePaperOverlay == nil else { return }
 
-        let picker = CoverTemplatesOverlayView(initialCover: selectedCover)
+        // V223 (#4f): „da ist das Fenster noch die richtig alte, hässliche Version.
+        // Nimm da auch die neue Version, also kopiere exakt die neue Version, statt da
+        // irgendwas manuell zu ändern" — EXAKT der Papier-Picker (`MoreTemplatesOverlayView`,
+        // eingebettet), nur im Umschlag-Modus gestartet.
+        let picker = MoreTemplatesOverlayView(initialTemplate: selectedPaperTemplate)
         picker.hostViewController = hostViewController
         picker.isEmbeddedInModal = true
-        picker.onEmbeddedBack = { [weak self, weak picker] chosen in
+        picker.startInCoverMode(initialCover: selectedCover)
+        picker.onEmbeddedCoverBack = { [weak self, weak picker] chosen in
             guard let self, let picker else { return }
             // V203 (#8): a cover is Pflicht — "Kein Umschlag" can never be chosen.
             self.selectedCover = chosen.isNoCover ? self.selectedCover : chosen
@@ -249,14 +256,6 @@ final class HomeCreateNotebookModalOverlay: UIView, UITextFieldDelegate,
         }
         picker.onEmbeddedClose = { [weak self] in
             self?.closeTapped()
-        }
-        // V213 (#6): Segment „Seite" — im Erstellen-Fenster zum Papier-Picker tauschen.
-        picker.onSwitchToPaperSide = { [weak self, weak picker] in
-            guard let self, let picker else { return }
-            self.popSubOverlay(picker) {
-                if self.activeCoverOverlay === picker { self.activeCoverOverlay = nil }
-                self.openPaperPicker()
-            }
         }
         activeCoverOverlay = picker
         pushSubOverlay(picker)
