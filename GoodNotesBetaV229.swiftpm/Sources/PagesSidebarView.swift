@@ -1020,7 +1020,6 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         // V228-Doppelberechnung mit i*88 machte die Liste ab ~444 Zeilen
         // unerreichbar, weil Frames über die contentSize hinausliefen).
         let rowH: CGFloat = 76
-        let pad: CGFloat = 16
         var pageCounts: [Int: Int] = [:]
         for hit in searchHits { pageCounts[hit.pageIndex, default: 0] += 1 }
         var lastPage: Int?
