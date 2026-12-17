@@ -41,8 +41,6 @@ final class TrashWindowView: UIView {
     private var itemCards: [UUID: TrashItemCard] = [:]
     private var selectionMode = false
     private var selectedIDs: Set<UUID> = []
-    /// Re-opening the Trash clears selection but preserves the last useful scroll position.
-    private var pendingGridOffsetRestore: CGPoint?
     // V220 (#9): Lade-System für lange Papierkorb-Aktionen (Endgültig löschen /
     // Wiederherstellen / Bewegen) — V216-(#1)-Mechanismus aus dem Import-Flow:
     // sofort abgedunkelt + Spinner, > 3 s großes Lade-Fenster.
@@ -276,12 +274,10 @@ final class TrashWindowView: UIView {
     /// V214 (#4c): „Papierkorb Zustände werden beim wieder rein gehen nicht zurückgesetzt"
     /// — beim Wiedereintreten alles zurücksetzen + neu laden.
     func resetState() {
-        pendingGridOffsetRestore = gridScroll.contentOffset
         selectionMode = false
         selectedIDs = []
         reloadItems()
         refreshSelectionChrome()
-        setNeedsLayout()
     }
 
     @objc private func backdropTapped(_ g: UITapGestureRecognizer) {
@@ -393,16 +389,10 @@ final class TrashWindowView: UIView {
         // Optionen erst bei Auswahl aktiv (klar sichtbar deaktiviert).
         selectionBar.isHidden = !selectionMode
         moveButton.isHidden = false
-        let hasSelection = !selectedIDs.isEmpty
-        let containsNotebook = selectedIDs.contains { entryIsNotebook[$0] == true }
-        let containsPage = selectedIDs.contains { entryIsNotebook[$0] != true }
-        let canMoveSelection = hasSelection && !(containsNotebook && containsPage)
-        for b in [restoreButton, purgeButton] {
-            b.isEnabled = hasSelection
-            b.alpha = hasSelection ? 1 : 0.45
+        for b in [restoreButton, moveButton, purgeButton] {
+            b.isEnabled = !selectedIDs.isEmpty
+            b.alpha = selectedIDs.isEmpty ? 0.45 : 1
         }
-        moveButton.isEnabled = canMoveSelection
-        moveButton.alpha = canMoveSelection ? 1 : 0.45
         for (id, card) in itemCards {
             card.setSelectionVisible(selectionMode, selected: selectedIDs.contains(id))
         }
@@ -462,7 +452,7 @@ final class TrashWindowView: UIView {
         guard !ids.isEmpty else { return }
         closeActionBubble(animated: false)
         let panel = TrashActionBubblePanel(
-            ids: ids, showsMove: true)
+            ids: ids, showsMove: ids.allSatisfy { entryIsNotebook[$0] != true })
         panel.onRestore = { [weak self] in self?.restoreEntries(ids) }
         panel.onMove = { [weak self] in self?.presentMoveModal(ids: ids) }
         panel.onPurge = { [weak self] in self?.confirmPurge(ids: ids) }
@@ -767,12 +757,9 @@ final class TrashWindowView: UIView {
 
     /// „Bewegen öffnet das Bewegen Fenster mit ‚1 gelöschte Seite'".
     private func presentMoveModal(ids: [UUID]) {
-        guard !ids.isEmpty else { return }
-        // V215 (#5): „Bewegen" gibt es jetzt für Seiten und Notizbücher
-        // (Ordner-Auswahl wie im Home-Bewegen-Fenster). Eine gemischte Auswahl hat
-        // kein gemeinsames Zielmodell und wird deshalb sicher nicht weitergereicht.
+        // V215 (#5): „Bewegen" gibt es jetzt IMMER — auch für Notizbücher
+        // (Ordner-Auswahl wie im Home-Bewegen-Fenster).
         let notebookIDs = ids.filter { entryIsNotebook[$0] == true }
-        guard notebookIDs.isEmpty || notebookIDs.count == ids.count else { return }
         if notebookIDs.count == ids.count {
             let modal = HomeMoveModalOverlay(mode: .libraryItems(
                 folderIDs: [], documentIDs: Set(notebookIDs)))
@@ -962,12 +949,6 @@ final class TrashWindowView: UIView {
         }
         let rows = ceil(CGFloat(entryOrder.count) / CGFloat(cols))
         gridScroll.contentSize = CGSize(width: panelW, height: pad * 2 + rows * (cellH + spacing))
-        if let savedOffset = pendingGridOffsetRestore, gridScroll.bounds.height > 1 {
-            let maxY = max(0, gridScroll.contentSize.height - gridScroll.bounds.height)
-            gridScroll.setContentOffset(CGPoint(x: 0, y: min(max(0, savedOffset.y), maxY)),
-                                        animated: false)
-            pendingGridOffsetRestore = nil
-        }
     }
 }
 
