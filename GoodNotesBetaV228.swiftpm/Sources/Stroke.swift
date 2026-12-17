@@ -37,7 +37,10 @@ enum EraserMode: String, CaseIterable, Equatable {
         }
     }
 
-    var radiusFactor: CGFloat { self == .precision ? 0.28 : 1 }
+    /// V228 (#6a): Gleiche Größen wie die anderen Radierer (kein 0,28-Faktor
+    /// mehr — die „Präzision" entsteht durch die Masken-Radierung der
+    /// Striche, nicht durch einen winzigen Radius).
+    var radiusFactor: CGFloat { 1 }
 }
 
 struct StrokeSample: Codable, Equatable {
@@ -1048,7 +1051,8 @@ enum InkGeometry {
     /// Merging circle intervals avoids rescanning/reallocating every fragment
     /// for every interpolated Pencil sample.
     static func erasePrecision(_ strokes: [InkStroke], along points: [CGPoint],
-                               radius: CGFloat) -> [InkStroke] {
+                               radius: CGFloat,
+                               degradeToPlainStrokes: Bool = false) -> [InkStroke] {
         guard !points.isEmpty else { return strokes }
         let centers = points.map { CGPoint(x: $0.x, y: $0.y * pageAspect) }
         var sweepMinX = centers[0].x, sweepMaxX = centers[0].x
@@ -1064,7 +1068,11 @@ enum InkGeometry {
         var result: [InkStroke] = []
         result.reserveCapacity(strokes.count)
         for stroke in strokes {
-            if stroke.isLocked || stroke.isTable { result.append(stroke); continue }
+            // V228 (#6b): Dynamische Kurven/Eckkurven sind für KEINEN Radierer
+            // radierbar; Tabellen und Gesperrtes grundsätzlich auch nicht.
+            if stroke.isLocked || stroke.isTable || stroke.shape?.kind.isDynamicLine == true {
+                result.append(stroke); continue
+            }
             let template = stroke.samples.first ?? StrokeSample(x: 0, y: 0, time: 0,
                 force: 0, altitude: 0, azimuth: 0)
             func makeSamples(from pts: [CGPoint]) -> [StrokeSample] {
@@ -1241,7 +1249,19 @@ enum InkGeometry {
                 pieces.insert(tail + Array(head.dropFirst()), at: 0)
             }
             for segment in pieces {
-                if let originalShape = stroke.shape {
+                if degradeToPlainStrokes, stroke.shape != nil || stroke.wasShapeFragment {
+                    // V228 (#6b): Präzisions-Modus — berührte geometrische
+                    // Formen werden zu PLAIN Strich-Fragmenten degradiert
+                    // (keine Form mehr, nicht mehr als Form anklickbar).
+                    guard segment.count >= 2 else { continue }
+                    var piece = InkStroke(tool: stroke.tool, samples: segment,
+                                          appearance: stroke.appearance)
+                    piece.wasPrecisionClipped = true
+                    piece.wasShapeFragment = false
+                    piece.appearance.fillOpacity = 0
+                    piece.appearance.hideOutline = false
+                    result.append(piece)
+                } else if let originalShape = stroke.shape {
                     let degraded = degradedShapes(from: segment, originalShape: originalShape)
                     for shape in degraded {
                         var piece = InkStroke(tool: stroke.tool, samples: segment,
@@ -1441,7 +1461,8 @@ enum InkGeometry {
         sweepMinY -= radius; sweepMaxY += radius
         let radiusSq = radius * radius
         return strokes.filter { stroke in
-            if stroke.isLocked || stroke.isTable { return true }
+            // V228 (#6b): Dynamische Kurven/Eckkurven nie radieren.
+            if stroke.isLocked || stroke.isTable || stroke.shape?.kind.isDynamicLine == true { return true }
             if stroke.isClosedFragment, let first = stroke.samples.first?.point,
                let last = stroke.samples.last?.point {
                 let a = CGPoint(x: last.x, y: last.y * pageAspect)

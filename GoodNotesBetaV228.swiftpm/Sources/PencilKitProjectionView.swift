@@ -7,6 +7,9 @@ import UIKit
 /// stay razor-sharp at any zoom level with zero bitmap memory and sub-millisecond drag updates.
 private final class TableVectorOverlayView: UIView {
     private var shapeLayers: [CAShapeLayer] = []
+    // V228 (#3a): Gedimmte Vorschau-Linien (Tabellenkopf + einzelner Divider)
+    // als eigene Ebene mit 30 % Deckkraft — wie `drawTable`/Metal-Pfad.
+    private var dimLayers: [CAShapeLayer] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -34,19 +37,49 @@ private final class TableVectorOverlayView: UIView {
         while shapeLayers.count > tables.count {
             shapeLayers.removeLast().removeFromSuperlayer()
         }
+        while dimLayers.count < tables.count {
+            let sl = CAShapeLayer()
+            sl.fillColor = nil
+            sl.lineCap = .round
+            sl.lineJoin = .round
+            sl.lineDashPattern = nil
+            layer.addSublayer(sl)
+            dimLayers.append(sl)
+        }
+        while dimLayers.count > tables.count {
+            dimLayers.removeLast().removeFromSuperlayer()
+        }
 
         let scale = max(1, window?.screen.scale ?? UIScreen.main.scale)
         for (idx, stroke) in tables.enumerated() {
             let sl = shapeLayers[idx]
+            let dl = dimLayers[idx]
             sl.frame = pageBounds
+            dl.frame = pageBounds
             sl.contentsScale = scale
+            dl.contentsScale = scale
             guard let td = stroke.tableData else {
                 sl.path = nil
+                dl.path = nil
                 continue
             }
             sl.path = TableGeometry.gridPath(for: td, in: pageBounds)
-            sl.strokeColor = PenPalette.color(stroke.appearance.color).cgColor
-            sl.lineWidth = max(0.5, pageBounds.width * CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / max(1.0, InkGeometry.pageWidthMM))
+            let baseColor = PenPalette.color(stroke.appearance.color)
+            sl.strokeColor = baseColor.cgColor
+            let lw = max(0.5, pageBounds.width * CGFloat(max(TableGeometry.minWidthMM, stroke.appearance.widthMM)) / max(1.0, InkGeometry.pageWidthMM))
+            sl.lineWidth = lw
+            // V228 (#3a): Dim-Vorschau (Kopf-Linien / einzelner Divider) wie in
+            // `TableGeometry.drawTable` mit 30 % Deckkraft überzeichnen.
+            let dimPath = CGMutablePath()
+            if td.dimmedHeaderLines && !td.isHeaderRemoved {
+                dimPath.addPath(TableGeometry.headerLinePath(for: td, in: pageBounds))
+            }
+            if let dimmed = td.dimmedDivider {
+                dimPath.addPath(TableGeometry.gridPath(for: td, in: pageBounds, excluding: dimmed))
+            }
+            dl.path = dimPath.isEmpty ? nil : dimPath
+            dl.strokeColor = baseColor.withAlphaComponent(0.30).cgColor
+            dl.lineWidth = lw
         }
     }
 }

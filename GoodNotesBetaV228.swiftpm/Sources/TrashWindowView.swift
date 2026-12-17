@@ -303,25 +303,21 @@ final class TrashWindowView: UIView, UIScrollViewDelegate {
     /// V214 (#4c): „Papierkorb Zustände werden beim wieder rein gehen nicht zurückgesetzt"
     /// — beim Wiedereintreten alles zurücksetzen + neu laden.
     func resetState() {
-        // V227 (#2): „Beim Öffnen Zustand wiederherstellen (alte Scroll-Position,
-        // Auswahl weg u. Ä.)" — Auswahl wird verworfen (wie bisher), die Scroll-
-        // Position wird erhalten: gemerkte Position (überlebt auch einen komplett
-        // neuen Settings-Overlay) bzw. die aktuelle dieser Instanz, nach dem
-        // Reload auf den Inhalt geklemmt wiederhergestellt.
-        let savedY = Self.hasRememberedScrollOffset
-            ? Self.rememberedScrollOffsetY
-            : gridScroll.contentOffset.y
+        // V228 (#1): „Papierkorb merkt sich Scroll-Position/Zustand beim
+        // Wieder-Reingehen" — JETZT voller Reset: Auswahl-Modus aus, keine
+        // Auswahl (Badges + Grün-Highlights weg), frische Karten und Scroll
+        // ganz oben. Die V227-Wiederherstellung der alten Scroll-Position
+        // (inkl. statisch gemerktem Offset über Overlay-Instanzen hinweg)
+        // ist entfernt — gemerkte Offsets werden verworfen statt restauriert.
         selectionMode = false
         selectedIDs = []
         reloadItems()
         refreshSelectionChrome()
         setNeedsLayout()
         layoutIfNeeded()
-        let maxY = max(0, gridScroll.contentSize.height - gridScroll.bounds.height)
-        let restoredY = min(max(0, savedY), maxY)
-        gridScroll.contentOffset = CGPoint(x: 0, y: restoredY)
-        Self.rememberedScrollOffsetY = restoredY
-        Self.hasRememberedScrollOffset = true
+        gridScroll.contentOffset = .zero
+        Self.rememberedScrollOffsetY = 0
+        Self.hasRememberedScrollOffset = false
     }
 
     @objc private func backdropTapped(_ g: UITapGestureRecognizer) {

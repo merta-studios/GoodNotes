@@ -1673,26 +1673,43 @@ enum TableGeometry {
         let minAdd = table.lastColumnWidth
         var addW = minAdd
         let obstacles = outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
-        // Inhalte, die an der Plus-Kante hängen (überlappend oder direkt anliegend),
-        // ganz einfangen: Streifen wächst bis zu ihrer Außenkante.
+        // V228 (#3c): „Abstand vom Start der neuen Spalte zur störenden Sache
+        // PRO FELD einzeln messen, vergleichen und den größten Abstand
+        // nehmen." — Jedes vorhandene Feld (Zeilen-Band) wird einzeln
+        // betrachtet: Würde ein Hindernis im Feld-Span vom wachsenden
+        // Streifen geschnitten, muss der Streifen bis zu dessen ferner
+        // Außenkante wachsen. Das Maximum über alle Felder gewinnt.
+        // Hindernisse, die kein Feld berühren (z. B. weit ober-/unterhalb
+        // der Tabelle), blockieren nicht mehr — vorher musste der Streifen
+        // jedes berührende Hindernis VOLLSTÄNDIG enthalten, was an der
+        // Tabellen-Ober-/Unterkante kreuzende Inhalte unendlich wachsen
+        // ließ („Kein Platz" trotz Platz).
         var grew = true
         while grew {
             grew = false
-            let strip = CGRect(x: curB.maxX, y: curB.minY, width: addW, height: curB.height)
-            for ob in obstacles where !strip.contains(ob) && ob.intersects(strip) {
-                let need = ob.maxX - curB.maxX
-                if need > addW + 1e-9 { addW = need; grew = true }
+            for r in 0..<table.rowCount {
+                let y0 = table.rowPositions[r]
+                let y1 = table.rowPositions[r + 1]
+                for ob in obstacles {
+                    guard ob.maxY > y0, ob.minY < y1 else { continue } // Feld-Span berührt
+                    guard ob.maxX > curB.maxX, ob.minX < curB.maxX + addW else { continue } // würde geschnitten
+                    let need = ob.maxX - curB.maxX
+                    if need > addW + 1e-9 { addW = need; grew = true }
+                }
             }
         }
-        let maxAdd = max(minAdd, (1 - pageMarginNorm) - curB.maxX)
-        guard addW <= maxAdd + 1e-6 else { return nil }
-        let captureStrip = CGRect(x: curB.maxX, y: curB.minY, width: addW, height: curB.height)
-        let remaining = obstacles.filter { !captureStrip.contains($0) }
         // Tabelle bleibt verankert (kein Rutsch): Passt der gewachsene Streifen
         // nicht ins Blatt, ist die Erweiterung unmöglich („Kein Platz"-Meldung).
         guard curB.maxX + addW <= 1 - pageMarginNorm + 1e-6 else { return nil }
-        guard !collides(CGRect(x: curB.minX, y: curB.minY, width: curB.width + addW, height: curB.height),
-                        with: remaining) else { return nil }
+        // Kein Hindernis darf vom neuen Außenrand geschnitten werden: Was den
+        // Streifen kreuzt und über sein Ende hinausragt, lässt die Erweiterung
+        // scheitern (nach dem Feld-Wachstum nur noch am Seitenrand möglich).
+        // Hindernisse, die die alte Kante schon heute kreuzen und ganz im
+        // Streifen enden, bleiben unverändert liegen (kein neuer Schnitt).
+        let captureStrip = CGRect(x: curB.maxX, y: curB.minY, width: addW, height: curB.height)
+        for ob in obstacles where ob.intersects(captureStrip) {
+            guard ob.maxX <= captureStrip.maxX + 1e-9 else { return nil }
+        }
 
         var grownCols = table.columnPositions
         grownCols.append(curB.maxX + addW)
@@ -1715,20 +1732,29 @@ enum TableGeometry {
         let minAdd = table.lastRowHeight
         var addH = minAdd
         let obstacles = outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
+        // V228 (#3c): exakt wie bei der Spalte, nur felderweise über die
+        // Spalten-Bänder: Abstand von der neuen Zeile zu jedem störenden
+        // Inhalt im jeweiligen Feld-Span messen, Maximum nehmen, bis zur
+        // maximalen Position unter den Inhalten wachsen lassen.
         var grew = true
         while grew {
             grew = false
-            let strip = CGRect(x: curB.minX, y: curB.maxY, width: curB.width, height: addH)
-            for ob in obstacles where !strip.contains(ob) && ob.intersects(strip) {
-                let need = ob.maxY - curB.maxY
-                if need > addH + 1e-9 { addH = need; grew = true }
+            for c in 0..<table.columnCount {
+                let x0 = table.columnPositions[c]
+                let x1 = table.columnPositions[c + 1]
+                for ob in obstacles {
+                    guard ob.maxX > x0, ob.minX < x1 else { continue } // Feld-Span berührt
+                    guard ob.maxY > curB.maxY, ob.minY < curB.maxY + addH else { continue } // würde geschnitten
+                    let need = ob.maxY - curB.maxY
+                    if need > addH + 1e-9 { addH = need; grew = true }
+                }
             }
         }
         guard curB.maxY + addH <= 1 - pageMarginNorm + 1e-6 else { return nil }
         let captureStrip = CGRect(x: curB.minX, y: curB.maxY, width: curB.width, height: addH)
-        let remaining = obstacles.filter { !captureStrip.contains($0) }
-        guard !collides(CGRect(x: curB.minX, y: curB.minY, width: curB.width, height: curB.height + addH),
-                        with: remaining) else { return nil }
+        for ob in obstacles where ob.intersects(captureStrip) {
+            guard ob.maxY <= captureStrip.maxY + 1e-9 else { return nil }
+        }
 
         var grownRows = table.rowPositions
         grownRows.append(curB.maxY + addH)

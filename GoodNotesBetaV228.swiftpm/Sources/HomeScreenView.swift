@@ -735,9 +735,21 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         }
 
         currentFolderID = resolvedID
+        // V228 (#8a): Scroll-Position vor dem Umbau merken — schrumpft der
+        // Inhalt (weniger Items im Zielordner), klemmt die ScrollView den
+        // Offset hart auf das neue Maximum (sichtbarer Sprung). Wir stellen
+        // die alte Position (am neuen Limit gekappt) wieder her und animieren
+        // sie unten sanft auf 0 — der Inhalt rutscht weich nach oben statt
+        // zu springen. Der Press-Snapshot deckt die Bühne währenddessen ab.
+        let startOffsetY = scrollView.contentOffset.y
         syncFolderCells(animated: false, forceRecreate: true)
         setNeedsLayout()
         layoutIfNeeded()
+        let maxOffsetY = max(0, scrollView.contentSize.height - scrollView.bounds.height)
+        let clampedStartY = min(startOffsetY, maxOffsetY)
+        if abs(scrollView.contentOffset.y - clampedStartY) > 0.5 {
+            scrollView.contentOffset = CGPoint(x: 0, y: clampedStartY)
+        }
 
         // V190 (#9): Full-width horizontal slide all the way across when opening/closing folders.
         let shift: CGFloat = stageW * (direction == .push ? 1.0 : -1.0)
@@ -750,6 +762,8 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
                        options: [.beginFromCurrentState, .curveEaseInOut]) {
             self.folderStageView.transform = .identity
             pressSnapshot?.transform = CGAffineTransform(translationX: -shift, y: 0)
+            // V228 (#8a): gleichzeitig weich an den Anfang rutschen.
+            self.scrollView.contentOffset = .zero
         } completion: { _ in
             pressSnapshot?.removeFromSuperview()
             self.folderStageView.transform = .identity

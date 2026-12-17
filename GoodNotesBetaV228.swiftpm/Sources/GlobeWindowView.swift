@@ -16,7 +16,8 @@ final class GlobePaddedHitButton: UIButton {
 }
 
 final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDelegate,
-    UITextViewDelegate, PHPickerViewControllerDelegate, WKNavigationDelegate {
+    UITextViewDelegate, PHPickerViewControllerDelegate, WKNavigationDelegate,
+    UIContextMenuInteractionDelegate {
 
     static let defaultSize = CGSize(width: 360, height: 300)
     private static let minSize = CGSize(width: 220, height: 170)
@@ -421,6 +422,13 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // V218 (#9): Dim rechts neben der Sidebar + Tap = schließen.
         chatSidebarDim.backgroundColor = UIColor.black.withAlphaComponent(0.45)
         chatSidebarDim.isHidden = true
+        // V228 (#5a): Anfangszustand = komplett ausgeblendet/verschoben. Vorher
+        // standen Alpha/Transform auf „sichtbar" — die erste Einblend-Animation
+        // startete vom sichtbaren Zustand und lief gar nicht (die Sidebar
+        // poppte einfach da). Jetzt fährt sie auch beim allerersten Öffnen
+        // weich von links ein.
+        chatSidebarDim.alpha = 0
+        chatSidebarDim.isUserInteractionEnabled = false
         chatSidebarDim.addGestureRecognizer(UITapGestureRecognizer(
             target: self, action: #selector(chatSidebarDimTapped)))
         detailView.addSubview(chatSidebarDim)
@@ -562,6 +570,13 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatSidebarView.layer.borderWidth = 1
         chatSidebarView.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
         chatSidebarView.isHidden = true
+        // V228 (#5a): wie beim Dim — der „versteckt"-Endzustand (Alpha 0 +
+        // nach links verschoben + keine Interaktion) wird einmalig beim
+        // Erzeugen gesetzt, damit die ERSTE Einblend-Animation wirklich
+        // animiert statt zu poppen.
+        chatSidebarView.alpha = 0
+        chatSidebarView.transform = CGAffineTransform(translationX: -28, y: 0)
+        chatSidebarView.isUserInteractionEnabled = false
         detailView.addSubview(chatSidebarView)
         // V223 (#8): „diese Chatverläufe einfach nicht speichern" — es gibt bewusst
         // KEINE Persistenz für Gespräche (weder UserDefaults noch Dateien); die Liste
@@ -868,7 +883,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             chatDailyBarFill.frame = CGRect(x: 0, y: 0,
                                             width: round(max(0, min(1, chatDayFraction)) * max(0, w - 40)),
                                             height: 6)
-            chatDailyLabel.frame = CGRect(x: 8, y: stackBottom - 34, width: w - 16, height: 18)
+            // V228 (#5h): Das Limit-Label sitzt ein Stück nach rechts, über
+            // dem Balken (Balken beginnt bei x=20) statt bündig am Fensterrand.
+            chatDailyLabel.frame = CGRect(x: 20, y: stackBottom - 34, width: w - 36, height: 18)
             chatRateLabel.frame = CGRect(x: 8, y: stackBottom - 34, width: w - 16, height: 18)
             // V227 (#8): Während einer Limit-Sperre ersetzt der Text (Countdown/
             // Tagesmeldung) den Balken vollständig.
@@ -1004,16 +1021,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // Ziel ist die AKTIVE Textbox (Chat-Box, Video-Link, Adressfeld), nicht das ganze
         // Fenster. Gerechnet wird mit der UNGESCHOBENEN Lage (aktuelle Verschiebung
         // rausgerechnet), sonst pendelt das Fenster bei jedem Tastatur-Event.
-        let field: UIView?
-        if !chatInputTextView.isHidden, chatInputTextView.isFirstResponder {
-            field = chatInputTextView
-        } else if !videoLinkField.isHidden, videoLinkField.isFirstResponder {
-            field = videoLinkField
-        } else if !browserAddressField.isHidden, browserAddressField.isFirstResponder {
-            field = browserAddressField
-        } else {
-            field = nil
-        }
+        // V228 (#5j): Das Fenster weicht NUR aus, wenn in der EIGENEN
+        // Chat-Textbox geschrieben wird — nicht bei Text in anderen Feldern.
+        let field: UIView? = (!chatInputTextView.isHidden && chatInputTextView.isFirstResponder)
+            ? chatInputTextView : nil
         let targetMaxY = field.map { $0.convert($0.bounds, to: superview!).maxY + keyboardShiftY }
             ?? (frame.maxY + keyboardShiftY)
         let needed = max(0, targetMaxY - kbTop + 10)
@@ -1396,11 +1407,22 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 // (kein Typewriter mehr).
                 self.appendAIAnswer(answer)
             case .failure(let error):
-                // V225 (#6c): Fehler als Text im roten Frame mittig über dem
-                // Fenster. V227 (#8): Unbekannte Fehler werden ZUSÄTZLICH unten
-                // im Chatverlauf angehängt (nicht nur Bildschirmmitte).
-                self.appendChatErrorMessage(error)
-                self.showChatError(error)
+                // V228 (#5i): KEIN mittlerer Fehler-Frame mehr — der Fehler
+                // steht nur noch als Eintrag unten im Chatverlauf (weißer
+                // Text + Warnsymbol links). V228 (#5k): Der Fehler wird
+                // zusätzlich als System-Nachricht IN den Verlauf gegeben,
+                // damit die KI beim nächsten Senden erfährt, dass sie nicht
+                // antworten konnte.
+                self.chatHistory.append(AIChatMessage(
+                    role: "system",
+                    content: "Hinweis: Die letzte Antwort konnte nicht erstellt werden. Fehlermeldung: \(error)"))
+                var displayError = error
+                if let blocked = service.minuteBlockedUntil, blocked > Date() {
+                    // V228 (#5i): Minutenlimit im Eintrag ausdrücklich nennen.
+                    let secs = max(0, Int(ceil(blocked.timeIntervalSinceNow)))
+                    displayError += " (Minutenlimit — du kannst wieder schreiben in \(secs) Sekunden.)"
+                }
+                self.appendChatErrorMessage(displayError)
                 self.chatInputTextView.text = text
                 self.textViewDidChange(self.chatInputTextView)
             }
@@ -1438,6 +1460,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         }
         chatHistoryScroll.addSubview(container)
         chatMessageViews.append((container, label, role, imageViews, nil))
+        installChatMessageMenu(on: container)
         layoutChatMessages()
         // V226 (#7a): „sobald ich meine Nachricht absende, soll sie so weit
         // hochrücken, dass sie ganz oben ist, also dass man sie auch sieht" —
@@ -1455,8 +1478,29 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         return label
     }
 
-    /// V227 (#8): Fehler zusätzlich als Eintrag unten im Chatverlauf anhängen
-    /// (auswählbar/kopierbar wie der Rest), damit er nicht nur im Center-Frame steht.
+    /// V228 (#5b): Sanft von der AKTUELLEN Position aus zur Zielmarke
+    /// scrollen (lange, weiche Animation statt Sprung). Wer gerade weit
+    /// oberhalb liest (ältere Nachrichten), wird nicht weggerissen.
+    private func gentlyScrollChatHistory(toContentY targetContentY: CGFloat) {
+        let scroll = chatHistoryScroll
+        let maxY = max(0, scroll.contentSize.height - scroll.bounds.height)
+        let targetY = min(maxY, max(0, targetContentY - 8))
+        let currentY = scroll.contentOffset.y
+        // Deutlich über dem Ziel (ältere Nachrichten am Lesen) → stehen lassen.
+        guard currentY <= targetY + max(240, scroll.bounds.height * 0.75) else { return }
+        let distance = abs(targetY - currentY)
+        guard distance > 2 else { return }
+        let duration = min(1.15, max(0.45, distance / 1500.0))
+        UIView.animate(withDuration: duration, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
+            scroll.contentOffset = CGPoint(x: 0, y: targetY)
+        }
+    }
+
+    /// V227 (#8): Fehler als Eintrag unten im Chatverlauf anhängen
+    /// (auswählbar/kopierbar wie der Rest).
+    /// V228 (#5i): Weißer Text + Warnsymbol links im Eintrag (statt orange
+    /// ohne Symbol); der doppelte mittlere Fehler-Frame ist entfernt.
     private func appendChatErrorMessage(_ message: String) {
         let container = UIView()
         container.backgroundColor = UIColor.systemRed.withAlphaComponent(0.14)
@@ -1464,18 +1508,21 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         container.layer.cornerCurve = .continuous
         container.layer.borderWidth = 1
         container.layer.borderColor = UIColor.systemRed.withAlphaComponent(0.55).cgColor
+        let iconView = UIImageView(image: UIImage(systemName: "exclamationmark.triangle.fill",
+                                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)))
+        iconView.tintColor = .systemOrange
+        iconView.contentMode = .scaleAspectFit
+        container.addSubview(iconView)
         let label = ChatSelectableTextView()
         label.font = UIFont.systemFont(ofSize: 12.5)
-        label.textColor = UIColor.systemOrange
+        label.textColor = .white
         label.text = message
         container.addSubview(label)
         chatHistoryScroll.addSubview(container)
-        chatMessageViews.append((container, label, "error", [], nil))
+        chatMessageViews.append((container, label, "error", [iconView], nil))
+        installChatMessageMenu(on: container)
         layoutChatMessages()
-        let targetY = max(0, container.frame.minY - 8)
-        if abs(chatHistoryScroll.contentOffset.y - targetY) > 2 {
-            chatHistoryScroll.setContentOffset(CGPoint(x: 0, y: targetY), animated: true)
-        }
+        gentlyScrollChatHistory(toContentY: container.frame.minY)
     }
 
     /// V226 (#7e/#8): KI-Antwort als GERENDERTES Markdown — „die Antwort kommt
@@ -1491,14 +1538,13 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         container.addSubview(mdView)
         chatHistoryScroll.addSubview(container)
         chatMessageViews.append((container, nil, "assistant", [], mdView))
+        installChatMessageMenu(on: container)
         layoutChatMessages()
         layoutIfNeeded()
-        // V227 (#8): Nach Ankunft NICHT ans Ende scrollen — der Anfang der
-        // Antwort bleibt sichtbar (Oberkante der Antwortlinie an die Verlaufskante).
-        let targetY = max(0, container.frame.minY - 8)
-        if abs(chatHistoryScroll.contentOffset.y - targetY) > 2 {
-            chatHistoryScroll.setContentOffset(CGPoint(x: 0, y: targetY), animated: true)
-        }
+        // V228 (#5b): Nach Ankunft NICHT springen — von der aktuellen Position
+        // sanft zum Antwortanfang scrollen (lange Ease-In-Out-Animation).
+        // Der Anfang der Antwort bleibt sichtbar.
+        gentlyScrollChatHistory(toContentY: container.frame.minY)
         mdView.playReveal()
     }
 
@@ -1509,21 +1555,80 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         layoutChatMessages()
     }
 
-    /// V225 (#6c): „Fehler NUR Text im roten halbtransparenten Frame mittig über
-    /// gesamtes Fenster (wenig Abstand, stärkerer Rand)" — KEIN Inline-Fehler mehr in
-    /// der Nachricht; (6j) eigenes SF-Symbol statt Emoji. Tippen schließt den Frame.
-    private func showChatError(_ message: String) {
-        chatErrorLabel.text = message
-        chatErrorOverlay.isHidden = false
-        chatErrorOverlay.alpha = 0
-        detailView.bringSubviewToFront(chatErrorOverlay)
-        setNeedsLayout()
-        layoutIfNeeded()
-        UIView.animate(withDuration: 0.18, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.chatErrorOverlay.alpha = 1
+    // MARK: - V228 (#5d): Nachrichten markieren/kopieren über den ganzen Verlauf
+
+    /// Hängt Kontextmenü + Lange-drücken-Auswahl an eine Nachrichten-Bubble.
+    /// Vorher musste der Text EXAKT getroffen werden (die Bubble-Padding-Fläche
+    /// war tot) — jetzt markiert ein langes Drücken IRGENDWO auf der Nachricht
+    /// den ganzen Nachrichtentext; das Kontextmenü bietet zusätzlich
+    /// „Nachricht kopieren" und „Gesamten Verlauf kopieren" an.
+    private func installChatMessageMenu(on container: UIView) {
+        let interaction = UIContextMenuInteraction(delegate: self)
+        container.addInteraction(interaction)
+        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(chatMessageLongPressed(_:)))
+        longPress.minimumPressDuration = 0.35
+        longPress.cancelsTouchesInView = false
+        container.addGestureRecognizer(longPress)
+    }
+
+    @objc private func chatMessageLongPressed(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began, let container = gesture.view,
+              let entry = chatMessageViews.first(where: { $0.container === container }),
+              let label = entry.label else { return }
+        label.becomeFirstResponder()
+        label.selectedRange = NSRange(location: 0, length: label.attributedText.length)
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let container = interaction.view,
+              let entry = chatMessageViews.first(where: { $0.container === container }) else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            guard let self else { return UIMenu(children: []) }
+            var actions: [UIMenuElement] = []
+            if let label = entry.label {
+                actions.append(UIAction(title: "Nachricht markieren",
+                                        image: UIImage(systemName: "textformat")) { _ in
+                    label.becomeFirstResponder()
+                    label.selectedRange = NSRange(location: 0, length: label.attributedText.length)
+                })
+                actions.append(UIAction(title: "Nachricht kopieren",
+                                        image: UIImage(systemName: "doc.on.doc")) { _ in
+                    UIPasteboard.general.string = label.attributedText.string
+                })
+            } else if let md = entry.markdown {
+                actions.append(UIAction(title: "Nachricht kopieren",
+                                        image: UIImage(systemName: "doc.on.doc")) { _ in
+                    UIPasteboard.general.string = md.plainTextForCopy
+                })
+            }
+            actions.append(UIAction(title: "Gesamten Verlauf kopieren",
+                                    image: UIImage(systemName: "doc.on.doc.fill")) { [weak self] _ in
+                self?.copyEntireChatHistoryToPasteboard()
+            })
+            return UIMenu(title: "", children: actions)
         }
     }
+
+    /// Baut den kompletten sichtbaren Verlauf als Text zusammen (für
+    /// „Gesamten Verlauf kopieren" — Nachrichten übergreifend markieren ist
+    /// in getrennten TextViews systemseitig nicht möglich).
+    private func copyEntireChatHistoryToPasteboard() {
+        var parts: [String] = []
+        for entry in chatMessageViews {
+            if let label = entry.label {
+                let prefix = entry.role == "user" ? "Du: " : ""
+                parts.append(prefix + label.attributedText.string)
+            } else if let md = entry.markdown {
+                parts.append("KI: " + md.plainTextForCopy)
+            }
+        }
+        UIPasteboard.general.string = parts.joined(separator: "\n\n")
+    }
+
+    // V228 (#5i): Der mittlere Fehler-Frame (`showChatError`) ist entfernt —
+    // Fehler stehen nur noch als Eintrag im Chatverlauf (weiß + Warnsymbol).
+    // Das Overlay bleibt als unsichtbarer Platzhalter im Layout liegen.
 
     @objc private func chatErrorTapped() {
         UIView.animate(withDuration: 0.16, delay: 0,
@@ -1617,11 +1722,17 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 y += h + 8
             } else if entry.role == "error" {
                 // V227 (#8): Fehler-Eintrag unten im Verlauf (eigene rote Bubble).
-                let bubbleW = min(w, ceil(size.width) + 24)
+                // V228 (#5i): Warnsymbol LINKS im Eintrag (erstes imageView),
+                // Text daneben in Weiß.
+                let iconW: CGFloat = entry.images.isEmpty ? 0 : 28
+                let bubbleW = min(w, ceil(size.width) + 24 + iconW)
                 let h = ceil(size.height) + 18
                 entry.container.frame = CGRect(x: 8, y: y, width: bubbleW, height: h)
                 entry.container.layer.cornerRadius = 10
-                label.frame = CGRect(x: 12, y: 9, width: bubbleW - 24, height: h - 18)
+                if let icon = entry.images.first {
+                    icon.frame = CGRect(x: 10, y: round((h - 20) * 0.5), width: 20, height: 20)
+                }
+                label.frame = CGRect(x: 12 + iconW, y: 9, width: bubbleW - 24 - iconW, height: h - 18)
                 y += h + 8
             } else {
                 let h = ceil(size.height) + 10
@@ -1641,7 +1752,13 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                                                  width: max(40, w - dotsW - 10), height: 16)
             y += 24 + 8
         }
-        chatHistoryScroll.contentSize = CGSize(width: scrollW, height: max(y + 8, 1))
+        // V228 (#5c): Scroll-Reichweite nach unten großzügig machen — die
+        // Antwort muss sich vollständig bis in den sichtbaren Bereich
+        // hochscrollen lassen (Post-Antwort-Erreichbarkeit). Vorher war die
+        // contentSize unten zu knapp: Weiterscrollen klebte am Limit und
+        // sprang zurück („Hochspringen beim Weiterscrollen").
+        let bottomPad = max(8, chatHistoryScroll.bounds.height * 0.5)
+        chatHistoryScroll.contentSize = CGSize(width: scrollW, height: max(y + 8 + bottomPad, 1))
     }
 
     // V226 (#8): Der Typewriter (7e/7g) ist durch den magischen Kreis-Reveal
@@ -2055,7 +2172,14 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         f.size.width = min(f.size.width, superview.bounds.width)
         f.size.height = min(f.size.height, superview.bounds.height)
         f.origin.x = max(0, min(f.origin.x, superview.bounds.width - f.size.width))
-        f.origin.y = max(0, min(f.origin.y, superview.bounds.height - f.size.height))
+        // V228 (#5f): Bei aktiver Tastatur (eigenes Textfeld) darf das Fenster
+        // über die Oberkante hinausragen, damit die Textbox über der Tastatur
+        // sichtbar bleibt — mindestens ein Streifen der Titelleiste bleibt
+        // erreichbar. Vorher klemmte `origin.y >= 0` das Fenster an die
+        // Oberkante (und der Host rief dies bei jedem Layout erneut), sodass
+        // die Textbox hinter der Tastatur verschwand.
+        let minY: CGFloat = keyboardShiftY > 0 ? min(0, 72 - f.size.height) : 0
+        f.origin.y = max(minY, min(f.origin.y, superview.bounds.height - f.size.height))
         // V221 (#6): „Fenster darf bei Start/Multitasking-Größenänderung nie hinter den
         // Rand geraten" — NUR bei tatsächlicher Änderung setzen (sonst Endlos-Layout).
         if frame != f {

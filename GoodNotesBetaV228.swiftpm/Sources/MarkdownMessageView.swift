@@ -33,7 +33,8 @@ final class ChatSelectableTextView: UITextView, UITextViewDelegate {
         tintColor = .systemBlue
         delegate = self
         adjustsFontForContentSizeCategory = false
-        accessibilityTraits = .staticText
+        // V228 (#5d): KEIN `.staticText`-Trait — der behinderte die
+        // Textauswahl-Gesten (Markieren/Kopieren) spürbar.
     }
 
     // V227: Moderne UITextItem-API (iOS 17+) statt des deprecated
@@ -104,7 +105,44 @@ enum MathTypesetter {
     static func render(_ tex: String, size: CGFloat, color: UIColor) -> NSAttributedString {
         let out = NSMutableAttributedString()
         append(tex, size: size, color: color, into: out)
+        adaptLineHeights(out)
         return out
+    }
+
+    /// V228 (#5g): Brüche/Wurzeln sind hohe Bild-Anhänge — ihre Zeile muss
+    /// entsprechend hoch werden, sonst werden sie oben/unten abgeschnitten
+    /// („nicht vollständig sichtbar"). Für jeden Absatz wird die
+    /// Mindest-Zeilenhöhe auf die größte Attachment-Ausdehnung gesetzt.
+    /// Sammeln und Anwenden getrennt, damit die Enumeration stabil bleibt.
+    static func adaptLineHeights(_ s: NSMutableAttributedString) {
+        guard s.length > 0 else { return }
+        let full = NSRange(location: 0, length: s.length)
+        var jobs: [(range: NSRange, needed: CGFloat)] = []
+        s.enumerateAttribute(.paragraphStyle, in: full) { _, range, _ in
+            var needed: CGFloat = 0
+            s.enumerateAttributes(in: range) { attrs, _, _ in
+                guard let font = attrs[.font] as? UIFont else { return }
+                needed = max(needed, font.lineHeight)
+                if let att = attrs[.attachment] as? NSTextAttachment {
+                    let top = att.bounds.origin.y + att.bounds.height
+                    let bottom = max(0, -att.bounds.origin.y)
+                    needed = max(needed, top + max(bottom, font.descender))
+                }
+            }
+            if needed > 0 { jobs.append((range, needed)) }
+        }
+        for (range, needed) in jobs {
+            let style: NSMutableParagraphStyle
+            if let existing = s.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle {
+                style = existing.mutableCopy() as! NSMutableParagraphStyle
+            } else {
+                style = NSMutableParagraphStyle()
+            }
+            if needed > style.minimumLineHeight {
+                style.minimumLineHeight = ceil(needed)
+                s.addAttribute(.paragraphStyle, value: style, range: range)
+            }
+        }
     }
 
     // Zeichenweises Parsen mit Positionsindex.
@@ -297,7 +335,11 @@ enum MathTypesetter {
         }
         let att = NSTextAttachment()
         att.image = img
-        att.bounds = CGRect(x: 0, y: -fontSize * 0.08, width: w, height: h)
+        // V228 (#5g): Bruchstrich auf die mathematische Achse (~22 % der
+        // Schriftgröße über der Grundlinie) legen statt fast auf die Linie —
+        // sonst klebt der Bruch über dem Text und wird beschnitten.
+        let barCenterFromBottom = h - (pad + numH + barH / 2)
+        att.bounds = CGRect(x: 0, y: fontSize * 0.22 - barCenterFromBottom, width: w, height: h)
         return att
     }
 
@@ -482,6 +524,9 @@ final class MarkdownTableView: UIScrollView {
 final class MarkdownMessageView: UIView {
     private var blocks: [(view: UIView, spacing: CGFloat)] = []
     private let markdown: String
+
+    /// V228 (#5d): Roher Markdown-Text für „Nachricht kopieren".
+    var plainTextForCopy: String { markdown }
     private var lastWidth: CGFloat = 0
     private var laidOutHeight: CGFloat = 0
     var onOpenLink: ((URL) -> Void)? {
@@ -556,13 +601,15 @@ final class MarkdownMessageView: UIView {
             let animation = CABasicAnimation(keyPath: "transform")
             animation.fromValue = NSValue(caTransform3D: CATransform3DMakeScale(0.03, 0.03, 1))
             animation.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-            animation.duration = 0.6
-            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            // V228 (#5e): Deutlich langsamer — die magische Einblendung darf
+            // genossen werden (vorher 0,6 s = zu flott).
+            animation.duration = 1.5
+            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             animation.fillMode = .both
             animation.isRemovedOnCompletion = false
             mask.add(animation, forKey: "goodnotes.chatReveal")
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.65) { [weak self] in
             guard let self, self.layer.mask === mask else { return }
             self.layer.mask = nil
         }
@@ -649,7 +696,9 @@ final class MarkdownMessageView: UIView {
                 l.numberOfLines = 0
                 l.textAlignment = .center
                 l.attributedText = MathTypesetter.render(tex, size: 16, color: baseColor)
-                blocks.append((wrapPad(l, pad: 6), 10))
+                // V228 (#5g): Etwas mehr Luft um den Mathe-Block, damit hohe
+                // Brüche/Wurzeln nie an den Blockrändern beschnitten werden.
+                blocks.append((wrapPad(l, pad: 10), 12))
                 continue
             }
 
@@ -919,6 +968,8 @@ final class MarkdownMessageView: UIView {
             ]))
             i = s.index(after: i)
         }
+        // V228 (#5g): Inline-Mathe (Brüche/Wurzeln) braucht Zeilenhöhe.
+        MathTypesetter.adaptLineHeights(out)
         return out
     }
 
