@@ -8676,7 +8676,9 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
             AIProviderKeyStore.resetPersonality()
             self.aiPersonalityTextView.text = AIProviderKeyStore.personality
         })
-        present(alert, animated: true)
+        // V230-Fix: Diese Klasse ist eine UIView (kein VC) — über den Host-VC
+        // präsentieren (Muster wie `aiDeleteAllKeysTapped`).
+        presentHostedAlert(alert)
     }
 
     /// V229 (#4): Alle gespeicherten Chatverläufe löschen (mit Bestätigung).
@@ -8689,7 +8691,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         alert.addAction(UIAlertAction(title: "Alle löschen", style: .destructive) { _ in
             AIChatStore.shared.deleteAll()
         })
-        present(alert, animated: true)
+        presentHostedAlert(alert)
     }
 
     func textViewDidChange(_ textView: UITextView) {
