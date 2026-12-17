@@ -1090,6 +1090,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var selectedTileEpoch: UInt64 = 0
     /// V103 (#16) / V105 (#22): Virtualized multi-page document storage with per-page templates.
     private var pages: [NotebookPage] = [NotebookPage()]
+    /// Serial page-at-a-time Vision work queue. It stores only page IDs until each page
+    /// is needed, so updating a large notebook never materializes all pages at once.
+    private struct PageOCRJobKey: Hashable {
+        let documentID: UUID
+        let pageID: UUID
+    }
+    private var pageOCRQueue: [PageOCRJobKey] = []
+    private var pageOCRQueuedKeys: Set<PageOCRJobKey> = []
+    private var pageOCRFailedKeys: Set<PageOCRJobKey> = []
+    private var pageOCRInFlight: PageOCRJobKey?
+    private var pageOCRSearchGeneration: UInt64 = 0
+    private var pageOCRCurrentQuery = ""
     private var pageRevisions: [UInt64] = [0]
     private var activePageIndex: Int = 0
     /// V103 (#16) / V106 (#5): 85% tighter vertical spacing between stacked pages (24 -> 3.6 pt).
@@ -4786,6 +4798,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         pagesSidebar.onDisplayModeChanged = { [weak self] mode in
             self?.handlePagesDisplayModeChange(mode)
+        }
+        pagesSidebar.onSearchQueryChange = { [weak self] query in
+            self?.searchPageOCR(query)
         }
         pagesSidebar.onSelectPage = { [weak self] index in
             guard let self else { return }
@@ -12840,7 +12855,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// V104 (#8/#9) / V105 (#20): Updates Bar 2 left & right B01 icons AND white square selection
     /// tiles for Sidebar, Read-Only, Add Page (`B01AddPageColor`), Share, and More (`B01MoreColor`)!
-    private func updateBar2NavIcons() {
+    private func updateBar2NavIcons(preserveSidebarTileAlpha: Bool = false) {
         let addPageOpen = (penPanel is AddPagePopoverViewController) && !addPageOpenedFromSidebar
         let shareOpen = (penPanel is SharePopoverViewController)
         let moreOpen = (penPanel is MorePopoverViewController)
@@ -12884,8 +12899,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V223 (#6): „wenn ich die Lupe öffne, ist der Seitenleiste-Button trotzdem
         // weiß markiert" — die Auswahl-Kacheln folgen IMMER demselben Zustand wie das
         // Artwork (belt & braces gegen stale Pfade).
-        sidebarSelectedTile.alpha = sidebarPagesActive ? 1 : 0
-        searchSelectedTile.alpha = searchActive ? 1 : 0
+        if !preserveSidebarTileAlpha {
+            sidebarSelectedTile.alpha = sidebarPagesActive ? 1 : 0
+            searchSelectedTile.alpha = searchActive ? 1 : 0
+        }
         UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.addPageSelectedTile.alpha = addPageOpen ? 1 : 0
@@ -13171,6 +13188,178 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if pages.indices.contains(activePageIndex) {
             scheduleAutoSave(dirtyPageIDs: [pages[activePageIndex].id], structural: false)
         }
+    }
+
+    /// Runs the OCR search asynchronously against the active document's per-page index.
+    private func searchPageOCR(_ rawQuery: String) {
+        let nextQuery = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if nextQuery != pageOCRCurrentQuery, let documentID = activeDocumentID {
+            pageOCRFailedKeys = pageOCRFailedKeys.filter { $0.documentID != documentID }
+        }
+        pageOCRCurrentQuery = nextQuery
+        pageOCRSearchGeneration &+= 1
+        let token = pageOCRSearchGeneration
+        let available = PageOCRRecognizer.isAvailable
+        guard available else {
+            pagesSidebar.setOCRSearchResults([], loading: false, visionAvailable: false)
+            return
+        }
+        guard !pageOCRCurrentQuery.isEmpty else {
+            pagesSidebar.setOCRSearchResults([], loading: false, visionAvailable: true)
+            return
+        }
+        guard let documentID = activeDocumentID else {
+            pagesSidebar.setOCRSearchResults([], loading: false, visionAvailable: true)
+            return
+        }
+        guard !pagesAreSyntheticPlaceholder else {
+            pagesSidebar.setOCRSearchResults([], loading: true, visionAvailable: true)
+            return
+        }
+        let ids = pages.map(\.id)
+        pagesSidebar.setOCRSearchResults([], loading: true, visionAvailable: true)
+        PageOCRIndexStore.shared.search(documentID: documentID, pageIDs: ids,
+                                        query: pageOCRCurrentQuery) { [weak self] snapshot in
+            guard let self, self.pageOCRSearchGeneration == token,
+                  self.activeDocumentID == documentID,
+                  !self.pagesAreSyntheticPlaceholder else { return }
+            let failedPendingIDs = snapshot.pendingPageIDs.filter {
+                self.pageOCRFailedKeys.contains(PageOCRJobKey(documentID: documentID, pageID: $0))
+            }
+            let actionablePendingIDs = snapshot.pendingPageIDs.filter {
+                !self.pageOCRFailedKeys.contains(PageOCRJobKey(documentID: documentID, pageID: $0))
+            }
+            self.pagesSidebar.setOCRSearchResults(
+                snapshot.matches,
+                loading: !actionablePendingIDs.isEmpty,
+                visionAvailable: true,
+                failedPageCount: failedPendingIDs.count)
+            if !actionablePendingIDs.isEmpty {
+                self.enqueuePageOCR(actionablePendingIDs, documentID: documentID)
+            }
+        }
+    }
+
+    /// On document activation or explicit search, queue each pending page while retaining
+    /// only IDs in memory. Newly inserted pages can pass their IDs directly so imports and
+    /// templates are indexed without rescanning the whole notebook.
+    private func retryFailedPageOCRForActiveDocument() {
+        guard let documentID = activeDocumentID else { return }
+        pageOCRFailedKeys = pageOCRFailedKeys.filter { $0.documentID != documentID }
+    }
+
+    private func schedulePendingPageOCRForActiveDocument(pageIDs requestedIDs: [UUID]? = nil) {
+        guard PageOCRRecognizer.isAvailable,
+              let documentID = activeDocumentID,
+              !pagesAreSyntheticPlaceholder else { return }
+        let liveIDs = Set(pages.map(\.id))
+        let ids = requestedIDs.map { $0.filter { liveIDs.contains($0) } } ?? pages.map(\.id)
+        guard !ids.isEmpty else { return }
+        PageOCRIndexStore.shared.pendingPageIDs(documentID: documentID, pageIDs: ids) { [weak self] pending in
+            guard let self, self.activeDocumentID == documentID else { return }
+            self.enqueuePageOCR(pending, documentID: documentID)
+        }
+    }
+
+    private func prunePageOCRQueue(documentID: UUID, retaining pageIDs: Set<UUID>) {
+        pageOCRQueue.removeAll {
+            $0.documentID == documentID && !pageIDs.contains($0.pageID)
+        }
+        pageOCRFailedKeys = pageOCRFailedKeys.filter {
+            $0.documentID != documentID || pageIDs.contains($0.pageID)
+        }
+        pageOCRQueuedKeys = Set(pageOCRQueue)
+    }
+
+    private func enqueuePageOCR(_ pageIDs: [UUID], documentID: UUID) {
+        guard activeDocumentID == documentID, !pagesAreSyntheticPlaceholder else { return }
+        let livePageIDs = Set(pages.map(\.id))
+        // A document switch discards queued work for the inactive notebook. Any one
+        // already-rendering page finishes safely and is stored under its own document ID.
+        pageOCRQueue.removeAll { $0.documentID != documentID }
+        pageOCRQueuedKeys = Set(pageOCRQueue)
+        for pageID in pageIDs where livePageIDs.contains(pageID) {
+            let key = PageOCRJobKey(documentID: documentID, pageID: pageID)
+            guard key != pageOCRInFlight,
+                  !pageOCRQueuedKeys.contains(key),
+                  !pageOCRFailedKeys.contains(key) else { continue }
+            pageOCRQueue.append(key)
+            pageOCRQueuedKeys.insert(key)
+        }
+        processNextPageOCR()
+    }
+
+    private func processNextPageOCR() {
+        guard pageOCRInFlight == nil, !pageOCRQueue.isEmpty else { return }
+        let job = pageOCRQueue.removeFirst()
+        pageOCRQueuedKeys.remove(job)
+        pageOCRInFlight = job
+        let generation = PageOCRIndexStore.shared.generation(documentID: job.documentID,
+                                                              pageID: job.pageID)
+
+        let livePage: NotebookPage? = {
+            guard activeDocumentID == job.documentID,
+                  let index = pages.firstIndex(where: { $0.id == job.pageID }),
+                  !unloadedPageIDs.contains(job.pageID) else { return nil }
+            return pages[index]
+        }()
+        if let livePage {
+            recognizePageForOCR(livePage, job: job, generation: generation)
+            return
+        }
+        DocumentLibraryStore.shared.loadSinglePage(documentID: job.documentID, pageID: job.pageID) {
+            [weak self] loaded in
+            guard let self else { return }
+            guard self.pageOCRInFlight == job else { return }
+            guard let loaded, loaded.id == job.pageID else {
+                self.finishPageOCR(job, saved: false, generation: generation)
+                return
+            }
+            self.recognizePageForOCR(loaded, job: job, generation: generation)
+        }
+    }
+
+    private func recognizePageForOCR(_ page: NotebookPage,
+                                    job: PageOCRJobKey,
+                                    generation: UInt64) {
+        PageOCRRecognizer.recognize(page: page) { [weak self] recognized in
+            guard let self, self.pageOCRInFlight == job else { return }
+            guard let recognized else {
+                self.finishPageOCR(job, saved: false, generation: generation)
+                return
+            }
+            PageOCRIndexStore.shared.save(recognized.page,
+                                          thumbnailData: recognized.thumbnailData,
+                                          documentID: job.documentID,
+                                          expectedGeneration: generation) { [weak self] saved in
+                guard let self, self.pageOCRInFlight == job else { return }
+                self.finishPageOCR(job, saved: saved, generation: generation)
+            }
+        }
+    }
+
+    private func finishPageOCR(_ job: PageOCRJobKey,
+                               saved: Bool,
+                               generation: UInt64) {
+        guard pageOCRInFlight == job else { return }
+        let wasInvalidated = PageOCRIndexStore.shared.generation(
+            documentID: job.documentID, pageID: job.pageID) != generation
+        if saved || wasInvalidated {
+            pageOCRFailedKeys.remove(job)
+        } else {
+            pageOCRFailedKeys.insert(job)
+        }
+        pageOCRInFlight = nil
+        if activeDocumentID == job.documentID, sidebarContentMode == .search,
+           !pageOCRCurrentQuery.isEmpty {
+            // Re-read the sidecar index after each finished page. Search remains live
+            // while the serial OCR worker proceeds through the rest of the notebook.
+            searchPageOCR(pageOCRCurrentQuery)
+        } else if activeDocumentID == job.documentID, sidebarContentMode == .search {
+            pagesSidebar.setOCRSearchResults([], loading: !pageOCRQueue.isEmpty,
+                                             visionAvailable: PageOCRRecognizer.isAvailable)
+        }
+        processNextPageOCR()
     }
 
     /// V108 (#12) / V109 (#12): Syncs live page thumbnails & active-page highlight inside `PagesSidebarView`.
@@ -13791,6 +13980,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if isSidebarOpen, sidebarContentMode != .search {
             transitionSidebarContent(to: .search)
+            retryFailedPageOCRForActiveDocument()
+            schedulePendingPageOCRForActiveDocument()
+            searchPageOCR(pagesSidebar.searchQuery)
             return
         }
         if isSidebarOpen {
@@ -13800,6 +13992,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         sidebarContentMode = .search
         pagesSidebar.showingSearchPlaceholder = true
         setSidebarOpen(true, animated: true)
+        retryFailedPageOCRForActiveDocument()
+        schedulePendingPageOCRForActiveDocument()
+        searchPageOCR(pagesSidebar.searchQuery)
     }
 
     /// V215 (#10): Inhalts-Wechsel bei offener Leiste = Überblendung.
@@ -14105,14 +14300,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             syncingFingerScrollView = false
         }
         adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: false)
-        isSidebarOpen = open
-        updateBar2NavIcons()
-        // V219 (#12): „Seitenleisten-Knopf wird markiert statt der Lupe … manchmal
-        // ohne Farbe, beide markiert, übereinander" — die Kacheln richten sich
-        // IMMER nach dem echten Modus (Seitenleiste vs. Suche), NIE hartkodiert.
-        syncSidebarTiles()
         let asWindow = (pagesSidebar.displayMode == .window)
         let asSheet = !asWindow && isSidebarBottomSheet
+        let preserveClosingTile = !open && animated && !asWindow && !asSheet
+        isSidebarOpen = open
+        updateBar2NavIcons(preserveSidebarTileAlpha: preserveClosingTile)
+        // On a docked close, the frame driver owns the selected tile alpha until it
+        // reaches zero; resetting it from the final `isSidebarOpen` state made it flash.
+        if !preserveClosingTile { syncSidebarTiles() }
         bar2Left[0].suppressHoverHalo = open
         bar2Left[0].accessibilityTraits = open ? [.button, .selected] : .button
 
@@ -14450,8 +14645,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         UIView.performWithoutAnimation {
             self.pagesSidebar.frame = CGRect(x: curW - sw, y: paperTop, width: sw,
                                              height: max(0, self.bounds.height - paperTop))
-            self.sidebarSelectedTile.alpha = p
+            // Interpolate only the tile for the content being shown. The old code
+            // always faded the Pages tile, causing it to flash during Search close.
+            if self.sidebarContentMode == .search {
+                self.sidebarSelectedTile.alpha = 0
+                self.searchSelectedTile.alpha = p
+            } else {
+                self.sidebarSelectedTile.alpha = p
+                self.searchSelectedTile.alpha = 0
+            }
             self.sidebarSelectedTile.transform = .identity
+            self.searchSelectedTile.transform = .identity
             self.canvasRect = newCanvas
             self.canvasLayoutSidebarWidth = curW
             self.lastFingerCanvasRect = newCanvas
@@ -20320,6 +20524,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         refreshPagesSidebar(scrollToActive: true)
         scheduleAutoSave(dirtyPageIDs: nil, structural: true)
+        // Imported PDFs/images, built-in templates, duplicates and pasted pages all
+        // enter through this path and receive their own page-scoped OCR sidecar.
+        schedulePendingPageOCRForActiveDocument(pageIDs: newPages.map(\.id))
     }
 
     private func appendNewPage() {
@@ -38830,6 +39037,10 @@ extension NotebookView: UITextViewDelegate {
             endGlobalLoadingOverlay()
         }
         documentLoadOverlayEscaped = false
+        schedulePendingPageOCRForActiveDocument()
+        if sidebarContentMode == .search {
+            searchPageOCR(pagesSidebar.searchQuery)
+        }
         onReady?()
     }
 
@@ -38963,6 +39174,35 @@ extension NotebookView: UITextViewDelegate {
         // der Store schreibt per-Page mit Stub-Schutz.
         guard !isApplyingRemoteSync, !isApplyingTabRestore,
               bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }) != nil else { return }
+        if let documentID = activeDocumentID {
+            if let dirtyPageIDs {
+                for pageID in dirtyPageIDs {
+                    PageOCRIndexStore.shared.invalidate(documentID: documentID, pageID: pageID)
+                }
+            }
+            if structural || dirtyPageIDs == nil {
+                let livePageIDs = Set(pages.map(\.id))
+                PageOCRIndexStore.shared.pruneDeletedPages(
+                    documentID: documentID,
+                    retaining: livePageIDs)
+                prunePageOCRQueue(documentID: documentID, retaining: livePageIDs)
+            }
+        }
+        if sidebarContentMode == .search {
+            if let dirtyPageIDs {
+                if pagesSidebar.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let liveIDs = Set(pages.map(\.id))
+                    schedulePendingPageOCRForActiveDocument(
+                        pageIDs: Array(dirtyPageIDs.intersection(liveIDs)))
+                } else {
+                    // Supersede an in-flight index read so it cannot paint a stale
+                    // snippet after this page's sidecar has been invalidated.
+                    searchPageOCR(pagesSidebar.searchQuery)
+                }
+            } else if structural {
+                searchPageOCR(pagesSidebar.searchQuery)
+            }
+        }
         if structural || dirtyPageIDs == nil {
             pendingAutoSaveStructural = true
         } else if let ids = dirtyPageIDs {
@@ -39022,6 +39262,7 @@ extension NotebookView: UITextViewDelegate {
             refreshPage0Thumbnail: refreshThumb,
             // V220 (#1): absichern — doppelte Wehre schaden nicht.
             snapshotIsPlaceholder: pagesAreSyntheticPlaceholder,
+            pageOCRIndexAlreadyUpdated: true,
             sourceWindowID: windowInstanceID
         )
         if let meta = DocumentLibraryStore.shared.document(withID: docID),
@@ -39145,6 +39386,7 @@ extension NotebookView: UITextViewDelegate {
         guard let payload = note.userInfo?[DocumentLibraryStore.syncPayloadKey] as? DocumentRemoteSyncPayload,
               payload.sourceWindowID != windowInstanceID else { return }
         guard let idx = bar1Tabs.firstIndex(where: { $0.documentID == payload.documentID }) else { return }
+        invalidatePageOCRIndex(for: payload)
         if bar1Tabs[idx].id != activeBar1TabID {
             // V221 (#1): leere Payloads nie übernehmen — sie würden den echten Inhalt
             // einer unsichtbaren A5-Seite ersetzen.
@@ -39160,6 +39402,24 @@ extension NotebookView: UITextViewDelegate {
             return
         }
         applyRemoteDocumentSync(payload)
+    }
+
+    private func invalidatePageOCRIndex(for payload: DocumentRemoteSyncPayload) {
+        guard !payload.pages.isEmpty else { return }
+        if let dirtyPageIDs = payload.dirtyPageIDs {
+            for pageID in dirtyPageIDs {
+                PageOCRIndexStore.shared.invalidate(documentID: payload.documentID, pageID: pageID)
+            }
+        } else {
+            // A full manifest snapshot can add, remove, or reorder pages. Existing
+            // page sidecars remain valid; deleted IDs are pruned and new IDs will be
+            // picked up by the pending-page scheduler after the snapshot is adopted.
+            let livePageIDs = Set(payload.pages.map(\.id))
+            PageOCRIndexStore.shared.pruneDeletedPages(
+                documentID: payload.documentID,
+                retaining: livePageIDs)
+            prunePageOCRQueue(documentID: payload.documentID, retaining: livePageIDs)
+        }
     }
 
     private func applyRemoteDocumentSync(_ payload: DocumentRemoteSyncPayload) {
@@ -39226,6 +39486,16 @@ extension NotebookView: UITextViewDelegate {
             refreshZoomViewSlice(immediate: true)
         }
         refreshPagesSidebar(scrollToActive: false)
+        if let dirtyPageIDs = payload.dirtyPageIDs {
+            let liveIDs = Set(pages.map(\.id))
+            schedulePendingPageOCRForActiveDocument(
+                pageIDs: Array(dirtyPageIDs.intersection(liveIDs)))
+        } else {
+            schedulePendingPageOCRForActiveDocument()
+        }
+        if sidebarContentMode == .search {
+            searchPageOCR(pagesSidebar.searchQuery)
+        }
     }
 
     @objc private func handleAppWillResignActive() {

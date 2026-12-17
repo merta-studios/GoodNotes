@@ -1564,58 +1564,66 @@ enum TableGeometry {
                                               from: table, to: newTable)
     }
 
-    /// Appends 1 row on the bottom edge if `rowCount < 25`. V224 (#5): exakt wie
-    /// `appendColumn` — letzte Zeilenhöhe + Auto-Rutschen nach oben, sonst Meldung.
+    /// Appends one row below the table without moving the existing grid upward.
+    /// Ink already written in the next row's columns is treated as row content: the
+    /// new row grows just far enough to contain it instead of being blocked by it.
     static func appendRow(tableID: UUID, in strokes: [InkStroke]) -> [InkStroke]? {
         guard let idx = strokes.firstIndex(where: { $0.id == tableID }),
               let table = strokes[idx].tableData,
               table.canAddRow else { return nil }
         let curB = table.bounds
-        // V226 (#4c): wie `appendColumn` — der Zeilen-Streifen wächst bei halb
-        // überlappenden Inhalten bis 2× die letzte Zeilenhöhe, damit sie ganz
-        // eingefangen werden (Zell-Inhalt statt „Kein Platz").
-        let minAdd = table.lastRowHeight
-        let maxAdd = minAdd * 2
-        var addH = minAdd
-        let maxStrip = CGRect(x: curB.minX, y: curB.maxY, width: curB.width, height: maxAdd)
-        for ob in outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
-        where ob.intersects(maxStrip) {
-            let need = ob.maxY - curB.maxY
-            if need > addH { addH = min(maxAdd, need) }
+        let lastHeight = max(minRowHeightNorm, table.lastRowHeight)
+        let allOutside = outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
+        let otherTableBounds = strokes.compactMap { stroke -> CGRect? in
+            guard stroke.id != tableID, stroke.tableData != nil else { return nil }
+            return strokeBounds(stroke)
         }
-        // V225 (#3b): siehe `appendColumn` — Inhalte im neuen Zeilen-Streifen werden
-        // aufgefangen (Zell-Inhalt) statt die Erweiterung zu blockieren.
-        let captureStrip = CGRect(x: curB.minX, y: curB.maxY, width: curB.width, height: addH)
-        let obstacles = outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
-            .filter { !captureStrip.contains($0) }
-        var grownRows = table.rowPositions
-        grownRows.append(curB.maxY + addH)
 
-        func fits(_ rows: [CGFloat]) -> Bool {
-            guard let y0 = rows.first, let y1 = rows.last else { return false }
-            guard y0 >= pageMarginNorm - 1e-6, y1 <= 1 - pageMarginNorm + 1e-6 else { return false }
-            let rect = CGRect(x: curB.minX, y: y0, width: curB.width, height: y1 - y0)
-            return !collides(rect, with: obstacles)
+        // Auto-recognition window: only objects that start at/below the table's
+        // bottom and are horizontally inside its columns count as writing for this
+        // new row. This avoids swallowing nearby text outside the table's footprint.
+        let bottomLimit = 1 - pageMarginNorm
+        let pageRemaining = max(0, bottomLimit - curB.maxY)
+        let lookAhead = max(lastHeight * 8, min(0.42, pageRemaining))
+        let horizontalPad = max(contentCellPaddingNorm, curB.width * 0.012)
+        let yTolerance = max(contentCellPaddingNorm, lastHeight * 0.16)
+        let contentCandidateIndices = Set(allOutside.enumerated().compactMap { item -> Int? in
+            let obstacle = item.element
+            guard !otherTableBounds.contains(where: { $0 == obstacle }),
+                  obstacle.maxX > curB.minX + horizontalPad,
+                  obstacle.minX < curB.maxX - horizontalPad,
+                  obstacle.minY >= curB.maxY - yTolerance,
+                  obstacle.minY <= curB.maxY + lookAhead,
+                  obstacle.maxY + contentCellPaddingNorm <= bottomLimit + 1e-6 else { return nil }
+            let overlap = max(0, min(obstacle.maxX, curB.maxX) - max(obstacle.minX, curB.minX))
+            return overlap >= obstacle.width * 0.72 ? item.offset : nil
+        })
+        let contentCandidates = contentCandidateIndices.map { allOutside[$0] }
+
+        var addHeight = lastHeight
+        for content in contentCandidates {
+            let needed = content.maxY - curB.maxY + contentCellPaddingNorm
+            addHeight = max(addHeight, needed)
         }
-        func shifted(_ s: CGFloat) -> [CGFloat] { grownRows.map { $0 - s } }
+        // A full page is the hard geometry limit. Most importantly, never satisfy
+        // this by shifting the existing table and its ink upward (the old behavior).
+        addHeight = min(addHeight, pageRemaining)
+        guard addHeight >= minRowHeightNorm,
+              curB.minX >= pageMarginNorm - 1e-6,
+              curB.maxX <= 1 - pageMarginNorm + 1e-6 else { return nil }
 
-        var finalRows: [CGFloat]?
-        if fits(grownRows) {
-            finalRows = grownRows
-        } else {
-            let maxShift = max(0, curB.minY - pageMarginNorm)
-            if maxShift > 1e-6, fits(shifted(maxShift)) {
-                var lo: CGFloat = 0, hi = maxShift
-                for _ in 0..<18 {
-                    let mid = (lo + hi) * 0.5
-                    if fits(shifted(mid)) { hi = mid } else { lo = mid }
-                }
-                finalRows = shifted(hi)
-            }
+        let grownRows = table.rowPositions + [curB.maxY + addHeight]
+        guard let y0 = grownRows.first, let y1 = grownRows.last,
+              y0 >= pageMarginNorm - 1e-6,
+              y1 <= bottomLimit + 1e-6 else { return nil }
+        let newRowRect = CGRect(x: curB.minX, y: curB.maxY,
+                                width: curB.width, height: addHeight)
+        let unrelatedObstacles = allOutside.enumerated().compactMap { item in
+            contentCandidateIndices.contains(item.offset) ? nil : item.element
         }
-        guard let newRows = finalRows else { return nil }
+        guard !collides(newRowRect, with: unrelatedObstacles) else { return nil }
 
-        let newTable = TableData(columnPositions: table.columnPositions, rowPositions: newRows,
+        let newTable = TableData(columnPositions: table.columnPositions, rowPositions: grownRows,
                                  removedDividers: table.removedDividers)
         return translatedTableAndCellContents(strokes: strokes, tableID: tableID,
                                               from: table, to: newTable)
