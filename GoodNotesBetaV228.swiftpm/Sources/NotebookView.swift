@@ -149,8 +149,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // Die Lasso-Bar (selectionBar) ist Teil der Bearbeitungs-Chrome:
                 // Wer mit dem Cursor Text markiert hat, muss sie interagieren können,
                 // ohne dass die Eingabe committet und die Markierung entfernt wird.
+                // V228 (#9b): Auch ein OFFENES Format-/Farb-Panel (penPanel) ist
+                // Bearbeitungs-Chrome — sonst beendet jeder Tap im Farb-/Schrift-
+                // Fenster die Eingabe und wirft den Nutzer in den Box-/Lasso-Modus,
+                // obwohl er mitten im Schreiben Farbe/Format ändern wollte. Die
+                // Ausnahme für die Lasso-Bar bleibt bestehen (Schreiben + Lasso-Bar
+                // darf Schreibmodus/Lasso-Verhalten behalten).
+                let inOpenPanel = penPanel.map { insideChrome($0.view) } ?? false
                 if !insideChrome(textEditorContainer) && !insideChrome(textDock)
-                    && !insideChrome(selectionBar) {
+                    && !insideChrome(selectionBar) && !inOpenPanel {
                     commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
                 }
             }
@@ -458,6 +465,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// abgedunkeltem Hintergrund länger als 3 Sekunden läuft.
     private var loadingStatusWindow: LoadingStatusWindowView?
     private var loadingStatusWindowWork: DispatchWorkItem?
+    /// V228 (#4a): Ausstehendes Ausblenden des Lade-Blockers — der Spinner
+    /// verschwindet erst, wenn der sichtbare Bereich wirklich gerendert ist
+    /// (kein weißer Hintergrund / kein verzögertes Nachladen mehr).
+    private var pendingBlockerHideWork: DispatchWorkItem?
+    private var pendingBlockerHideDeadline: Date?
+    private var pendingBlockerHideToken: UInt64?
+    private var pendingBlockerHideIsTabSwitch = false
     /// V219 (#3): gedämpfter Caret-Pan bei Pencil-Scribble (Stored Property im Class-Body!).
     private var editingCaretEnsureWork: DispatchWorkItem?
     /// V220 (#1): Hintergrund-Retry für gescheiterte Dokument-Ladevorgänge (Class-Body!).
@@ -979,6 +993,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var isMetalEngineActive: Bool { MetalInkContext.shared != nil }
     private let selectionOverlay = SelectionOverlay(frame: .zero)
     private let selectionBar = SelectionActionBar(frame: .zero)
+    /// V228 (#2): Pulsierende Suchtreffer-Markierung auf der Zeichenfläche.
+    private let searchHitPulseView = UIView()
+    private let searchHitPulseBox = UIView()
+    private var searchHitPulsePageIndex: Int?
+    private var searchHitPulseRectNorm: CGRect?
+    private var searchHitPulseHideWork: DispatchWorkItem?
+    private var searchHitPulseGeneration = 0
     private let copyNotice = UILabel()
     private var copyTimer: Timer?
     private var selectedIDs: Set<UUID> = []
@@ -3195,6 +3216,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else {
             insertSubview(selectionOverlay, aboveSubview: fingerScrollView) // Custom Lasso stays above projected/live ink.
         }
+        // V228 (#2): Suchtreffer-Puls (Container folgt der Seitenlage, Box pulsiert).
+        searchHitPulseView.isHidden = true
+        searchHitPulseView.isUserInteractionEnabled = false
+        searchHitPulseBox.isUserInteractionEnabled = false
+        searchHitPulseBox.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.20)
+        searchHitPulseBox.layer.borderColor = AppTheme.penSelection.cgColor
+        searchHitPulseBox.layer.borderWidth = 2.5
+        searchHitPulseBox.layer.cornerRadius = 6
+        searchHitPulseBox.layer.cornerCurve = .continuous
+        searchHitPulseView.addSubview(searchHitPulseBox)
+        insertSubview(searchHitPulseView, belowSubview: selectionOverlay)
         selectionBar.isHidden = true
         selectionBar.onAction = { [weak self] action in self?.performSelectionAction(action) }
         selectionBar.onScrollBegan = { [weak self] in
@@ -4183,15 +4215,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // Die „Zwischenablage"-Zeile erscheint also erst, wenn sie klickbar ist —
             // das Menü selbst ist schon längst offen und reagiert sofort.
             let pasteIcon = self.scaledMenuAsset("B01Paste", fallbackSymbol: "doc.on.clipboard")
-            DispatchQueue.main.async {
-                let canPaste = self.canInsertImageFromClipboard()
-                completion([
-                    UIAction(title: "Zwischenablage",
-                             image: pasteIcon,
-                             attributes: canPaste ? [] : [.disabled]) { [weak self] _ in
-                        self?.insertImageFromClipboard()
-                    }
-                ])
+            // V228 (#4b): Prüfung im Hintergrund — `canInsertImageFromClipboard`
+            // enumeriert die Zwischenablage und dekodiert ggf. ein Bild; das
+            // darf nie synchron auf dem Main-Thread laufen.
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let canPaste = self?.canInsertImageFromClipboard() ?? false
+                DispatchQueue.main.async { [weak self] in
+                    completion([
+                        UIAction(title: "Zwischenablage",
+                                 image: pasteIcon,
+                                 attributes: canPaste ? [] : [.disabled]) { [weak self] _ in
+                            self?.insertImageFromClipboard()
+                        }
+                    ])
+                }
             }
         }
         children.append(pasteDeferred)
@@ -4829,6 +4866,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.setSidebarOpen(false, animated: true)
             }
             self.switchActivePage(to: index, scrollToVisible: true)
+            if self.isZoomViewActive {
+                self.syncZoomOverviewOverlay()
+                self.syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
+            }
+        }
+        // V228 (#2): Suchtreffer — Seite wechseln, Treffer mittig zeigen + pulsieren.
+        pagesSidebar.onSelectSearchHit = { [weak self] index, rect in
+            guard let self else { return }
+            if self.sidebarPresentedAsSheet || self.sidebarPresentedAsWindow {
+                self.setSidebarOpen(false, animated: true)
+            }
+            self.focusSearchHit(pageIndex: index, visionRect: rect)
             if self.isZoomViewActive {
                 self.syncZoomOverviewOverlay()
                 self.syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
@@ -7826,7 +7875,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // V105 (#12): Keep `selectionOverlay` visible during 2-finger pan/zoom so the Lasso
         // contour/box tracks `pageFrame` smoothly at 120 Hz without disappearing or flickering!
-        let visible = lassoPoints.count >= 2 || !selectedIDs.isEmpty
+        // V228 (#1): While a modal window (Settings & Co.) is presented, the overlay must
+        // stay hidden — it ghosted through the dimmed backdrop behind the settings card.
+        // `updateFingerScrollViewTouchPolicy()` restores it once the modal is gone.
+        let visible = (lassoPoints.count >= 2 || !selectedIDs.isEmpty) && activeModalOverlay == nil
         let wasHidden = selectionOverlay.isHidden
         selectionOverlay.isHidden = !visible
         if visible && wasHidden && !selectionHiddenForNavigation {
@@ -7836,6 +7888,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             selectionOverlay.alpha = 1
         }
         layoutSelectionControls(precomputedSelection: currentSelection)
+        // V228 (#2): Suchtreffer-Puls folgt auch Auswahl-/Layout-Syncs.
+        syncSearchHitPulseFrame()
     }
 
     private func setSelectionBarVisible(_ visible: Bool) {
@@ -7858,7 +7912,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func layoutSelectionControls(precomputedSelection: [InkStroke]? = nil) {
-        guard !selectionHiddenForNavigation, transformTouch == nil,
+        guard !selectionHiddenForNavigation, activeModalOverlay == nil, transformTouch == nil,
               activeTableTouch == nil, tableDragSession == nil,
               !selectedIDs.isEmpty else {
             setSelectionBarVisible(false)
@@ -15128,6 +15182,68 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return path
     }
 
+    /// V228 (#9a): Maske, die die oben angedockte Bar 3 exakt an der
+    /// Bar-2-Unterkante clippt (flacher Mittelteil + die beiden
+    /// Schulter-Viertelkreise an den Bildschirmrändern). Ersetzt die
+    /// pauschale `mask = nil`-Rundung, ohne den Rahmen an der Ruheposition
+    /// zu beschädigen: Dort liegt Bar 3 drei Punkte unter Bar 2, die
+    /// Ausschluss-Region oberhalb der Unterkante ist leer.
+    /// Gibt `nil` zurück, wenn kein Clip nötig ist (Seiten-/Unter-Dock,
+    /// Bars versteckt, Bar 3 komplett unterhalb von Bar 2).
+    private func bar2ClippedMaskForFloatingBar() -> CALayer? {
+        guard floatingDock == .top, floatingBar.superview === self,
+              !isTopBarsHidden, !compactStickyActive else { return nil }
+        let frame = floatingBar.frame
+        let b = floatingBar.bounds
+        guard frame.width > 40, frame.height > 10, b.width > 40 else { return nil }
+        let flatY = upperGreenBaseHeight + secondBarHeight + resolvedStatusInset()
+        let r = barCornerRadius
+        let totalW = bounds.width
+        func bottomY(_ gx: CGFloat) -> CGFloat {
+            if r > 0.2, gx < r {
+                let dx = gx - r
+                return flatY + r - sqrt(max(0, r * r - dx * dx))
+            }
+            if r > 0.2, gx > totalW - r {
+                let dx = gx - (totalW - r)
+                return flatY + r - sqrt(max(0, r * r - dx * dx))
+            }
+            return flatY
+        }
+        // Reicht Bar 2 überhaupt in Bar 3 hinein? (Sonst keine Maske nötig.)
+        var minLocalY = CGFloat.greatestFiniteMagnitude
+        let probeSteps = 16
+        for s in 0...probeSteps {
+            let gx = frame.minX + frame.width * CGFloat(s) / CGFloat(probeSteps)
+            minLocalY = min(minLocalY, bottomY(gx) - frame.minY)
+        }
+        guard minLocalY < b.height else { return nil }
+
+        let path = CGMutablePath()
+        path.addPath(UIBezierPath(roundedRect: b, cornerRadius: 12).cgPath)
+        // Ausschluss-Region: alles OBERHALB der Bar-2-Unterkante.
+        let region = CGMutablePath()
+        let steps = 24
+        for s in 0...steps {
+            let lx = b.width * CGFloat(s) / CGFloat(steps)
+            let ly = min(b.height, max(0, bottomY(frame.minX + lx) - frame.minY))
+            if s == 0 {
+                region.move(to: CGPoint(x: lx, y: ly))
+            } else {
+                region.addLine(to: CGPoint(x: lx, y: ly))
+            }
+        }
+        region.addLine(to: CGPoint(x: b.width, y: 0))
+        region.addLine(to: CGPoint(x: 0, y: 0))
+        region.closeSubpath()
+        path.addPath(region)
+        let mask = CAShapeLayer()
+        mask.path = path
+        mask.fillRule = .evenOdd
+        mask.frame = b
+        return mask
+    }
+
     /// V208 (#3): SAUBERE Bar-3-Ecken ohne Biss-Clip. Der V207-Biss (evenOdd: Kasten +
     /// Fuß-Disc) erzeugte den „Dreiviertelkreis" über dem Rückgängig-Button und in Bar 3
     /// und machte oben rechts die Rundung kaputt — die Disc-Teile AUSSERHALB des r×r-
@@ -15144,7 +15260,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Slide-Zuständen ungestylt zurück).
         guard !compactStickyActive else { return }
         if floatingBar.superview === self, floatingBar.bounds.width > 40 {
-            floatingBar.layer.mask = nil
+            // V228 (#9a): „Bar 3 rutscht über Bar 2 und wird nicht daran
+            // geclippt" — die Z-Order stimmt (Bar 3 liegt UNTER barContainer),
+            // aber Bar 2s SCHULTER-Ausschnitt (die Viertelkreise an den
+            // Unterkanten-Ecken) ist transparent: Zieht der Nutzer Bar 3 an
+            // die Oberkante, ragt sie sichtbar IN die Aussparung über die
+            // Bar-2-Kurve hinaus. Jetzt clippt eine Maske Bar 3 exakt an der
+            // Bar-2-Unterkante (flach in der Mitte, entlang der Schulter
+            // Viertelkreise an den Rändern). In der Ruheposition (3 pt unter
+            // Bar 2) ist die Maske deckungsgleich mit der r12-Rundung — der
+            // Rahmen bleibt vollständig erhalten.
+            floatingBar.layer.mask = bar2ClippedMaskForFloatingBar()
             floatingBar.layer.cornerRadius = 12
             floatingBar.layer.borderWidth = 1
             floatingBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
@@ -15947,12 +16073,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
         hideSqueezeRing()
-        let canPaste = hasActiveCopiedPage() || AddPagePopoverViewController.canImportFromPasteboard()
+        // V228 (#4b): Die Zwischenablage wird NICHT mehr synchron beim Öffnen
+        // geprüft (das konnte die App an komplexen Inhalten aufhängen). Die
+        // Paste-Zeilen starten deaktiviert/abgedunkelt; die Prüfung läuft im
+        // Hintergrund und schaltet sie erst bei einem Treffer frei.
         let maxAvailH = max(240, bounds.height - safeAreaInsets.top - safeAreaInsets.bottom - 32)
         let panel = SidebarPageMenuPopoverViewController(
-            canPastePage: canPaste,
+            canPastePage: false,
             canDeletePage: pages.count > 1,
             maxAvailableHeight: maxAvailH)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak panel] in
+            let importable = AddPagePopoverViewController.canImportFromPasteboard()
+            DispatchQueue.main.async {
+                guard let self, let panel else { return }
+                let canPaste = self.hasActiveCopiedPage() || importable
+                panel.setPasteEnabled(canPaste)
+            }
+        }
         panel.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
         panel.onPasteAbove = { [weak self] in
             self?.pastePage(relativeTo: index, position: .beforeCurrent)
@@ -19412,6 +19549,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // live above `fingerScrollView` in the view hierarchy and allow canvas finger pan/zoom
         // to start & auto-dismiss the popover cleanly.
         fingerScrollView.shouldPassThroughAllTouches = hasActiveModalWindow
+        // V228 (#1): While a modal window (Settings & Co.) owns the screen, the editor
+        // lasso selection (outline/handles/badges + bar) must not ghost through the
+        // dimmed backdrop — hide both now; `updateSelectionOverlay()` (also gated on
+        // `activeModalOverlay == nil`) restores them as soon as the modal is gone.
+        if activeModalOverlay != nil {
+            if !selectionOverlay.isHidden { selectionOverlay.isHidden = true }
+            setSelectionBarVisible(false)
+        } else if selectionOverlay.isHidden, lassoPoints.count >= 2 || !selectedIDs.isEmpty {
+            updateSelectionOverlay()
+        }
     }
 
     private func pointHitsActiveSelectionControlOrBody(_ location: CGPoint) -> Bool {
@@ -19947,6 +20094,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
             }
             if !selectedIDs.isEmpty { clearSelection() }
+            // V228 (#2): Seitenwechsel verwirft die Suchtreffer-Markierung.
+            clearSearchHitPulse()
             // V112: Clear any leftover live/handoff overlays from the outgoing page BEFORE moving
             // `activePaperSheet` so hovering from an upper page to a lower page NEVER flashes
             // upper-page strokes on top of the lower page!
@@ -20174,6 +20323,118 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             startCanvasOffsetAnimation(from: fromOffset, to: clampedOffset, duration: 0.34)
         }
         refreshPagesSidebar(scrollToActive: false)
+    }
+
+    /// V228 (#2): Suchtreffer anspringen — Seite wechseln (ohne Seiten-Zentrierung),
+    /// den Treffer MITTIG in die Zeichenfläche rücken und ihn dort pulsieren lassen.
+    /// `visionRect` ist Vision-normalisiert (0...1, Ursprung unten-links).
+    private func focusSearchHit(pageIndex: Int, visionRect: CGRect) {
+        guard pages.indices.contains(pageIndex), pageSize.width > 0, canvasRect.height > 0 else { return }
+        switchActivePage(to: pageIndex, scrollToVisible: false)
+        if ownedNavigationActive || ownedMotionLink != nil {
+            stopOwnedMotion()
+        }
+        if ownedGlideLink != nil {
+            stopOwnedGlide()
+            if !fingerScrollView.clipsToBounds { fingerScrollView.clipsToBounds = true }
+        }
+        let curZoom = max(effectiveMinimumZoom, fingerScrollView.zoomScale)
+        let localRect = documentLayout.localRect(forPage: pageIndex)
+        // Treffer-Mitte: Vision (unten-links) → Dokument-Lokal (oben-links).
+        let focusLocal = CGPoint(
+            x: localRect.minX + visionRect.midX * localRect.width,
+            y: localRect.minY + (1 - visionRect.midY) * localRect.height)
+        let rawOffset = CGPoint(x: focusLocal.x * curZoom - canvasRect.width * 0.5,
+                                y: focusLocal.y * curZoom - canvasRect.height * 0.5)
+        let insets = restingFingerScrollViewInsets(for: curZoom, verticalOffset: rawOffset.y)
+        let target = clampedFingerOffset(rawOffset, for: insets, zoomScale: curZoom)
+        updateVisiblePassivePages(forceRefresh: true)
+        isAnimatingPageJump = true
+        let fromOffset = fingerScrollView.contentOffset
+        syncingFingerScrollView = true
+        fingerScrollView.contentInset = insets
+        syncingFingerScrollView = false
+        startCanvasOffsetAnimation(from: fromOffset, to: target, duration: 0.34)
+        showSearchHitPulse(pageIndex: pageIndex, visionRect: visionRect)
+    }
+
+    /// V228 (#2): Treffer grün pulsieren lassen (atmet ~3 s, blendet dann aus).
+    private func showSearchHitPulse(pageIndex: Int, visionRect: CGRect) {
+        searchHitPulseGeneration &+= 1
+        let generation = searchHitPulseGeneration
+        searchHitPulsePageIndex = pageIndex
+        searchHitPulseRectNorm = visionRect
+        searchHitPulseView.layer.removeAllAnimations()
+        searchHitPulseView.alpha = 1
+        searchHitPulseView.isHidden = false
+        syncSearchHitPulseFrame()
+        searchHitPulseBox.layer.removeAllAnimations()
+        searchHitPulseBox.transform = .identity
+        searchHitPulseBox.alpha = 1
+        UIView.animate(withDuration: 0.55, delay: 0,
+                       options: [.autoreverse, .repeat, .allowUserInteraction]) {
+            self.searchHitPulseBox.transform = CGAffineTransform(scaleX: 1.1, y: 1.22)
+            self.searchHitPulseBox.alpha = 0.45
+        }
+        searchHitPulseHideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.fadeOutSearchHitPulse(generation: generation)
+        }
+        searchHitPulseHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.4, execute: work)
+    }
+
+    private func fadeOutSearchHitPulse(generation: Int) {
+        guard generation == searchHitPulseGeneration else { return }
+        searchHitPulseHideWork = nil
+        searchHitPulsePageIndex = nil
+        searchHitPulseRectNorm = nil
+        searchHitPulseBox.layer.removeAllAnimations()
+        UIView.animate(withDuration: 0.35, delay: 0,
+                       options: [.allowUserInteraction]) {
+            self.searchHitPulseView.alpha = 0
+        } completion: { [weak self] _ in
+            guard let self, generation == self.searchHitPulseGeneration else { return }
+            self.searchHitPulseBox.transform = .identity
+            self.searchHitPulseBox.alpha = 1
+            self.searchHitPulseView.alpha = 1
+            self.searchHitPulseView.isHidden = true
+        }
+    }
+
+    /// V228 (#2): Markierung sofort verwerfen (Seitenwechsel).
+    private func clearSearchHitPulse() {
+        searchHitPulseGeneration &+= 1
+        searchHitPulseHideWork?.cancel()
+        searchHitPulseHideWork = nil
+        searchHitPulsePageIndex = nil
+        searchHitPulseRectNorm = nil
+        searchHitPulseBox.layer.removeAllAnimations()
+        searchHitPulseBox.transform = .identity
+        searchHitPulseBox.alpha = 1
+        searchHitPulseView.layer.removeAllAnimations()
+        searchHitPulseView.alpha = 1
+        searchHitPulseView.isHidden = true
+    }
+
+    /// V228 (#2): Treffer-Markierung an die aktuelle Seitenlage anpassen
+    /// (Pan/Zoom verfolgen; bei anderer Seite oder offenem Modal-Fenster ausblenden).
+    private func syncSearchHitPulseFrame() {
+        guard let pageIndex = searchHitPulsePageIndex, let norm = searchHitPulseRectNorm,
+              pageIndex == activePageIndex, activeModalOverlay == nil else {
+            if !searchHitPulseView.isHidden { searchHitPulseView.isHidden = true }
+            return
+        }
+        let page = screenFrame(forPage: pageIndex)
+        // Vision-Norm (unten-links) → Bildschirm (oben-links), mit etwas Luft.
+        let rect = CGRect(x: page.minX + norm.minX * page.width,
+                          y: page.minY + (1 - norm.maxY) * page.height,
+                          width: norm.width * page.width,
+                          height: norm.height * page.height)
+            .insetBy(dx: -5, dy: -3)
+        searchHitPulseView.frame = rect
+        searchHitPulseBox.frame = searchHitPulseView.bounds
+        if searchHitPulseView.isHidden { searchHitPulseView.isHidden = false }
     }
 
     /// V105 (#22) / V108 (#6): Inserts one or more pages at `.beforeCurrent`, `.afterCurrent`, or `.lastPage`,
@@ -23008,6 +23269,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if legacyLiveStroke != nil { pencilKitProjection.invalidateLiveInk() }
         if editingTextStrokeID != nil { layoutActiveTextEditor() }
         if isRulerVisible { syncRulerOverlayGeometry() }
+        // V228 (#2): Suchtreffer-Puls folgt jeder Pan/Zoom-Änderung.
+        syncSearchHitPulseFrame()
     }
 
     private var inkWidth: CGFloat {
@@ -23557,6 +23820,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func handleCommittedTilesSwapped() {
+        // V228 (#4a): Der frische Committed-Stand ist da — ein ausstehendes
+        // Blocker-Ausblenden darf jetzt sofort gelingen (kein Poll nötig).
+        if pendingBlockerHideWork != nil {
+            attemptPendingBlockerHide()
+        }
         // V101 (#11): Atomic start-hide reveal on the exact frame the hidden tiles vanish!
         if lassoTransformAwaitingReveal &&
            pencilKitProjection.tileRevisionToken >= lassoTransformRevealTargetToken {
@@ -27750,7 +28018,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // An eraser gesture is constrained to its initial note or paper
             // region. Sheets, inserted images, and unchecked tool families are safe.
             guard !original.isNote, !original.isImage, original.noteParent == eraserNoteID,
-                  filtered(original, lasso: false) else { continue }
+                  filtered(original, lasso: false),
+                  // V228 (#6b): Dynamische Kurven/Eckkurven radiert KEIN Radierer.
+                  original.shape?.kind.isDynamicLine != true else { continue }
             let paintedRadius = eraserRadiusInPage +
                 CGFloat(max(0.1, original.appearance.widthMM)) / max(1.0, InkGeometry.pageWidthMM) / 2
             if let bounds = strokeBoundsCache[original.id], !bounds.isNull {
@@ -27772,8 +28042,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 pieces = InkGeometry.eraseWholeStrokes(current, along: points,
                                                        radius: paintedRadius)
             case .precision:
-                pieces = InkGeometry.erasePrecision(current, along: points,
-                                                    radius: paintedRadius)
+                // V228 (#6b): Tape radiert im Präzisionsmodus wie der
+                // Standardradierer; alle anderen Striche/Formen werden als
+                // echte Masken-Fragmente geschnitten (Formen danach plain,
+                // nicht mehr als Form anklickbar). Textfelder, Objekte,
+                // Bilder, Notizzettel und Tabellen sperrt `filtered` oben aus.
+                pieces = original.tool == .tape
+                    ? InkGeometry.erase(current, along: points, radius: paintedRadius)
+                    : InkGeometry.erasePrecision(current, along: points,
+                                                 radius: paintedRadius,
+                                                 degradeToPlainStrokes: true)
             case .standard:
                 pieces = InkGeometry.erase(current, along: points,
                                            radius: paintedRadius)
@@ -35623,6 +35901,9 @@ extension NotebookView: UITextViewDelegate {
                 centerZoomRectOnCurrentOverview(twoLineDerived: true, targetPageIndex: targetIdx)
                 hasZoomViewBeenActivated = true
             }
+            // V228 (#7): Hauptansicht ggf. herauszoomen/verschieben, damit die
+            // Zoom-Box mittig sitzt und ≤ 50 % des Sichtbaren verdeckt.
+            adjustMainViewportForZoomViewCoverage()
             syncZoomOverviewOverlay()
             // Zuverlässig aktualisieren: ALLE Zoom-Oberflächen werden beim Aktivieren
             // zwangsweise aus dem aktuellen Seitenmodell neu aufgebaut — Änderungen,
@@ -35856,6 +36137,61 @@ extension NotebookView: UITextViewDelegate {
                                 docMinX: boundsX.minX, docMaxX: boundsX.maxX,
                                 maxWidthNorm: zoomMaxPageWidthNorm)
         }
+    }
+
+    /// V228 (#7): Beim Aktivieren der Zoom-Ansicht automatisch herauszoomen/
+    /// verschieben, falls die Zoom-Box mehr als 50 % des aktuell sichtbaren
+    /// Bereichs verdecken würde. Ziel: Abdeckung gerade ≤ 50 % und die
+    /// Zoom-Box mittig im sichtbaren Bereich.
+    private func adjustMainViewportForZoomViewCoverage() {
+        let box = zoomViewState.zoomRectDoc
+        guard box.width > 1e-4, box.height > 1e-4,
+              canvasRect.width > 40, canvasRect.height > 40 else { return }
+        let layout = documentLayout
+        let docW = max(1, layout.contentSize.width)
+        let docH = max(1, layout.contentSize.height)
+
+        func visibleNormRect() -> CGRect {
+            let doc = documentFrame
+            let vis = canvasRect.intersection(doc)
+            guard !vis.isNull, vis.width > 1, vis.height > 1 else { return .zero }
+            let invZ = 1 / max(0.01, zoom)
+            return CGRect(x: (vis.minX - doc.minX) * invZ / docW,
+                          y: (vis.minY - doc.minY) * invZ / docW,
+                          width: vis.width * invZ / docW,
+                          height: vis.height * invZ / docW)
+        }
+
+        let vis = visibleNormRect()
+        guard vis.width > 1e-4, vis.height > 1e-4 else { return }
+        let boxArea = box.width * box.height
+        let visArea = vis.width * vis.height
+        let intersection = vis.intersection(box)
+        let coverage = intersection.isNull ? 0 : (intersection.width * intersection.height) / visArea
+
+        // Ziel-Pan: Box-Zentrum exakt in der Canvas-Mitte (Layout-Koordinaten).
+        func centeredPan(forZoom z: CGFloat) -> CGPoint {
+            CGPoint(x: (docW * 0.5 - box.midX * docW) * z,
+                    y: (docH * 0.5 - box.midY * docW) * z)
+        }
+
+        if coverage <= 0.5 {
+            // Schon klein genug — nur die Box mittig setzen.
+            pan = constrained(centeredPan(forZoom: zoom))
+            gesturePan = pan
+        } else {
+            // Herauszoomen, bis die sichtbare Fläche doppelt so groß ist wie
+            // die Box (dann deckt sie — voll sichtbar & zentriert — genau
+            // 50 % ab). Sichtbare Fläche skaliert mit 1/Zoom².
+            let k = sqrt(visArea / (2 * boxArea))
+            let newZoom = max(effectiveMinimumZoom, zoom * min(1, k))
+            zoom = newZoom
+            pan = constrained(centeredPan(forZoom: newZoom))
+            gesturePan = pan
+        }
+        // Wie in `snapToFullyZoomedOutPage`: Zielzustand in der ScrollView erzwingen.
+        lastFingerContentSize = .zero
+        syncFingerScrollViewGeometry()
     }
 
     private func moveZoomRectToPage(at targetIndex: Int) {
@@ -39029,6 +39365,12 @@ extension NotebookView: UITextViewDelegate {
     // MARK: - V190 (#12) Shared Centered Apple Loading Overlay
 
     func beginGlobalLoadingOverlay() {
+        // V228 (#4a): Ein neuer Ladevorgang besitzt den Blocker — ein älteres
+        // geplantes Ausblenden darf ihn nicht mitten im Laden wegnehmen.
+        pendingBlockerHideWork?.cancel()
+        pendingBlockerHideWork = nil
+        pendingBlockerHideDeadline = nil
+        pendingBlockerHideToken = nil
         globalLoadingOverlayCount += 1
         isGlobalLoadingOverlayActive = true
         UIView.performWithoutAnimation {
@@ -39082,11 +39424,11 @@ extension NotebookView: UITextViewDelegate {
                 loadingStatusWindow = nil
                 win.dismissView()
             }
-            if !isSwitchingBar1Tab {
-                UIView.performWithoutAnimation {
-                    hideTabSwitchBlocker()
-                }
-            }
+            // V228 (#4a): NICHT sofort ausblenden — erst, wenn der Viewport
+            // wirklich gerendert ist (Tiles gefüllt / Metal-Frame präsentiert).
+            // Vorher sah man nach dem Spinner weißen Hintergrund bzw.
+            // verzögertes Nachladen der Seite.
+            scheduleBlockerHideWhenViewportReady()
             // V202 (#1c): after every document open/switch, run the canvas settle pass once
             // the opening sequence has landed (next runloop + a short grace for the paper
             // motion to finish on its own).
@@ -39097,6 +39439,66 @@ extension NotebookView: UITextViewDelegate {
                 self?.settleCanvasAfterNavigation()
             }
         }
+    }
+
+    /// V228 (#4a): Plant das Ausblenden des Lade-Blockers für den Moment, in
+    /// dem der sichtbare Bereich wirklich gerendert ist — kein weißer
+    /// Hintergrund und kein Spinner, der vor der eigentlichen Seite verschwindet.
+    /// Legacy-Pfad: `isViewportCoveredByPopulatedTiles()` (Tile-Bake läuft
+    /// asynchron). Metal-Pfad: der Committed-Swap ist synchron, die
+    /// Präsentation braucht einen Frame — daher der erste Versuch im
+    /// nächsten Runloop. Failsafe nach 2,5 s, damit der Blocker nie hängt.
+    /// `tabSwitchToken` wird nur vom Tabwechsel-Pfad übergeben (dessen
+    /// `isSwitchingBar1Tab` wird beim Ausblenden zurückgesetzt).
+    private func scheduleBlockerHideWhenViewportReady(tabSwitchToken token: UInt64? = nil) {
+        // Läuft ein Tabwechsel, besitzt dessen Pfad den Blocker (plant selbst).
+        guard token != nil || !isSwitchingBar1Tab else { return }
+        pendingBlockerHideWork?.cancel()
+        pendingBlockerHideToken = token ?? tabSwitchToken
+        pendingBlockerHideIsTabSwitch = token != nil
+        pendingBlockerHideDeadline = Date().addingTimeInterval(2.5)
+        let work = DispatchWorkItem { [weak self] in
+            self?.attemptPendingBlockerHide()
+        }
+        pendingBlockerHideWork = work
+        DispatchQueue.main.async(execute: work)
+    }
+
+    private func attemptPendingBlockerHide() {
+        guard pendingBlockerHideWork != nil, let scheduledToken = pendingBlockerHideToken else { return }
+        // Ein neuerer Tabwechsel besitzt den Blocker jetzt — sein Pfad plant neu.
+        if scheduledToken != tabSwitchToken {
+            pendingBlockerHideWork = nil
+            pendingBlockerHideDeadline = nil
+            pendingBlockerHideToken = nil
+            return
+        }
+        // Ein neuer Ladevorgang läuft — dessen Ende plant das Ausblenden neu.
+        if globalLoadingOverlayCount > 0 {
+            let work = DispatchWorkItem { [weak self] in self?.attemptPendingBlockerHide() }
+            pendingBlockerHideWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+            return
+        }
+        let covered = pencilKitProjection.isViewportCoveredByPopulatedTiles()
+        let pastDeadline = pendingBlockerHideDeadline.map { Date() >= $0 } ?? true
+        if covered || pastDeadline {
+            let isTabSwitch = pendingBlockerHideIsTabSwitch
+            pendingBlockerHideWork = nil
+            pendingBlockerHideDeadline = nil
+            pendingBlockerHideToken = nil
+            UIView.performWithoutAnimation {
+                hideTabSwitchBlocker()
+            }
+            if isTabSwitch {
+                isSwitchingBar1Tab = false
+            }
+            return
+        }
+        // Tile-Bake läuft noch — kurz später erneut prüfen.
+        let work = DispatchWorkItem { [weak self] in self?.attemptPendingBlockerHide() }
+        pendingBlockerHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
     }
 
     // MARK: - V200 (#1d): Generic long-task guard (dimmed screen + spinner)
@@ -39942,13 +40344,10 @@ extension NotebookView: UITextViewDelegate {
                 CATransaction.commit()
             }
             self.persistTabSessionToStore(broadcast: false, immediate: false)
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.tabSwitchToken == token else { return }
-                UIView.performWithoutAnimation {
-                    self.hideTabSwitchBlocker()
-                }
-                self.isSwitchingBar1Tab = false
-            }
+            // V228 (#4a): Blocker erst ausblenden, wenn die neue Seite
+            // wirklich gerendert ist (Tiles/Metal-Frame) — nicht schon im
+            // nächsten Runloop (weißer Hintergrund / verzögertes Nachladen).
+            self.scheduleBlockerHideWhenViewportReady(tabSwitchToken: token)
         }
 
         if alreadyLoaded {

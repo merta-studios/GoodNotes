@@ -867,29 +867,62 @@ enum MetalStrokeTessellator {
             ))
         }
 
-        // Outer rounded rectangle border
-        if cornerR > 0.2 {
+        // V228 (#3a/#3b): Tabellenkopf — ist der Kopf entfernt (oder wird die
+        // Vorschau gedimmt gezeigt), läuft die Außenborder als Schleife um die
+        // Aussparung des ersten Feldes (oben + links fehlen, die beiden neuen
+        // Innenecken abgerundet) — exakt wie `TableGeometry.gridPath`. Vorher
+        // ignorierte der Tessellator `headerRemoved`/`dimmedHeaderLines`
+        // komplett: Die Kopf-Linien wurden beim Anklicken nicht gedimmt
+        // (#3a) und blieben nach „Ja" sichtbar + bildeten eine unsichtbare
+        // Tap-Mauer über dem ersten Feld (#3b).
+        let headerGap = (table.isHeaderRemoved || table.dimmedHeaderLines)
+            && table.rowCount >= 2 && table.columnCount >= 2
+        let headX1 = table.columnCount >= 2 ? table.columnPositions[1] * refSize.width : xMax
+        let headY1 = table.rowCount >= 2 ? table.rowPositions[1] * refSize.height : yMax
+
+        @inline(__always) func addArc(_ center: CGPoint, _ r: CGFloat, _ startA: CGFloat, _ endA: CGFloat) {
+            guard r > 0.2 else { return }
+            let steps = 6
+            var prev = CGPoint(x: center.x + r * cos(startA), y: center.y + r * sin(startA))
+            for s in 1...steps {
+                let a = startA + (endA - startA) * CGFloat(s) / CGFloat(steps)
+                let next = CGPoint(x: center.x + r * cos(a), y: center.y + r * sin(a))
+                addSeg(prev, next)
+                prev = next
+            }
+        }
+
+        if headerGap {
+            let r = max(0, cornerR)
+            // Äußere Schleife um die Kopf-Aussparung (wie gridPath).
+            addSeg(CGPoint(x: headX1 + r, y: yMin), CGPoint(x: xMax - r, y: yMin))
+            addArc(CGPoint(x: xMax - r, y: yMin + r), r, -.pi / 2, 0)
+            addSeg(CGPoint(x: xMax, y: yMin + r), CGPoint(x: xMax, y: yMax - r))
+            addArc(CGPoint(x: xMax - r, y: yMax - r), r, 0, .pi / 2)
+            addSeg(CGPoint(x: xMax - r, y: yMax), CGPoint(x: xMin + r, y: yMax))
+            addArc(CGPoint(x: xMin + r, y: yMax - r), r, .pi / 2, .pi)
+            addSeg(CGPoint(x: xMin, y: yMax - r), CGPoint(x: xMin, y: headY1 + r))
+            addArc(CGPoint(x: xMin + r, y: headY1 + r), r, .pi, 1.5 * .pi)
+            addSeg(CGPoint(x: xMin + r, y: headY1), CGPoint(x: headX1 - r, y: headY1))
+            addArc(CGPoint(x: headX1 - r, y: headY1 - r), r, .pi / 2, 0)
+            addSeg(CGPoint(x: headX1, y: headY1 - r), CGPoint(x: headX1, y: yMin + r))
+            addArc(CGPoint(x: headX1 + r, y: yMin + r), r, .pi, 1.5 * .pi)
+            if table.dimmedHeaderLines && !table.isHeaderRemoved {
+                // Vorschau beim Bestätigungsfenster: umgeht die Border die
+                // Aussparung, die Kopf-Linien selbst werden gedimmt gezeichnet.
+                addSeg(CGPoint(x: xMin, y: yMin), CGPoint(x: headX1, y: yMin), colorPacked: dimRgba8)
+                addSeg(CGPoint(x: xMin, y: yMin), CGPoint(x: xMin, y: headY1), colorPacked: dimRgba8)
+            }
+        } else if cornerR > 0.2 {
             let r = cornerR
             addSeg(CGPoint(x: xMin + r, y: yMin), CGPoint(x: xMax - r, y: yMin))
+            addArc(CGPoint(x: xMax - r, y: yMin + r), r, -.pi / 2, 0)
             addSeg(CGPoint(x: xMax, y: yMin + r), CGPoint(x: xMax, y: yMax - r))
+            addArc(CGPoint(x: xMax - r, y: yMax - r), r, 0, .pi / 2)
             addSeg(CGPoint(x: xMax - r, y: yMax), CGPoint(x: xMin + r, y: yMax))
+            addArc(CGPoint(x: xMin + r, y: yMax - r), r, .pi / 2, .pi)
             addSeg(CGPoint(x: xMin, y: yMax - r), CGPoint(x: xMin, y: yMin + r))
-            let corners: [(CGPoint, CGFloat, CGFloat)] = [
-                (CGPoint(x: xMax - r, y: yMin + r), -.pi / 2, 0),
-                (CGPoint(x: xMax - r, y: yMax - r), 0, .pi / 2),
-                (CGPoint(x: xMin + r, y: yMax - r), .pi / 2, .pi),
-                (CGPoint(x: xMin + r, y: yMin + r), .pi, 1.5 * .pi)
-            ]
-            let steps = 6
-            for (center, startA, endA) in corners {
-                var prev = CGPoint(x: center.x + r * cos(startA), y: center.y + r * sin(startA))
-                for s in 1...steps {
-                    let a = startA + (endA - startA) * CGFloat(s) / CGFloat(steps)
-                    let next = CGPoint(x: center.x + r * cos(a), y: center.y + r * sin(a))
-                    addSeg(prev, next)
-                    prev = next
-                }
-            }
+            addArc(CGPoint(x: xMin + r, y: yMin + r), r, .pi, 1.5 * .pi)
         } else {
             addSeg(CGPoint(x: xMin, y: yMin), CGPoint(x: xMax, y: yMin))
             addSeg(CGPoint(x: xMax, y: yMin), CGPoint(x: xMax, y: yMax))

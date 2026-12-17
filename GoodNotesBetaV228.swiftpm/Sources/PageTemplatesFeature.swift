@@ -2239,6 +2239,10 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
     private var actionRows: [RoundedActionButton] = []
     private var actionDividers: [UIView] = []
     private weak var pasteRow: RoundedActionButton?
+    /// V228 (#4b): Ergebnis der letzten Hintergrund-Prüfung der
+    /// Zwischenablage (der Tap-Guard liest nur noch dieses Flag — keine
+    /// synchrone Pasteboard-Enumeration mehr auf dem Main-Thread).
+    private var pasteImportableCached = false
 
     init(currentTemplate: PageTemplateDescriptor,
          showsPositionControl: Bool = true,
@@ -2420,10 +2424,23 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
     }
 
     private func refreshPasteAvailability() {
-        let canPaste = hasCopiedNotebookPage || Self.canImportFromPasteboard()
-        pasteRow?.isEnabled = canPaste
-        pasteRow?.isUserInteractionEnabled = canPaste
-        pasteRow?.alpha = canPaste ? 1.0 : 0.42
+        // V228 (#4b): Die Zwischenablagen-Prüfung läuft im Hintergrund —
+        // nie synchron auf dem Main-Thread, damit die App an einer
+        // komplexen Zwischenablage nicht hängt. Bis zum Ergebnis bleibt
+        // die Zeile deaktiviert/abgedunkelt (siehe Row-Aufbau) und wird
+        // erst bei einem Treffer aktiviert.
+        let hasCopied = hasCopiedNotebookPage
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let importable = Self.canImportFromPasteboard()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                pasteImportableCached = importable
+                let canPaste = hasCopied || importable
+                pasteRow?.isEnabled = canPaste
+                pasteRow?.isUserInteractionEnabled = canPaste
+                pasteRow?.alpha = canPaste ? 1.0 : 0.42
+            }
+        }
     }
 
     static func canImportFromPasteboard() -> Bool {
@@ -2554,7 +2571,9 @@ final class AddPagePopoverViewController: UIViewController, BubbleHostedPanel {
     }
 
     @objc private func pasteFromClipboardTapped(_ sender: RoundedActionButton) {
-        guard hasCopiedNotebookPage || Self.canImportFromPasteboard() else {
+        // V228 (#4b): Tap-Guard liest nur das Hintergrund-Ergebnis — keine
+        // synchrone Pasteboard-Enumeration beim Tippen.
+        guard hasCopiedNotebookPage || pasteImportableCached else {
             refreshPasteAvailability()
             return
         }

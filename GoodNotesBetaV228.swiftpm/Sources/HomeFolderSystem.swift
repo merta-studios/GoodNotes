@@ -503,6 +503,28 @@ final class HomeFolderStore {
 // • Centered folder icon is black at 25% opacity (`UIColor.black.withAlphaComponent(0.25)`).
 
 final class HomeFolderGraphicView: UIView {
+    /// V228 (#8b): Direkte Touch-Rückmeldung an die Zelle — der Press-Zustand
+    /// (grauer Hintergrund) darf nicht von Gesture-Recognizer-/Control-
+    /// Besonderheiten abhängen (Icon steckt in einer UIControl mit
+    /// Drag-Interaktion; gerade mit Apple Pencil blieb das Grau aus).
+    var onTouchBegan: (() -> Void)?
+    var onTouchEnded: (() -> Void)?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        onTouchBegan?()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        onTouchEnded?()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        onTouchEnded?()
+    }
+
     var colorHex: String = HomeFolderItem.defaultColorHex {
         didSet { updateColors() }
     }
@@ -1589,6 +1611,12 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         graphicView.addGestureRecognizer(tapGraphic)
         graphicView.addGestureRecognizer(pressGraphic)
         graphicView.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(handleIconHover(_:))))
+        // V228 (#8b): Sofortiges Grau bei Touch-Down/-Up direkt auf dem Icon —
+        // unabhängig davon, ob Control-Events oder Recognizer auf der
+        // verschachtelten Icon-Ansicht (in UIControl + Drag-Interaktion)
+        // überhaupt feuern. Gleicher Effekt wie bei den Notizbuch-Zellen.
+        graphicView.onTouchBegan = { [weak self] in self?.iconTouchDown() }
+        graphicView.onTouchEnded = { [weak self] in self?.iconTouchUp() }
         let drag = UIDragInteraction(delegate: self)
         drag.isEnabled = true
         graphicView.addInteraction(drag)
@@ -1838,6 +1866,9 @@ final class HomeFolderCellView: UIView, UIDragInteractionDelegate, UIDropInterac
         iconTapControl.frame = CGRect(x: 4, y: 2, width: w - 8, height: padTop + iconAreaH + 2)
         // V198 (#5e): unified hover box around the WHOLE folder cell (icon + name + chevron).
         iconHighlightView.frame = CGRect(x: 2, y: 2, width: w - 4, height: h - 4)
+        // V228 (#8b): Das Press-Overlay wurde nie positioniert (Frame .zero) —
+        // sein Alpha-Wechsel blieb unsichtbar. Jetzt wie die Highlight-Box.
+        cellPressOverlay.frame = CGRect(x: 2, y: 2, width: w - 4, height: h - 4)
         let localGraphicCenter = CGPoint(
             x: iconX - iconTapControl.frame.minX + iconW * 0.5,
             y: iconY - iconTapControl.frame.minY + iconH * 0.5

@@ -3622,7 +3622,10 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
     var onClearPage: (() -> Void)?
     var onTrashPage: (() -> Void)?
 
-    private let canPastePage: Bool
+    // V228 (#4b): kein `let` mehr — die Zwischenablage wird erst asynchron
+    // (im Hintergrund) geprüft; die Paste-Zeilen starten deaktiviert und
+    // werden per `setPasteEnabled` nachträglich scharf geschaltet.
+    private var canPastePage: Bool
     private let canDeletePage: Bool
     private let maxAvailableHeight: CGFloat
 
@@ -3643,6 +3646,21 @@ final class SidebarPageMenuPopoverViewController: UIViewController, BubbleHosted
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(canPastePage:canDeletePage:maxAvailableHeight:)") }
+
+    /// V228 (#4b): Paste-Zeilen nachträglich aktivieren/deaktivieren, sobald
+    /// die Hintergrund-Prüfung der Zwischenablage abgeschlossen ist. Vorher
+    /// wurde beim Öffnen synchron auf dem Main-Thread geprüft — die App
+    /// konnte an einer komplexen Zwischenablage hängen. Solange die Prüfung
+    /// läuft, bleiben die Zeilen abgedunkelt deaktiviert.
+    func setPasteEnabled(_ enabled: Bool) {
+        canPastePage = enabled
+        // Die erste Gruppe (groupRanges[0]) sind die beiden Paste-Zeilen.
+        guard let range = groupRanges.first else { return }
+        for idx in range where rowButtons.indices.contains(idx) {
+            rowButtons[idx].isEnabled = enabled
+            rowButtons[idx].alpha = enabled ? 1.0 : 0.42
+        }
+    }
 
     private func makeRowIcon(assetName: String, fallbackSymbol: String, size: CGFloat = 20) -> UIImage? {
         if let raw = UIImage(named: assetName, in: .module, compatibleWith: nil) {
