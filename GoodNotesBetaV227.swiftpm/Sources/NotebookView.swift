@@ -146,7 +146,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     guard !v.isHidden, v.alpha > 0.01 else { return false }
                     return v.convert(v.bounds, to: self).insetBy(dx: -6, dy: -6).contains(point)
                 }
-                if !insideChrome(textEditorContainer) && !insideChrome(textDock) {
+                // Die Lasso-Bar (selectionBar) ist Teil der Bearbeitungs-Chrome:
+                // Wer mit dem Cursor Text markiert hat, muss sie interagieren können,
+                // ohne dass die Eingabe committet und die Markierung entfernt wird.
+                if !insideChrome(textEditorContainer) && !insideChrome(textDock)
+                    && !insideChrome(selectionBar) {
                     commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
                 }
             }
@@ -586,6 +590,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var zoomSliceWorkItem: DispatchWorkItem?
     private var lastZoomEraseRefreshTime: TimeInterval = 0
     private var zoomSliceRequestToken: UInt64 = 0
+    /// Generation der Zoom-Oberflächen — Bakes/Slices aus einer früheren
+    /// Zoom-Aktivierung werden beim Aktivieren verworfen (s. `forceRefreshZoomSurfacesOnActivation`).
+    private var zoomSurfaceRefreshGeneration: UInt64 = 0
     private var hasInitializedZoomPanelHeights = false
     /// V116 (#7): Session-only — first Zoom View activation jumps to max magnification,
     /// later activations restore the user's zoom (never written to app data).
@@ -1017,6 +1024,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var barrelRotationOriginRoll: CGFloat = 0
     private var barrelRotationHasMovedOffStart = false
     private var lastRotationSnap: Int?
+    /// Fester „Ursprungsgrad" der Auswahl: Die kumulative Rotation seit der
+    /// Auswahl-Bildung. Wird NUR festgelegt, wenn eine NEUE Auswahl entsteht —
+    /// Loslassen nach dem Drehen aktualisiert die Referenz niemals. Das
+    /// 45°-Snap-Raster ist an dieser Referenz verankert und wandert nicht mit.
+    private var lastSelectionTransformAngle: CGFloat = 0
+    private var selectionRotationOriginIDs: Set<UUID> = []
+    private var transformGestureTotalAngle: CGFloat = 0
+    private var transformGestureDidRotate = false
     private var selectionHiddenForNavigation = false
     private var lassoLiveEditedStrokeIDs: Set<UUID> = []
     private var lastShapePreviewTime: TimeInterval = 0
@@ -7666,7 +7681,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     return stroke.id
                 }
             } else if stroke.isText {
-                if SelectionGeometry.contains(point, polygon: TextBoxGeometry.corners(of: stroke)) {
+                // Auch gesperrte Textfelder zählen nur über die wirkliche Textfläche.
+                if TextBoxGeometry.hitsActualText(at: point, stroke: stroke) {
                     return stroke.id
                 }
             }
@@ -8077,6 +8093,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         clippedHandleIndices = []
         selectionResize = false
         textSelectionMode = .none
+        // Auswahl verworfen → Ursprungsgrad-Referenz wird bei der nächsten
+        // Auswahl frisch festgelegt.
+        selectionRotationOriginIDs = []
+        lastSelectionTransformAngle = 0
+        transformGestureDidRotate = false
         tableDragSession = nil
         tablePendingDeleteAxis = nil
         tablePendingDeleteIndex = nil
@@ -9088,6 +9109,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         barrelRotationActive = false
         lastPencilRoll = nil
         accumulatedRoll = 0
+        // Ursprungsgrad festlegen: NUR bei einer neuen Auswahl (andere IDs als
+        // beim letzten Festlegen). Er bleibt über alle Dreh-Gesten derselben
+        // Auswahl unverändert — Loslassen aktualisiert ihn nie.
+        if selectionRotationOriginIDs != selectedIDs {
+            selectionRotationOriginIDs = selectedIDs
+            lastSelectionTransformAngle = 0
+        }
+        transformGestureDidRotate = false
+        transformGestureTotalAngle = lastSelectionTransformAngle
         if touch.type == .pencil, #available(iOS 17.5, *) {
             lastPencilRoll = touch.rollAngle
         }
@@ -9431,26 +9461,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let now = atan2((point.y - center.y) * physical, point.x - center.x)
             angle = now - before
         }
-        if rotate && (selectionResize || barrelRotationActive) {
+        if rotate && (selectionResize || barrelRotationActive || transformRotation) {
             let step = CGFloat.pi / 4
-            let base: CGFloat
+            let sector: Int
+            let nearest: CGFloat
             if selectionResize {
                 // V84: Resize mode snaps ONLY to the Resize bounding box's own
                 // screen-aligned 45° steps, never to the rotated contents inside.
-                base = frame.count == 4 ? atan2(
+                let base = frame.count == 4 ? atan2(
                     (frame[1].y - frame[0].y) * InkGeometry.pageAspect,
                     frame[1].x - frame[0].x) : 0
-            } else if let shapeAngle = transformPrimarySource?.shape?.worldRotationAngle() {
-                base = shapeAngle
+                sector = Int(((base + angle) / step).rounded())
+                nearest = CGFloat(sector) * step - base
             } else {
-                let reference = transformPrimarySource?.shape?.corners
-                let axes = reference?.count == 4 ? (reference ?? frame) : frame
-                base = axes.count == 4 ? atan2(
-                    (axes[1].y - axes[0].y) * InkGeometry.pageAspect,
-                    axes[1].x - axes[0].x) : 0
+                // FESTER Ursprungsgrad: Das 45°-Raster ist an der Auswahl-Bildung
+                // verankert (kumulative Rotation `lastSelectionTransformAngle`)
+                // und wird durch Loslassen/erneutes Drehen NIEMALS neu gesetzt —
+                // die Snap-Ziele wandern also nicht mit dem Inhalt mit.
+                let absoluteAngle = lastSelectionTransformAngle + angle
+                sector = Int((absoluteAngle / step).rounded())
+                nearest = CGFloat(sector) * step - lastSelectionTransformAngle
             }
-            let sector = Int(((base + angle) / step).rounded())
-            let nearest = CGFloat(sector) * step - base
             // V188 (#10): Snap rotation based on physical arc distance at the dragged handle
             // (so large objects don't over-snap far from 45° and tiny objects remain snappy).
             let handleRadiusPt = max(
@@ -9459,12 +9490,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                       (point.y - center.y) * pageFrame.height)
             )
             let arcDistPt = abs(angle - nearest) * handleRadiusPt
-            // V197 (#34): the barrel angle is halved, so the snap windows are halved as well —
-            // the physical rotation needed to snap (and to leave a snap) stays exactly as before.
-            let snapArcLimitPt: CGFloat = barrelRotationActive ? 6.25 : 12.5
-            let maxRotAngle: CGFloat = barrelRotationActive ? 0.07 : 0.14
+            // Deutlich spürbares Einrasten: großzügigere Fangfenster als bisher
+            // (Pencil-Roll: 6,25→11 pt / 0,07→0,09 rad; Knob: 12,5→20 pt) UND
+            // Hysterese — wer eingerastet ist, bleibt bis deutlich über dem
+            // Fangfenster eingerastet, statt sofort wieder herauszuspringen.
+            let snapArcLimitPt: CGFloat = barrelRotationActive ? 11.0
+                : (selectionResize ? 12.5 : 20.0)
+            let maxRotAngle: CGFloat = barrelRotationActive ? 0.09
+                : (selectionResize ? 0.14 : 0.20)
+            let currentlySnapped = lastRotationSnap == sector
+            let arcLimit = currentlySnapped ? snapArcLimitPt * 1.45 : snapArcLimitPt
+            let angleLimit = currentlySnapped ? maxRotAngle * 1.4 : maxRotAngle
             if (!barrelRotationActive || barrelRotationHasMovedOffStart) &&
-               arcDistPt <= snapArcLimitPt && abs(angle - nearest) < maxRotAngle {
+               arcDistPt <= arcLimit && abs(angle - nearest) < angleLimit {
                 angle = nearest
                 if lastRotationSnap != sector {
                     lastRotationSnap = sector
@@ -9474,6 +9512,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                            minInterval: 0.32)
                 }
             } else { lastRotationSnap = nil }
+            if !selectionResize {
+                transformGestureTotalAngle = lastSelectionTransformAngle + angle
+                transformGestureDidRotate = true
+            }
         }
         // Resize in the frame's LOCAL axes, even after it was rotated.
         var scaleX: CGFloat = 1, scaleY: CGFloat = 1
@@ -10235,6 +10277,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         dragSourceNoteID = nil
         closingFragment = false
         mergingFragment = nil
+        // Ursprungsgrad-Fortschreibung: Die in DIESER Geste erreichte
+        // kumulative Rotation wird übernommen — die Referenz (Nullpunkt,
+        // gesetzt bei der Auswahl-Bildung) selbst bleibt für immer fixiert.
+        if !cancelled && transformGestureDidRotate {
+            lastSelectionTransformAngle = transformGestureTotalAngle
+        }
+        transformGestureDidRotate = false
         transformTouch = nil
         transformBefore.removeAll()
         transformBackdropLayers = [nil, nil, nil, nil]
@@ -32587,9 +32636,10 @@ extension NotebookView: UITextViewDelegate {
     private func hitTextStroke(at point: CGPoint, among candidates: [InkStroke]) -> UUID? {
         // Standalone Text Boxes sit on the very highest layer above Sticky Notes.
         // V105 (#19): Ignore locked Text Boxes in normal hit-testing (they use dedicated locked-tap selection).
+        // Anklicken zählt NUR bei echtem Treffer auf der wirklichen Textfläche —
+        // der große Feldrand allein ist KEIN Treffer (Feld bleibt visuell gleich).
         for stroke in candidates.reversed() where stroke.isText && !stroke.isLocked && stroke.noteParent == nil {
-            let corners = TextBoxGeometry.corners(of: stroke)
-            if SelectionGeometry.contains(point, polygon: corners) {
+            if TextBoxGeometry.hitsActualText(at: point, stroke: stroke) {
                 return stroke.id
             }
         }
@@ -32598,8 +32648,7 @@ extension NotebookView: UITextViewDelegate {
             if let pid = stroke.noteParent, indexedStroke(withID: pid)?.noteCollapsed == true {
                 continue
             }
-            let corners = TextBoxGeometry.corners(of: stroke)
-            if SelectionGeometry.contains(point, polygon: corners) {
+            if TextBoxGeometry.hitsActualText(at: point, stroke: stroke) {
                 return stroke.id
             }
         }
@@ -34396,9 +34445,24 @@ extension NotebookView: UITextViewDelegate {
         updateSelectionOverlay()
         selectionOverlay.setNeedsDisplay()
 
+        // Tabellenkopf entfernen: Ein Tap auf die obere oder linke Linie des
+        // ersten Feldes (oben links) öffnet — wie bei den Innenlinien — ein
+        // Bestätigungsfenster; die beiden Linien sind dabei gedimmt markiert.
+        // Greift nur bei ausgewählter Tabelle mit ≥2 Zeilen und ≥2 Spalten.
+        if !cancelled && !wasMoved, selectionResize, let session, session.target == .moveLine,
+           let tableStroke = indexedStroke(withID: session.tableID),
+           let td = tableStroke.tableData,
+           let headerAnchor = TableGeometry.hitTestHeaderLines(
+                screenPoint: tableTouchDownScreen,
+                table: td,
+                pageFrame: pageFrame,
+                tolerancePt: isStylusTouch(touch) ? 14.0 : 18.0) {
+            interactionFeedback(selectionOverlay, pencil: isStylusTouch(touch))
+            promptTableHeaderRemoval(tableID: session.tableID, anchorPoint: headerAnchor)
+        }
         // V170 (#12): Tapping an interior divider in Table Resize mode offers combining two
         // adjacent unmerged cells (with live dimmed-divider preview) or restoring a removed line.
-        if !cancelled && !wasMoved, selectionResize, let session, session.target == .moveLine,
+        else if !cancelled && !wasMoved, selectionResize, let session, session.target == .moveLine,
            let tableStroke = indexedStroke(withID: session.tableID),
            let td = tableStroke.tableData,
            let hit = TableGeometry.hitTestInteriorDivider(
@@ -34419,8 +34483,11 @@ extension NotebookView: UITextViewDelegate {
     private func clearActiveTableDimmedDividerIfNeeded() {
         var didChange = false
         for idx in page.strokes.indices {
-            if page.strokes[idx].isTable, page.strokes[idx].tableData?.dimmedDivider != nil {
+            if page.strokes[idx].isTable,
+               page.strokes[idx].tableData?.dimmedDivider != nil
+                || page.strokes[idx].tableData?.dimmedHeaderLines == true {
                 page.strokes[idx].tableData?.dimmedDivider = nil
+                page.strokes[idx].tableData?.dimmedHeaderLines = false
                 didChange = true
             }
         }
@@ -34429,6 +34496,50 @@ extension NotebookView: UITextViewDelegate {
             pencilKitProjection.updateTablesOnly(page.strokes, revision: pencilKitModelRevision)
             pencilKitProjectionRevision = pencilKitModelRevision
         }
+    }
+
+    /// „Möchtest du den Tabellenkopf entfernen?" — oben/links gedimmt markiert,
+    /// nach Bestätigung sind beide Linien entfernt und die Ecken rechts neben
+    /// der oberen Linie / unter der linken Linie abgerundet.
+    private func promptTableHeaderRemoval(tableID: UUID, anchorPoint: CGPoint) {
+        if penPanel != nil { closePenPanel(animated: false) }
+        closePopover(animated: false)
+        closeArrowheadBar(animated: false)
+
+        if let idx = indexOfStroke(withID: tableID) {
+            page.strokes[idx].tableData?.dimmedHeaderLines = true
+            pencilKitModelRevision &+= 1
+            pencilKitProjection.updateTablesOnly(page.strokes, revision: pencilKitModelRevision)
+            pencilKitProjectionRevision = pencilKitModelRevision
+        }
+
+        let panel = TableDividerActionPopoverViewController(
+            promptText: "Möchtest du den Tabellenkopf entfernen?")
+        panel.onFeedback = { [weak self] view, wasPencil in
+            self?.selectionActionFeedback(view, pencil: wasPencil)
+        }
+        panel.onCancel = { [weak self] in
+            self?.clearActiveTableDimmedDividerIfNeeded()
+        }
+        panel.onConfirm = { [weak self] in
+            guard let self else { return }
+            self.clearActiveTableDimmedDividerIfNeeded()
+            guard let idx = self.indexOfStroke(withID: tableID),
+                  var td = self.page.strokes[idx].tableData,
+                  td.rowCount >= 2, td.columnCount >= 2 else { return }
+            let before = self.page.strokes
+            td.headerRemoved = true
+            td.dimmedHeaderLines = false
+            self.page.strokes[idx].tableData = td
+            self.commitSelectionMutation(before)
+            self.pencilKitProjection.setCommitted(self.page.strokes, revision: self.pencilKitModelRevision,
+                                                  force: true, allowsHighResolutionRefresh: true)
+            self.pencilKitProjectionRevision = self.pencilKitModelRevision
+            self.updateSelectionOverlay()
+            self.selectionOverlay.setNeedsDisplay()
+        }
+        showPenPanel(panel, from: selectionOverlay, forSelection: true,
+                     anchorPointInSelf: anchorPoint)
     }
 
     private func promptTableDividerAction(tableID: UUID,
@@ -35513,7 +35624,13 @@ extension NotebookView: UITextViewDelegate {
                 hasZoomViewBeenActivated = true
             }
             syncZoomOverviewOverlay()
+            // Zuverlässig aktualisieren: ALLE Zoom-Oberflächen werden beim Aktivieren
+            // zwangsweise aus dem aktuellen Seitenmodell neu aufgebaut — Änderungen,
+            // die außerhalb der Zoom-Ansicht passiert sind (z. B. Lasso-Verschiebungen),
+            // dürfen nie als veraltetes Bild/eingefrorene Szene erscheinen.
+            forceRefreshZoomSurfacesOnActivation()
             refreshZoomViewSlice(immediate: true)
+            refreshZoomBluePreviewAfterDocumentMutation()
 
             if animated {
                 let slideH = zoomViewPanel.totalHeight
@@ -36369,6 +36486,39 @@ extension NotebookView: UITextViewDelegate {
             height: pRect.height * pxPerDocY)
     }
 
+    /// Beim Aktivieren der Zoom-Ansicht werden sämtliche Zoom-Oberflächen
+    /// zwangsweise aus dem aktuellen Seitenmodell neu aufgebaut — unabhängig
+    /// davon, welche Zwischencaches (Bake-Cache, Slice-Bild, Metal-Szenen,
+    /// CPU-Projektion) einen veralteten Stand halten. Änderungen außerhalb der
+    /// Zoom-Ansicht (z. B. Lasso-Verschiebungen/-Rotationen, Einfügen, Löschen)
+    /// erscheinen dadurch IMMER sofort korrekt, ohne dass erst neu geschrieben
+    /// werden muss. Läuft nur beim Öffnen (selten), nie pro Frame.
+    private func forceRefreshZoomSurfacesOnActivation() {
+        zoomSurfaceRefreshGeneration &+= 1
+        zoomCommittedSliceKey = nil
+        zoomSliceRequestToken &+= 1
+        for idx in zoomIntersectingPageIdxs(docRect: zoomViewState.zoomRectDoc) {
+            zoomBakedPageCache.removeValue(forKey: idx)
+        }
+        zoomProjectionRevision = nil
+        zoomProjectionPageIndex = -1
+        let primaryIdx = zoomPrimaryPageIndex()
+        guard pages.indices.contains(primaryIdx) else { return }
+        let template = pages[primaryIdx].template
+        if isMetalEngineActive {
+            if primaryIdx == activePageIndex {
+                metalPageScene.setCommittedStrokes(
+                    displayedPencilKitStrokes(), aspect: template.aspectRatio)
+            } else {
+                metalZoomAlternateScene.setCommittedStrokes(
+                    pages[primaryIdx].strokes, aspect: template.aspectRatio)
+                metalZoomAlternatePageIndex = primaryIdx
+                metalZoomAlternateRevision = pageRevisions.indices.contains(primaryIdx)
+                    ? pageRevisions[primaryIdx] : 0
+            }
+        }
+    }
+
     /// V153 (P2 #6 fix): Makes sure the committed Zoom-View slice ALWAYS shows
     /// EVERY page intersecting the box with its OWN content — never a flat
     /// color, never another page's content, never blank. V152's neighbor-only
@@ -36566,6 +36716,9 @@ extension NotebookView: UITextViewDelegate {
         if zoomBakedPageCache[idx]?.revision == rev { return }
         guard !zoomNeighborBakeInFlight.contains(idx) else { return }
         zoomNeighborBakeInFlight.insert(idx)
+        // Aktivierungs-Generation: ein Bake aus einer früheren Aktivierung darf
+        // seinen (damals aktuellen, inzwischen veralteten) Stand nicht mehr ablegen.
+        let generation = zoomSurfaceRefreshGeneration
         let page = pages[idx]
         let strokes = page.strokes
         let template = page.template
@@ -36579,7 +36732,8 @@ extension NotebookView: UITextViewDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.zoomNeighborBakeInFlight.remove(idx)
-                guard self.pageRevisions.indices.contains(idx),
+                guard self.zoomSurfaceRefreshGeneration == generation,
+                      self.pageRevisions.indices.contains(idx),
                       self.pageRevisions[idx] == rev else { return }
                 guard let baked else { return }
                 if self.zoomBakedPageCache.count >= 6 {
