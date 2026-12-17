@@ -109,13 +109,18 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private let chatSyncLabel = UILabel()
     private let chatHistoryScroll = UIScrollView()
     /// V226: Tupel mit Bild-Ansichten (#7f) und gerendertem Markdown (#7e).
-    private var chatMessageViews: [(container: UIView, label: UILabel?, role: String,
+    /// V227 (#8): Nachrichten sind nicht-editierbare TextViews (Apple-Text-
+    /// markierung + Kopieren im ganzen Verlauf, blauer Cursor/Tint).
+    private var chatMessageViews: [(container: UIView, label: UITextView?, role: String,
                                     images: [UIImageView], markdown: MarkdownMessageView?)] = []
     private var chatHistory: [AIChatMessage] = []
     private var chatTypewriterTimer: Timer?
     private var chatTypewriterFullText = ""
     private var chatTypewriterIndex = 0
-    private weak var chatTypewriterLabel: UILabel?
+    private weak var chatTypewriterLabel: UITextView?
+    /// V227 (#8): Nur die KI-Chat-Detailseite darf Chat-Chrome (Senden-Knopf,
+    /// Limit-Balken/-Label) zeigen — sonst lecken sie in Web/YouTube sichtbar.
+    private var isChatDetailActive = false
     private let chatRateLabel = UILabel()
     private let chatDailyBarBack = UIView()
     private let chatDailyBarFill = UIView()
@@ -179,7 +184,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         layer.shadowOffset = CGSize(width: 0, height: 2)
 
         // V210 (#5): Inhalt = Raster-Auswahl (KI-Assistent, YouTube, Web, Ansicht).
+        // V227 (#8): Inhalt wird am Fensterrand geklippt — die Chat-Seitenleiste
+        // rutscht beim Ein-/Ausblenden nicht mehr links ÜBER den Rand.
         contentArea.backgroundColor = .clear
+        contentArea.clipsToBounds = true
         addSubview(contentArea)
         gridScroll.backgroundColor = .clear
         gridScroll.alwaysBounceVertical = false
@@ -196,6 +204,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         }
         // V211 (#5): Detail-Seite (leer) + Rück-Button oben links (wie der ✕-Button).
         detailView.backgroundColor = .clear
+        detailView.clipsToBounds = true
         detailView.alpha = 0
         detailView.isHidden = true
         contentArea.addSubview(detailView)
@@ -679,8 +688,29 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                              y: round(host.bounds.height * 0.14))
         view.frame = CGRect(origin: origin, size: size)
         view.initialFrame = view.frame
+        // V227 (#9): vor dem Einhängen auf 0 — kein Vollbild-Frame beim ersten Öffnen.
+        view.alpha = 0
         host.addSubview(view)
         return view
+    }
+
+    /// V227 (#9): Sichtbares Einblenden per expliziter Opacity-Animation.
+    /// Das frühere `UIView.animate` im selben Runloop wie Unhide/Alpha-0 wurde
+    /// vom Compositor verworfen — das Fenster „tauchte sofort auf".
+    func fadeIn() {
+        layer.removeAnimation(forKey: "goodnotes.globeFadeIn")
+        alpha = 1
+        let animation = CABasicAnimation(keyPath: "opacity")
+        animation.fromValue = 0
+        animation.toValue = 1
+        animation.duration = 0.3
+        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(animation, forKey: "goodnotes.globeFadeIn")
+    }
+
+    /// Laufende Einblendung abbrechen (Schließen geht immer vor).
+    func cancelFadeIn() {
+        layer.removeAnimation(forKey: "goodnotes.globeFadeIn")
     }
 
     override func layoutSubviews() {
@@ -840,7 +870,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                                             height: 6)
             chatDailyLabel.frame = CGRect(x: 8, y: stackBottom - 34, width: w - 16, height: 18)
             chatRateLabel.frame = CGRect(x: 8, y: stackBottom - 34, width: w - 16, height: 18)
-            chatDailyBarBack.isHidden = !limitsSynced || tinyWindow
+            // V227 (#8): Während einer Limit-Sperre ersetzt der Text (Countdown/
+            // Tagesmeldung) den Balken vollständig.
+            chatDailyBarBack.isHidden = !limitsSynced || tinyWindow || !chatRateLabel.isHidden
             chatDailyLabel.isHidden = !limitsSynced || tinyWindow || !chatRateLabel.isHidden
             // V226 (#7c): „auch oben wird der Verlauf unnötig geklippt" — Verlauf
             // reicht jetzt von knapp unter der Kopfzeile (44) bis knapp über die
@@ -1326,8 +1358,11 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             onOpenAISettings?()
             return
         }
-        // 7f: Min-Limit erschöpft → gesperrt (Countdown sichtbar).
-        if let blocked = service.minuteBlockedUntil, blocked > Date() {
+        // 7f: Min-/Tages-Limit erschöpft → gesperrt (Countdown/Meldung sichtbar,
+        // Absenden-Knopf deaktiviert).
+        let now = Date()
+        if (service.minuteBlockedUntil ?? .distantPast) > now
+            || (service.dayBlockedUntil ?? .distantPast) > now {
             refreshChatChrome()
             return
         }
@@ -1336,12 +1371,17 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // unterstützt nur eine begrenzte Zahl Bilder pro Anfrage).
         let sentImages = Array(chatAttachments.prefix(5))
         let imageData: [Data] = sentImages.compactMap { $0.jpegData(compressionQuality: 0.82) }
-        appendChatMessage(role: "user", text: text, images: sentImages)
-        chatHistory.append(AIChatMessage(role: "user", content: text, images: imageData))
+        // V227 (#8): ERST Eingabe/Anhänge leeren + Layout setteln, DANN die
+        // Nachricht anhängen und scrollen. Vorher änderte sich die Verlaufshöhe
+        // mitten in der Scroll-Animation → Sprung statt Rutschen.
         chatInputTextView.text = ""
+        chatInputH = 30
         chatAttachments.removeAll()
         refreshChatAttachments()
         textViewDidChange(chatInputTextView)
+        layoutIfNeeded()
+        appendChatMessage(role: "user", text: text, images: sentImages)
+        chatHistory.append(AIChatMessage(role: "user", content: text, images: imageData))
         refreshChatChrome()
         // V225 (#6i): 3 animierte Punkte + Status-Text an der KI-Position.
         showTypingIndicator()
@@ -1356,8 +1396,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 // (kein Typewriter mehr).
                 self.appendAIAnswer(answer)
             case .failure(let error):
-                // V225 (#6c): Fehler NUR noch als Text im roten Frame mittig über dem
-                // Fenster (keine Inline-Warnung in der Nachricht, kein Emoji).
+                // V225 (#6c): Fehler als Text im roten Frame mittig über dem
+                // Fenster. V227 (#8): Unbekannte Fehler werden ZUSÄTZLICH unten
+                // im Chatverlauf angehängt (nicht nur Bildschirmmitte).
+                self.appendChatErrorMessage(error)
                 self.showChatError(error)
                 self.chatInputTextView.text = text
                 self.textViewDidChange(self.chatInputTextView)
@@ -1371,15 +1413,15 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// seitlich Abstand" — KEINE „Du:"-/„KI:"-Präfixe mehr (Position zeigt die Rolle).
     @discardableResult
     private func appendChatMessage(role: String, text: String,
-                                   images: [UIImage] = []) -> UILabel {
+                                   images: [UIImage] = []) -> UITextView {
         let container = UIView()
         let isUser = role == "user"
         container.backgroundColor = isUser
             ? UIColor.white.withAlphaComponent(0.14)
             : .clear
         container.layer.cornerCurve = .continuous
-        let label = UILabel()
-        label.numberOfLines = 0
+        // V227 (#8): auswählbarer Text (Cursor + Kopieren), blauer Tint.
+        let label = ChatSelectableTextView()
         label.font = UIFont.systemFont(ofSize: 13.5)
         label.textColor = .white
         label.text = text
@@ -1404,13 +1446,36 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             let targetY = max(0, container.frame.minY - 8)
             chatHistoryScroll.setContentOffset(CGPoint(x: 0, y: targetY), animated: true)
         } else {
-            // zum neuesten Inhalt scrollen
-            let bottom = chatHistoryScroll.contentSize.height - chatHistoryScroll.bounds.height
-            if bottom > 0 {
-                chatHistoryScroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: true)
+            // V227 (#8): Anfang statt Ende zeigen (nicht ans Nachrichtenende springen).
+            let targetY = max(0, container.frame.minY - 8)
+            if abs(chatHistoryScroll.contentOffset.y - targetY) > 2 {
+                chatHistoryScroll.setContentOffset(CGPoint(x: 0, y: targetY), animated: true)
             }
         }
         return label
+    }
+
+    /// V227 (#8): Fehler zusätzlich als Eintrag unten im Chatverlauf anhängen
+    /// (auswählbar/kopierbar wie der Rest), damit er nicht nur im Center-Frame steht.
+    private func appendChatErrorMessage(_ message: String) {
+        let container = UIView()
+        container.backgroundColor = UIColor.systemRed.withAlphaComponent(0.14)
+        container.layer.cornerRadius = 10
+        container.layer.cornerCurve = .continuous
+        container.layer.borderWidth = 1
+        container.layer.borderColor = UIColor.systemRed.withAlphaComponent(0.55).cgColor
+        let label = ChatSelectableTextView()
+        label.font = UIFont.systemFont(ofSize: 12.5)
+        label.textColor = UIColor.systemOrange
+        label.text = message
+        container.addSubview(label)
+        chatHistoryScroll.addSubview(container)
+        chatMessageViews.append((container, label, "error", [], nil))
+        layoutChatMessages()
+        let targetY = max(0, container.frame.minY - 8)
+        if abs(chatHistoryScroll.contentOffset.y - targetY) > 2 {
+            chatHistoryScroll.setContentOffset(CGPoint(x: 0, y: targetY), animated: true)
+        }
     }
 
     /// V226 (#7e/#8): KI-Antwort als GERENDERTES Markdown — „die Antwort kommt
@@ -1427,14 +1492,17 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatHistoryScroll.addSubview(container)
         chatMessageViews.append((container, nil, "assistant", [], mdView))
         layoutChatMessages()
-        let bottom = chatHistoryScroll.contentSize.height - chatHistoryScroll.bounds.height
-        if bottom > 0 {
-            chatHistoryScroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: true)
+        layoutIfNeeded()
+        // V227 (#8): Nach Ankunft NICHT ans Ende scrollen — der Anfang der
+        // Antwort bleibt sichtbar (Oberkante der Antwortlinie an die Verlaufskante).
+        let targetY = max(0, container.frame.minY - 8)
+        if abs(chatHistoryScroll.contentOffset.y - targetY) > 2 {
+            chatHistoryScroll.setContentOffset(CGPoint(x: 0, y: targetY), animated: true)
         }
         mdView.playReveal()
     }
 
-    private func removeChatMessage(_ label: UILabel) {
+    private func removeChatMessage(_ label: UITextView) {
         guard let idx = chatMessageViews.firstIndex(where: { $0.label === label }) else { return }
         chatMessageViews[idx].container.removeFromSuperview()
         chatMessageViews.remove(at: idx)
@@ -1547,6 +1615,14 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                     tx += 52 + 6
                 }
                 y += h + 8
+            } else if entry.role == "error" {
+                // V227 (#8): Fehler-Eintrag unten im Verlauf (eigene rote Bubble).
+                let bubbleW = min(w, ceil(size.width) + 24)
+                let h = ceil(size.height) + 18
+                entry.container.frame = CGRect(x: 8, y: y, width: bubbleW, height: h)
+                entry.container.layer.cornerRadius = 10
+                label.frame = CGRect(x: 12, y: 9, width: bubbleW - 24, height: h - 18)
+                y += h + 8
             } else {
                 let h = ceil(size.height) + 10
                 entry.container.frame = CGRect(x: 8, y: y, width: w, height: h)
@@ -1573,39 +1649,72 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // Sprung da und wird maskiert eingeblendet.
 
     /// 7b/7d/7f/7g: Senden-Knopf, Sync-Status, Countdown, Tageslimit.
+    /// V227 (#8): Läuft NUR auf der KI-Chat-Seite — in Web/YouTube blieb der
+    /// Senden-Knopf + Limit-Balken sonst sichtbar (Modus-Leck über `showDetail`).
     private func refreshChatChrome() {
         let service = AIChatService.shared
         // V225 (#6d): Sync-Label bleibt WEG (nie sichtbar).
         chatSyncLabel.isHidden = true
-        // 7b: Senden nur bei ≥1 Zeichen (und nicht während der Antwort).
+        let chatActive = isChatDetailActive && detailVisible && !chatInputTextView.isHidden
+        guard chatActive else {
+            chatSendButton.isHidden = true
+            chatRateLabel.isHidden = true
+            chatDailyBarBack.isHidden = true
+            chatDailyLabel.isHidden = true
+            return
+        }
+        // 7b: Senden nur bei ≥1 Zeichen (und nicht während der Antwort / Sperre).
         // V225 (#6f): „Send-Button immer sichtbar, nicht klickbar = grau/abgedunkelt".
         let text = chatInputTextView.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let hasText = !text.isEmpty
+        let now = Date()
+        let minuteBlocked = service.minuteBlockedUntil
+        let dayBlocked = service.dayBlockedUntil
         chatSendButton.isHidden = false
         let sendEnabled = hasText && !chatSendInFlight
-            && (service.minuteBlockedUntil ?? .distantPast) <= Date()
+            && (minuteBlocked ?? .distantPast) <= now
+            && (dayBlocked ?? .distantPast) <= now
         chatSendButton.isEnabled = sendEnabled
         chatSendButton.alpha = sendEnabled ? 1 : 0.45
-        // 7f: „Du kannst wieder schreiben in: X" — Live-Sekunden-Countdown.
-        if let blocked = service.minuteBlockedUntil, blocked > Date() {
+        // V227 (#8): Limit-Texte ersetzen den Balken.
+        //  • Minute: „Du kannst wieder schreiben in 12 Sekunden." (Countdown)
+        //  • Tag: „Du hast dein tägliches Limit aufgebraucht! Wird zurückgesetzt
+        //    in …" mit Stunden + Minuten (bzw. nur Minuten).
+        if let dayBlocked, dayBlocked > now {
             chatRateLabel.isHidden = false
-            let secs = max(0, Int(ceil(blocked.timeIntervalSinceNow)))
-            chatRateLabel.text = "Du kannst wieder schreiben in: \(secs)"
+            chatRateLabel.text = "Du hast dein tägliches Limit aufgebraucht! Wird zurückgesetzt in \(Self.limitCountdownText(until: dayBlocked, now: now))"
+            ensureCountdownTimer()
+        } else if let minuteBlocked, minuteBlocked > now {
+            chatRateLabel.isHidden = false
+            let secs = max(0, Int(ceil(minuteBlocked.timeIntervalSinceNow)))
+            chatRateLabel.text = "Du kannst wieder schreiben in \(secs) Sekunden."
             ensureCountdownTimer()
         } else {
             chatRateLabel.isHidden = true
         }
-        // 7g: Tageslimit-Balken + „Nutzungslimits: X % übrig".
+        // 7g: Tageslimit-Balken + „Nutzungslimit: X % übrig".
         // V225 (#6e): „Nutzungs-Balken erst wenn synchronisiert".
+        // V227 (#8): Ohne echte Tagesdaten kein geratenes „100,0 %" — der Balken
+        // erscheint erst, wenn Tages-Header ausgewertet wurden.
         let synced = service.isSynced
-        chatDailyBarBack.isHidden = !synced
-        chatDailyLabel.isHidden = !synced
+        let showDailyBar = synced && service.hasDayLimitData && chatRateLabel.isHidden
+        chatDailyBarBack.isHidden = !showDailyBar
+        chatDailyLabel.isHidden = !showDailyBar
         chatDayFraction = CGFloat(service.dayRemainingFraction)
-        // V226 (#7d): „bei Nutzungslimit da steht Nutzungslimits … Mach es zur
-        // Einzahl." — V226 (#7h): „Prozentwert … eine Kommastelle".
         chatDailyLabel.text = String(format: "Nutzungslimit: %.1f %% übrig",
                                      service.dayRemainingFraction * 100)
         setNeedsLayout()
+    }
+
+    /// „2 Std. 14 Min." / „14 Min." — Stunden+Minuten (Minuten allein unter 1 Std.).
+    private static func limitCountdownText(until date: Date, now: Date) -> String {
+        let totalMinutes = max(0, Int(ceil(date.timeIntervalSince(now) / 60.0)))
+        let hours = totalMinutes / 60
+        let minutes = totalMinutes % 60
+        if hours > 0 {
+            return "\(hours) Std. \(minutes) Min."
+        }
+        return "\(minutes) Min."
     }
 
     private func ensureCountdownTimer() {
@@ -1613,7 +1722,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatCountdownTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) {
             [weak self] _ in
             guard let self else { return }
-            if (AIChatService.shared.minuteBlockedUntil ?? .distantPast) <= Date() {
+            let now = Date()
+            let service = AIChatService.shared
+            if (service.minuteBlockedUntil ?? .distantPast) <= now
+                && (service.dayBlockedUntil ?? .distantPast) <= now {
                 self.chatCountdownTimer?.invalidate()
                 self.chatCountdownTimer = nil
             }
@@ -1790,6 +1902,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         }
         // V215 (#3): „KI-Assistent" bekommt unten die Chat-TextBox wie bei YouTube.
         let isChat = (title == "KI-Assistent")
+        // V227 (#8): Chat-Chrome folgt NUR diesem Modus (kein Leck nach Web/YouTube).
+        isChatDetailActive = isChat
         // V218 (#9): „Wie kann ich dir helfen?" NUR beim KI-Assistenten — sonst nie.
         chatHelpLabel.isHidden = !isChat || !chatAttachments.isEmpty || !chatMessageViews.isEmpty
         chatMenuButton.isHidden = !isChat
@@ -1856,6 +1970,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // V213 (#4): Wiedergabe beim Verlassen stoppen.
         playerView.loadHTMLString("", baseURL: nil)
         playerView.isHidden = true
+        isChatDetailActive = false
         detailVisible = false
         gridScroll.isHidden = false
         UIView.animate(withDuration: 0.22, delay: 0,

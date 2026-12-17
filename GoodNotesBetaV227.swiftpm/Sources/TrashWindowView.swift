@@ -8,7 +8,7 @@ import UIKit
 // Modus: Alle auswählen/abwählen) + dieselben 3 Aktionen für die Auswahl.
 // Sortierung nach Löschzeit (neueste zuerst).
 
-final class TrashWindowView: UIView {
+final class TrashWindowView: UIView, UIScrollViewDelegate {
 
     var onClose: (() -> Void)?
 
@@ -56,6 +56,11 @@ final class TrashWindowView: UIView {
 
     private static let cardW: CGFloat = 150
     private static let cardPreviewH: CGFloat = 112
+    /// V227 (#2): Scroll-Position über einen kompletten Settings-Neuaufbau hinweg
+    /// merken (das Overlay + diese View werden beim Schließen neu erzeugt) —
+    /// bewusst nur In-Memory wie die anderen UI-Zustände, kein Dauer-Speicher.
+    private static var rememberedScrollOffsetY: CGFloat = 0
+    private static var hasRememberedScrollOffset = false
 
     // MARK: - Present
 
@@ -116,6 +121,7 @@ final class TrashWindowView: UIView {
         gridScroll.alwaysBounceVertical = true
         gridScroll.backgroundColor = .clear
         gridScroll.delaysContentTouches = false
+        gridScroll.delegate = self
         panelClip.addSubview(gridScroll)
 
         // V221 (#7): Leer-Zustand wie in der App — Glyph + Headline + Erklärzeile.
@@ -162,6 +168,29 @@ final class TrashWindowView: UIView {
     }
 
     required init?(coder: NSCoder) { return nil }
+
+    deinit {
+        Self.rememberedScrollOffsetY = max(0, gridScroll.contentOffset.y)
+        Self.hasRememberedScrollOffset = true
+    }
+
+    /// V227 (#2): Scroll-Position fürs Wiederöffnen festhalten (s. o.).
+    private func persistScrollOffset() {
+        Self.rememberedScrollOffsetY = max(0, gridScroll.contentOffset.y)
+        Self.hasRememberedScrollOffset = true
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if scrollView === gridScroll, !decelerate { persistScrollOffset() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        if scrollView === gridScroll { persistScrollOffset() }
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        if scrollView === gridScroll { persistScrollOffset() }
+    }
 
     // MARK: - Daten
 
@@ -274,10 +303,25 @@ final class TrashWindowView: UIView {
     /// V214 (#4c): „Papierkorb Zustände werden beim wieder rein gehen nicht zurückgesetzt"
     /// — beim Wiedereintreten alles zurücksetzen + neu laden.
     func resetState() {
+        // V227 (#2): „Beim Öffnen Zustand wiederherstellen (alte Scroll-Position,
+        // Auswahl weg u. Ä.)" — Auswahl wird verworfen (wie bisher), die Scroll-
+        // Position wird erhalten: gemerkte Position (überlebt auch einen komplett
+        // neuen Settings-Overlay) bzw. die aktuelle dieser Instanz, nach dem
+        // Reload auf den Inhalt geklemmt wiederhergestellt.
+        let savedY = Self.hasRememberedScrollOffset
+            ? Self.rememberedScrollOffsetY
+            : gridScroll.contentOffset.y
         selectionMode = false
         selectedIDs = []
         reloadItems()
         refreshSelectionChrome()
+        setNeedsLayout()
+        layoutIfNeeded()
+        let maxY = max(0, gridScroll.contentSize.height - gridScroll.bounds.height)
+        let restoredY = min(max(0, savedY), maxY)
+        gridScroll.contentOffset = CGPoint(x: 0, y: restoredY)
+        Self.rememberedScrollOffsetY = restoredY
+        Self.hasRememberedScrollOffset = true
     }
 
     @objc private func backdropTapped(_ g: UITapGestureRecognizer) {
@@ -451,8 +495,10 @@ final class TrashWindowView: UIView {
     private func showActionPopup(for ids: [UUID], source: UIView) {
         guard !ids.isEmpty else { return }
         closeActionBubble(animated: false)
-        let panel = TrashActionBubblePanel(
-            ids: ids, showsMove: ids.allSatisfy { entryIsNotebook[$0] != true })
+        // V227 (#2): „Bei Notizbüchern auch die Option Bewegen" — „Bewegen" gilt
+        // für Seiten UND Notizbücher (reine wie gemischte Auswahl);
+        // `presentMoveModal` verzweigt selbst (Seiten → Notizbücher sequenziell).
+        let panel = TrashActionBubblePanel(ids: ids, showsMove: true)
         panel.onRestore = { [weak self] in self?.restoreEntries(ids) }
         panel.onMove = { [weak self] in self?.presentMoveModal(ids: ids) }
         panel.onPurge = { [weak self] in self?.confirmPurge(ids: ids) }
@@ -759,7 +805,20 @@ final class TrashWindowView: UIView {
     private func presentMoveModal(ids: [UUID]) {
         // V215 (#5): „Bewegen" gibt es jetzt IMMER — auch für Notizbücher
         // (Ordner-Auswahl wie im Home-Bewegen-Fenster).
-        let notebookIDs = ids.filter { entryIsNotebook[$0] == true }
+        // V227 (#2): Gemischte Auswahl (Seite + Notizbuch) bewegt beides nacheinander
+        // (Notizbücher über den Ordner-Wähler, Seiten über den Dokument-Wähler) —
+        // statt stillschweigend nur die Seiten zu bewegen.
+        let allNotebookIDs = ids.filter { entryIsNotebook[$0] == true }
+        let pageIDs = ids.filter { entryIsNotebook[$0] != true }
+        if !allNotebookIDs.isEmpty, !pageIDs.isEmpty {
+            // Zuerst die Seiten bewegen (Dokument-Wähler), danach die Notizbücher.
+            presentMoveModalPagesOnly(ids: pageIDs) { [weak self] moved in
+                guard let self, moved else { return }
+                self.presentMoveModalNotebooksOnly(ids: allNotebookIDs)
+            }
+            return
+        }
+        let notebookIDs = allNotebookIDs
         if notebookIDs.count == ids.count {
             let modal = HomeMoveModalOverlay(mode: .libraryItems(
                 folderIDs: [], documentIDs: Set(notebookIDs)))
@@ -800,8 +859,17 @@ final class TrashWindowView: UIView {
             modal.presentAnimated()
             return
         }
+        presentMoveModalPagesOnly(ids: ids) { _ in }
+    }
+
+    /// V227 (#2): reine Seiten-Bewegung (Dokument-Wähler) — auch als erster Schritt
+    /// der gemischten Auswahl. `onFinished(moved)` (false bei Abbruch).
+    private func presentMoveModalPagesOnly(ids: [UUID], onFinished: @escaping (Bool) -> Void) {
         guard let firstID = ids.filter({ entryIsNotebook[$0] != true }).first,
-              let item = PageTrashStore.shared.item(id: firstID) else { return }
+              let item = PageTrashStore.shared.item(id: firstID) else {
+            onFinished(false)
+            return
+        }
         let preview = PageTemplateRenderer.previewImage(for: item.page.template,
                                                         boundingBox: CGSize(width: 80, height: 104))
         let modal = HomeMoveModalOverlay(mode: .pages(sourceDocumentID: item.documentID,
@@ -827,14 +895,56 @@ final class TrashWindowView: UIView {
                         self.reloadItems()
                         self.refreshSelectionChrome()
                         self.endTrashLoading()
+                        onFinished(true)
                         return
                     }
                     remaining.removeFirst()
-                    // `move` ist @MainActor (ruft ensureDocumentParentExists auf) — dieser
+                    // `move` ist @MainActor (ruft ensureDocumentPageExists) — dieser
                     // Chunk-Tick läuft garantiert auf Main (DispatchQueue.main).
                     MainActor.assumeIsolated {
                         PageTrashStore.shared.move(id: id, toDocument: targetDocID)
                     }
+                    DispatchQueue.main.async { step() }
+                }
+                step()
+            }
+        }
+        modal.onDismiss = { [weak modal] in
+            modal?.dismissAnimated {}
+            onFinished(false)
+        }
+        modal.presentAnimated()
+    }
+
+    /// V227 (#2): reine Notizbuch-Bewegung (Ordner-Wähler) — zweiter Schritt der
+    /// gemischten Auswahl.
+    private func presentMoveModalNotebooksOnly(ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        let modal = HomeMoveModalOverlay(mode: .libraryItems(
+            folderIDs: [], documentIDs: Set(ids)))
+        if let win = window {
+            modal.frame = win.bounds
+            win.addSubview(modal)
+        } else {
+            modal.frame = bounds
+            addSubview(modal)
+        }
+        modal.onConfirmMoveItems = { [weak self, weak modal] targetFolderID in
+            modal?.dismissAnimated {
+                guard let self else { return }
+                self.beginTrashLoading("Wird bewegt…")
+                var remaining = ids
+                func step() {
+                    guard let id = remaining.first else {
+                        DocumentLibraryStore.shared.moveDocuments(Set(ids),
+                                                                 toParent: targetFolderID)
+                        self.reloadItems()
+                        self.refreshSelectionChrome()
+                        self.endTrashLoading()
+                        return
+                    }
+                    remaining.removeFirst()
+                    DocumentLibraryStore.shared.restoreDocumentFromTrash(id: id)
                     DispatchQueue.main.async { step() }
                 }
                 step()

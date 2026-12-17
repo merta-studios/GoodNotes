@@ -485,6 +485,13 @@ final class DocumentLibraryStore: @unchecked Sendable {
         documentFolderURL(for: id).appendingPathComponent("thumb_page0.jpg")
     }
 
+    /// V227 (#4): OCR-Speicher des Dokuments (`Documents/<docID>/ocr/`) — ein
+    /// `PageOCRRecord.json` pro Seite (erkannter Text + Bounding Boxes, Vision).
+    /// Wird mit dem Dokumentordner gelöscht (Endgültig-löschen-Pfad bleibt sauber).
+    func ocrFolderURL(for id: UUID) -> URL {
+        documentFolderURL(for: id).appendingPathComponent("ocr", isDirectory: true)
+    }
+
     // MARK: - Index & Session Load/Save (Lightweight — NEVER loads document pages!)
 
     private func makeEncoder() -> JSONEncoder {

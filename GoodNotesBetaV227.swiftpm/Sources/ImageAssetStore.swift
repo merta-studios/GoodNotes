@@ -167,6 +167,11 @@ final class ImageAssetStore: @unchecked Sendable {
         if targetPixelEdge <= 256 { bucket = 256 }
         else if targetPixelEdge <= 512 { bucket = 512 }
         else if targetPixelEdge <= 1024 { bucket = 1024 }
+        // V227 (#6): Auch die 2048-Stufe wirklich herunterrechnen (wie bei den
+        // Seitenhintergrund-Imports). Vorher fiel jeder größere Wunsch auf das
+        // volle Original (bis 4096+ px) zurück → riesige synchrone Texture-Uploads
+        // und Cache-Evictionen = sichtbares Ruckeln beim Blättern mit eigenen Bildern.
+        else if targetPixelEdge <= 2048 { bucket = 2048 }
         else { return cg }
         guard longest > bucket + 32 else { return cg }
 

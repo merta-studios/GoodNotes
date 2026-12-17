@@ -549,6 +549,9 @@ final class MetalPageScene {
         }
         committedEntries = compiled
         rebuildLayerPartitions()
+        // V227 (#6): Eigene Bild-Texturen im Hintergrund vorwärmen, damit beim
+        // Blättern/Scrollen nie synchron im Frame dekodiert/hochgeladen wird.
+        MetalTextureCache.shared.prewarmImageTextures(for: strokes)
         sceneVersion &+= 1
         structureEpoch &+= 1
     }
@@ -568,6 +571,8 @@ final class MetalPageScene {
         guard let entry else { return }
         committedEntries.append(entry)
         appendEntryToPartitions(entry, index: committedEntries.count - 1)
+        // V227 (#6): neu eingefügtes Bild sofort im Hintergrund vorwärmen.
+        if stroke.isImage { MetalTextureCache.shared.prewarmImageTextures(for: [stroke]) }
         sceneVersion &+= 1
         if entry.noteParent != nil || entry.layer <= 0 || entry.isNote {
             structureEpoch &+= 1
@@ -584,6 +589,8 @@ final class MetalPageScene {
                 appendEntryToPartitions(entry, index: committedEntries.count - 1)
             }
         }
+        // V227 (#6): eingefügte Bilder im Hintergrund vorwärmen (Lasso-Einfügen etc.).
+        MetalTextureCache.shared.prewarmImageTextures(for: strokes)
         sceneVersion &+= 1
         structureEpoch &+= 1
     }
@@ -616,6 +623,11 @@ final class MetalPageScene {
         }
         _ = needsPartitionRebuild
         rebuildLayerPartitions()
+        // V227 (#6): verschobene/vergrößerte Bilder bleiben ohne Re-Decode nutzbar;
+        // neue/geänderte Bilder werden im Hintergrund vorgewärmt.
+        MetalTextureCache.shared.prewarmImageTextures(for: indices.compactMap {
+            allStrokes.indices.contains($0) ? allStrokes[$0] : nil
+        })
         sceneVersion &+= 1
         structureEpoch &+= 1
     }

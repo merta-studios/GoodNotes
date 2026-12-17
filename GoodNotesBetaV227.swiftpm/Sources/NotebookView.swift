@@ -1091,6 +1091,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V103 (#16) / V105 (#22): Virtualized multi-page document storage with per-page templates.
     private var pages: [NotebookPage] = [NotebookPage()]
     private var pageRevisions: [UInt64] = [0]
+    /// V227 (#4): OCR-Einreihungs-Zustand (genutzt aus der Extension unten).
+    private var ocrEnqueueGeneration = 0
+    private var ocrProgressCallbackInstalled = false
     private var activePageIndex: Int = 0
     /// V103 (#16) / V106 (#5): 85% tighter vertical spacing between stacked pages (24 -> 3.6 pt).
     private let pageGap: CGFloat = 3.6
@@ -4778,6 +4781,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         // V96 (#11) / V108 (#12): Functional slide-in Pages sidebar positioned beneath Bar 1 & Bar 2.
         pagesSidebar.isHidden = true
+        pagesSidebar.ocrAvailableProvider = { PageOCRStore.isAvailable }
+        pagesSidebar.ocrRecordProvider = { [weak self] pageID in
+            guard let self, let docID = self.activeDocumentID,
+                  let record = PageOCRStore.shared.record(documentID: docID, pageID: pageID)
+            else { return nil }
+            // V227 (#4): Nur einen noch aktuellen OCR-Stand liefern — passt der
+            // Fingerabdruck nicht mehr zur Seite, wird der Treffer verworfen
+            // (die Seite wird über `enqueue…` neu erkannt).
+            guard let idx = self.pages.firstIndex(where: { $0.id == pageID }),
+                  self.pageRevisions.indices.contains(idx),
+                  PageOCRStore.shared.isRecordCurrent(
+                    record, for: self.pages[idx], revision: self.pageRevisions[idx])
+            else { return nil }
+            return record
+        }
+        pagesSidebar.onSearchBecameActive = { [weak self] in
+            self?.enqueueOCRForActiveDocument()
+        }
         pagesSidebar.onClose = { [weak self] in
             self?.setSidebarOpen(false, animated: true)
         }
@@ -12713,6 +12734,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             updateBar2NavIcons()  // V207 (#10b/c): Hover aus, Icon zurück auf Schwarz.
             // V221 (#6): „Wiederöffnung stellt ALLE Zustände wieder her (Größe, Position,
             // Modus, eingeklappt)" — das Fenster wird NUR VERSTECKT, nie entfernt.
+            // V227 (#9): laufende Einblend-Animation zuerst abbrechen.
+            globe.cancelFadeIn()
             UIView.animate(withDuration: 0.16, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
                 globe.alpha = 0
@@ -12730,7 +12753,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V221 (#6): reset = false — beim Wiederöffnen bleiben Größe/Position/Modus/
         // Einklappung erhalten (nur allererste Öffnung setzt den Standard-Rahmen).
         let globe = GlobeWindowView.present(in: self, reset: false)
-        globe.alpha = 0
+        // Alpha 0 kommt aus `present` (vor Unhide/Einhängen gesetzt) — V227 (#9).
         globe.onClose = { [weak self] in
             self?.toggleGlobeWindow()
         }
@@ -12748,12 +12771,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V210 (#5): „die Lasso Bar ist noch nicht darüber" — die Z-Order-Enforce muss
         // NACH dem Present laufen (der Globe ist als letztes addiert = sonst topmost).
         enforceCanvasOverlayZOrder()
-        // V223 (#8): „das Fenster poppt so rein … weicher einblenden lassen" — längeres
-        // EaseOut-Fade statt 0.18-Snap (kein Scale: `frame` unter transform ist unsicher).
-        UIView.animate(withDuration: 0.3, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-            globe.alpha = 1
-        }
+        // V223 (#8) / V227 (#9): weiches EaseOut-Einblenden per expliziter
+        // Opacity-Animation (das UIView-Fade im selben Runloop wurde verworfen).
+        globe.fadeIn()
     }
 
     private func updateAddPageTilePress() {
@@ -14252,7 +14272,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             startUnifiedSidebarTransition(open: open)
         } else {
             sidebarTransitionProgress = open ? 1 : 0
-            sidebarSelectedTile.alpha = open ? 1 : 0
+            // V227 (#3): modusabhängig — im Lupe-Modus darf die Seitenleisten-Kachel
+            // beim Öffnen/Schließen nicht aufblitzen (Flackern).
+            sidebarSelectedTile.alpha = (open && sidebarContentMode == .pages) ? 1 : 0
+            searchSelectedTile.alpha = (open && sidebarContentMode == .search) ? 1 : 0
             sidebarSelectedTile.transform = .identity
             pagesSidebar.isHidden = !open
             if pageSize.width > 0, canvasRect.width > 0 {
@@ -14317,10 +14340,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         sidebarTransitionStartDocOriginX = currentDocOrigin.x
         sidebarTransitionTargetDocOriginX = targetDocOriginX
         sidebarTransitionStartDocOriginY = currentDocOrigin.y
+        // V227 (#3): Startwert des Fortschritts sofort als Kachel-Alpha setzen —
+        // sonst steht durchs vorangehende `syncSidebarTiles()` kurz der Endwert
+        // (1) auf dem Button und springt dann auf ~0 zurück (Flackern).
+        sidebarSelectedTile.alpha = sidebarContentMode == .pages ? startP : 0
+        searchSelectedTile.alpha = sidebarContentMode == .search ? startP : 0
 
         if abs(targetP - startP) < 0.001 {
             pagesSidebar.frame = CGRect(x: targetSidebarW - sw, y: paperTop, width: sw, height: max(0, bounds.height - paperTop))
-            sidebarSelectedTile.alpha = targetP
+            // V227 (#3): nur die Kachel des aktiven Modus folgt dem Fortschritt.
+            sidebarSelectedTile.alpha = sidebarContentMode == .pages ? targetP : 0
+            searchSelectedTile.alpha = sidebarContentMode == .search ? targetP : 0
             if !open { pagesSidebar.isHidden = true }
             setNeedsLayout()
             layoutIfNeeded()
@@ -14450,7 +14480,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         UIView.performWithoutAnimation {
             self.pagesSidebar.frame = CGRect(x: curW - sw, y: paperTop, width: sw,
                                              height: max(0, self.bounds.height - paperTop))
-            self.sidebarSelectedTile.alpha = p
+            // V227 (#3): Bisher setzte jeder Schritt modusblind die Seitenleisten-
+            // Kachel auf `p` — im Lupe-Modus flackerte sie beim Schließen auf.
+            // Jetzt folgt nur die Kachel des aktiven Modus dem Fortschritt.
+            self.sidebarSelectedTile.alpha = self.sidebarContentMode == .pages ? p : 0
+            self.searchSelectedTile.alpha = self.sidebarContentMode == .search ? p : 0
             self.sidebarSelectedTile.transform = .identity
             self.canvasRect = newCanvas
             self.canvasLayoutSidebarWidth = curW
@@ -19932,6 +19966,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 lastZoomViewRectDoc = nil
             }
             activePageIndex = clamped
+            // V227 (#4): Seitenwechsel → alle noch nicht erkannten Seiten des
+            // Dokuments werden im Hintergrund erkannt (neue fokussierte Seite zuerst).
+            enqueueOCRForActiveDocument()
             let newTemplate = pages[clamped].template
             InkGeometry.setPage(newTemplate)
             let newRect = layout.localRect(forPage: clamped)
@@ -21714,7 +21751,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             CATransaction.setDisableActions(true)
             pagesSidebar.frame = CGRect(x: curW - sw, y: paperTop, width: sw, height: max(0, bounds.height - paperTop))
             pagesSidebar.isHidden = !isSidebarOpen
-            sidebarSelectedTile.alpha = targetP
+            // V227 (#3): modusabhängiger Endzustand (kein Aufblitzen im Lupe-Modus).
+            sidebarSelectedTile.alpha = sidebarContentMode == .pages ? targetP : 0
+            searchSelectedTile.alpha = sidebarContentMode == .search ? targetP : 0
             canvasRect = finalCanvas
             canvasLayoutSidebarWidth = curW
             lastFingerCanvasRect = finalCanvas
@@ -39027,6 +39066,38 @@ extension NotebookView: UITextViewDelegate {
         if let meta = DocumentLibraryStore.shared.document(withID: docID),
            let ci = bar1Tabs.firstIndex(where: { $0.documentID == docID }) {
             bar1Tabs[ci].contentRevision = meta.contentRevision
+        }
+        // V227 (#4): Geänderte Seiten verlieren ihren OCR-Eintrag (Fingerabdruck passt
+        // nicht mehr) — die Erkennung läuft beim nächsten Seitenwechsel nach.
+        if dirty != nil { enqueueOCRForActiveDocument() }
+    }
+
+    /// V227 (#4): OCR-Einreihung fürs aktive Dokument angestoßen (fokussierte Seite
+    /// zuerst, dann Nachbarn). Läuft komplett im Hintergrund (PageOCRStore).
+    /// (Die beiden Zustands-Flags liegen in der Klassendeklaration — Extensions
+    /// dürfen keine Stored Properties führen.)
+    func enqueueOCRForActiveDocument() {
+        guard PageOCRStore.isAvailable, let docID = activeDocumentID,
+              !pages.isEmpty, pages.indices.contains(activePageIndex) else { return }
+        if !ocrProgressCallbackInstalled {
+            ocrProgressCallbackInstalled = true
+            PageOCRStore.shared.onProgress = { [weak self] docID, pending, running in
+                guard let self, self.activeDocumentID == docID else { return }
+                self.pagesSidebar.setOCRProgress(pending: pending, running: running)
+            }
+        }
+        ocrEnqueueGeneration &+= 1
+        let gen = ocrEnqueueGeneration
+        let snapshotPages = pages
+        let snapshotRevisions = pageRevisions
+        let snapshotUnloaded = unloadedPageIDs
+        let focus = activePageIndex
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self, self.activeDocumentID == docID else { return }
+            _ = gen
+            PageOCRStore.shared.enqueue(
+                documentID: docID, pages: snapshotPages, revisions: snapshotRevisions,
+                prioritizeIndex: focus, unloadedPageIDs: snapshotUnloaded)
         }
     }
 

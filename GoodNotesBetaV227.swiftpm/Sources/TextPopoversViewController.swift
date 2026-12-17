@@ -5581,7 +5581,7 @@ private final class ToolbarCustomizeRowView: UIView {
     }
 }
 
-final class SettingsModalOverlayView: UIView {
+final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     var onDismiss: (() -> Void)?
     var onInteraction: ((UIView, Bool) -> Void)?
     /// V187 (#10): Closes Settings immediately and opens "Mehr Vorlagen" directly in Edit mode.
@@ -5614,6 +5614,8 @@ final class SettingsModalOverlayView: UIView {
         case aiProvider
         case aiProviderChoice
         case aiKeys
+        /// V227 (#7): „Personalität\" — große Textbox unter „KI-Anbieter\".
+        case aiPersonality
 
         var title: String {
             switch self {
@@ -5637,6 +5639,7 @@ final class SettingsModalOverlayView: UIView {
             case .aiProvider: return "KI-Anbieter"
             case .aiProviderChoice: return "Anbieter"
             case .aiKeys: return "API-Keys"
+            case .aiPersonality: return "Personalität"
             }
         }
     }
@@ -5692,6 +5695,10 @@ final class SettingsModalOverlayView: UIView {
     private let aiProviderRowButton = RoundedActionButton(frame: .zero)
     private let aiProviderKeysDivider = UIView()
     private let aiProviderKeysRowButton = RoundedActionButton(frame: .zero)
+    // V227 (#7): „Anbieter" ist eine eigene Option; darunter die verbundene
+    // Gruppe [API-Keys | Personalität] (nur bei Groq).
+    private let aiProviderPersonalityDivider = UIView()
+    private let aiProviderPersonalityRowButton = RoundedActionButton(frame: .zero)
     private let aiProviderEmptyLabel = UILabel()
     private let aiProviderChoiceScroll = BubbleScrollView()
     private let aiProviderNoneButton = RoundedActionButton(frame: .zero)
@@ -5709,10 +5716,20 @@ final class SettingsModalOverlayView: UIView {
     // (Klick = Lösch-Bestätigung) + Limits-Hinweis. „Zurücksetzen" entfällt.
     private let aiHandwritingDivider = UIView()
     private var aiKeyListRows: [RoundedActionButton] = []
-    /// V226 (#6f): „Hinzugefügte Keys"-Titel über der Key-Liste + Empty-State.
+    /// V227 (#7): Haarlinien zwischen den verbundenen Key-Zeilen (2+ Cases =
+    /// eine Gruppe mit Trennlinien statt getrennter Pills).
+    private var aiKeyListDividers: [UIView] = []
+    private var aiKeyListTransitionEpoch: UInt64 = 0
+    private var isAIKeyListAnimating = false
+    /// V226 (#6f): „Hinzugefügte Keys"-Titel über der Key-Liste.
+    /// V227 (#7): Empty-State ist jetzt eine echte, nicht anklickbare Optionszeile
+    /// („Noch keine Keys hinzugefügt") statt einer Fußzeilen-Beschriftung.
     private let aiKeyListTitleLabel = UILabel()
-    private let aiKeyListEmptyLabel = UILabel()
-    private let aiLimitsHintLabel = UILabel()
+    private let aiKeyListEmptyLabel = RoundedActionButton(frame: .zero)
+    // V227 (#7): Persönlichkeits-Seite (große Textbox + kleiner Zurücksetzen-Knopf).
+    private let aiPersonalityScroll = BubbleScrollView()
+    private let aiPersonalityTextView = UITextView(frame: .zero)
+    private let aiPersonalityResetButton = RoundedActionButton(frame: .zero)
     private let rootHelpButton = RoundedActionButton(frame: .zero)
 
     // Sprache Page Views
@@ -6010,6 +6027,13 @@ final class SettingsModalOverlayView: UIView {
     private let stylusToolsScroll = BubbleScrollView()
 
     private var storeObserver: NSObjectProtocol?
+    /// V227 (#1): Der schwere Seiten-/Zeilenaufbau läuft NICHT mehr synchron im
+    /// `init` (vor dem ersten Frame) — dadurch wirkte das Öffnen der Einstellungen
+    /// gelegentlich um ~0,1 s verzögert. Die Hülle (Backdrop/Panel/Header) ist
+    /// sofort da; `buildPages()` + alle `rebuild*Rows()` + `syncFromStore()` laufen
+    /// erst nach einem Display-Durchlauf (siehe `presentAnimated`).
+    private var isContentBuilt = false
+    private var contentBuildWork: DispatchWorkItem?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -6065,23 +6089,22 @@ final class SettingsModalOverlayView: UIView {
         headerDivider.backgroundColor = AppTheme.border
         panelClip.addSubview(headerDivider)
 
-        buildPages()
-        rebuildToolbarCustomizationRows()
-        rebuildSqueezeCustomizationRows()
-        rebuildStylusToolsRows()
-        syncFromStore()
-
+        // V227 (#1): KEIN `buildPages()`/`rebuild*Rows()`/`syncFromStore()` hier —
+        // diese Aufbauten liefen synchron vor dem ersten Frame und verzögerten das
+        // Öffnen. Sie laufen jetzt zeitversetzt nach dem ersten Display-Durchlauf
+        // (`scheduleDeferredContentBuild`), während die Einblend-Animation läuft.
         storeObserver = NotificationCenter.default.addObserver(
             forName: AppSettingsStore.didChangeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            let animated = self?.pendingRebuildAnimation ?? false
-            self?.pendingRebuildAnimation = false
-            self?.rebuildToolbarCustomizationRows(animated: animated)
-            self?.rebuildSqueezeCustomizationRows(animated: animated)
-            self?.rebuildStylusToolsRows(animated: animated)
-            self?.syncFromStore()
+            guard let self, self.isContentBuilt else { return }
+            let animated = self.pendingRebuildAnimation
+            self.pendingRebuildAnimation = false
+            self.rebuildToolbarCustomizationRows(animated: animated)
+            self.rebuildSqueezeCustomizationRows(animated: animated)
+            self.rebuildStylusToolsRows(animated: animated)
+            self.syncFromStore()
         }
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
@@ -6100,10 +6123,43 @@ final class SettingsModalOverlayView: UIView {
             for item in self.sensitivityButtons { item.divider?.backgroundColor = AppTheme.border }
             for item in self.doubleTapButtons { item.divider?.backgroundColor = AppTheme.border }
             for item in self.squeezeButtons { item.divider?.backgroundColor = AppTheme.border }
+            self.aiPersonalityTextView.backgroundColor = AppTheme.modeRest
+            self.aiPersonalityTextView.layer.borderColor = AppTheme.border.cgColor
+            for divider in self.aiKeyListDividers { divider.backgroundColor = AppTheme.border }
         }
     }
 
+    /// V227 (#1): Baut alle Seiten/Zeilen genau einmal auf (idempotent) und gleicht
+    /// den Inhalt mit dem Store ab.
+    private func buildContentIfNeeded() {
+        guard !isContentBuilt else { return }
+        isContentBuilt = true
+        contentBuildWork?.cancel()
+        contentBuildWork = nil
+        buildPages()
+        rebuildToolbarCustomizationRows()
+        rebuildSqueezeCustomizationRows()
+        rebuildStylusToolsRows()
+        syncFromStore()
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+
+    /// V227 (#1): Nach einem Display-Durchlauf aufbauen, damit die Hülle zuerst
+    /// sichtbar wird (Back-/Panel-Fade läuft bereits, der Aufbau passiert darin).
+    private func scheduleDeferredContentBuild() {
+        guard !isContentBuilt, contentBuildWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.superview != nil, !self.isContentBuilt else { return }
+            self.contentBuildWork = nil
+            self.buildContentIfNeeded()
+        }
+        contentBuildWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: work)
+    }
+
     deinit {
+        contentBuildWork?.cancel()
         if let storeObserver {
             NotificationCenter.default.removeObserver(storeObserver)
         }
@@ -6137,7 +6193,7 @@ final class SettingsModalOverlayView: UIView {
                        stylusScroll, sensitivityScroll, hoverPreviewScroll, doubleTapScroll, squeezeScroll,
                        paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll,
                        templatesManageScroll, handwritingScroll,
-                       aiProviderScroll, aiProviderChoiceScroll, aiKeysScroll] {
+                       aiProviderScroll, aiProviderChoiceScroll, aiKeysScroll, aiPersonalityScroll] {
             scroll.showsVerticalScrollIndicator = true
             scroll.showsHorizontalScrollIndicator = false
             scroll.alwaysBounceVertical = true
@@ -6289,22 +6345,36 @@ final class SettingsModalOverlayView: UIView {
                                    for: .touchUpInside)
         rootScroll.addSubview(aiProviderButton)
 
+        // V227 (#7): „Anbieter" als eigene, eigenständige Option (alle Ecken
+        // gerundet, KEINE Trennlinie zur API-Keys-Option) — darunter die
+        // verbundene Gruppe [API-Keys | Personalität] mit Trennlinie.
         configureGroupedButton(aiProviderRowButton,
                                title: "Anbieter",
                                showsArrow: true,
-                               maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
+                               maskedCorners: nil)
         aiProviderRowButton.addTarget(self, action: #selector(openAIProviderChoicePage),
                                       for: .touchUpInside)
         aiProviderScroll.addSubview(aiProviderRowButton)
-        aiProviderKeysDivider.backgroundColor = AppTheme.border
-        aiProviderScroll.addSubview(aiProviderKeysDivider)
         configureGroupedButton(aiProviderKeysRowButton,
                                title: "API-Keys",
                                showsArrow: true,
-                               maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
+                               maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
         aiProviderKeysRowButton.addTarget(self, action: #selector(openAIKeysPage),
                                           for: .touchUpInside)
         aiProviderScroll.addSubview(aiProviderKeysRowButton)
+        aiProviderKeysDivider.backgroundColor = AppTheme.border
+        aiProviderKeysDivider.isUserInteractionEnabled = false
+        aiProviderScroll.addSubview(aiProviderKeysDivider)
+        configureGroupedButton(aiProviderPersonalityRowButton,
+                               title: "Personalität",
+                               showsArrow: true,
+                               maskedCorners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
+        aiProviderPersonalityRowButton.addTarget(self, action: #selector(openAIPersonalityPage),
+                                                 for: .touchUpInside)
+        aiProviderScroll.addSubview(aiProviderPersonalityRowButton)
+        aiProviderPersonalityDivider.backgroundColor = AppTheme.border
+        aiProviderPersonalityDivider.isUserInteractionEnabled = false
+        aiProviderScroll.addSubview(aiProviderPersonalityDivider)
         aiProviderEmptyLabel.font = AppTheme.futuraMedium(12.5)
         aiProviderEmptyLabel.textColor = AppTheme.muted
         aiProviderEmptyLabel.textAlignment = .center
@@ -6367,11 +6437,14 @@ final class SettingsModalOverlayView: UIView {
         aiKeyListTitleLabel.numberOfLines = 1
         aiKeyListTitleLabel.text = "Hinzugefügte Keys"
         aiKeysScroll.addSubview(aiKeyListTitleLabel)
-        aiKeyListEmptyLabel.font = AppTheme.futuraMedium(12.5)
-        aiKeyListEmptyLabel.textColor = AppTheme.muted
-        aiKeyListEmptyLabel.textAlignment = .left
-        aiKeyListEmptyLabel.numberOfLines = 1
-        aiKeyListEmptyLabel.text = "Noch keine Keys hinzugefügt"
+        // V227 (#7): nicht anklickbare Optionszeile statt Fußzeile.
+        configureGroupedButton(aiKeyListEmptyLabel,
+                               title: "Noch keine Keys hinzugefügt",
+                               showsArrow: false,
+                               maskedCorners: nil)
+        aiKeyListEmptyLabel.setLabel("Noch keine Keys hinzugefügt", color: AppTheme.muted)
+        aiKeyListEmptyLabel.isUserInteractionEnabled = false
+        aiKeyListEmptyLabel.accessibilityLabel = "Noch keine Keys hinzugefügt"
         aiKeysScroll.addSubview(aiKeyListEmptyLabel)
         // V225 (#5f): „‚Alle Keys löschen' unten nicht abgerundet + mit ‚API-Key
         // hinzufügen' kombiniert/verbunden" — beide sind JETZT eine verbundene Gruppe:
@@ -6406,13 +6479,31 @@ final class SettingsModalOverlayView: UIView {
                                         for: .touchUpInside)
         aiKeysScroll.addSubview(aiDeleteAllKeysButton)
         // V224 (#6e): "Zurücksetzen" entfernt ("Alle Keys löschen" reicht).
-        // V224 (#7i): Limits-Hinweis.
-        aiLimitsHintLabel.text = "Mehr API-Keys bringen mehr Nutzungslimit."
-        aiLimitsHintLabel.font = AppTheme.futuraMedium(12.5)
-        aiLimitsHintLabel.textColor = AppTheme.muted
-        aiLimitsHintLabel.textAlignment = .center
-        aiLimitsHintLabel.numberOfLines = 0
-        aiKeysScroll.addSubview(aiLimitsHintLabel)
+        // V227 (#7): Der Limits-Hinweis UNTER der Liste („Mehr API-Keys bringen
+        // mehr Nutzungslimit") ist gestrichen.
+        // V227 (#7): Persönlichkeits-Seite — große Textbox mit dem bereits
+        // existierenden (persistierten) Text + kleiner Zurücksetzen-Knopf.
+        aiPersonalityTextView.backgroundColor = AppTheme.modeRest
+        aiPersonalityTextView.layer.cornerRadius = 22
+        aiPersonalityTextView.layer.cornerCurve = .continuous
+        aiPersonalityTextView.layer.borderWidth = 0.8
+        aiPersonalityTextView.layer.borderColor = AppTheme.border.cgColor
+        aiPersonalityTextView.clipsToBounds = true
+        aiPersonalityTextView.font = AppTheme.futuraMedium(14.5)
+        aiPersonalityTextView.textColor = AppTheme.ink
+        aiPersonalityTextView.tintColor = AppTheme.penSelection
+        aiPersonalityTextView.textContainerInset = UIEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
+        aiPersonalityTextView.text = AIProviderKeyStore.personality
+        aiPersonalityTextView.delegate = self
+        aiPersonalityTextView.accessibilityLabel = "Personalität"
+        aiPersonalityScroll.addSubview(aiPersonalityTextView)
+        configureGroupedButton(aiPersonalityResetButton,
+                               title: "Zurücksetzen",
+                               showsArrow: false,
+                               maskedCorners: nil)
+        aiPersonalityResetButton.addTarget(self, action: #selector(aiPersonalityResetTapped(_:)),
+                                           for: .touchUpInside)
+        aiPersonalityScroll.addSubview(aiPersonalityResetButton)
         refreshAIProviderChrome()
 
         // 1b. Sprache page
@@ -7505,6 +7596,7 @@ final class SettingsModalOverlayView: UIView {
         case .aiProvider: return aiProviderScroll
         case .aiProviderChoice: return aiProviderChoiceScroll
         case .aiKeys: return aiKeysScroll
+        case .aiPersonality: return aiPersonalityScroll
         }
     }
 
@@ -7602,6 +7694,8 @@ final class SettingsModalOverlayView: UIView {
         headerDivider.frame = CGRect(x: 0, y: headerH - 0.6, width: clampedSide, height: 0.6)
 
         pageViewport.frame = CGRect(x: 0, y: headerH, width: clampedSide, height: max(1, clampedSide - headerH))
+        // V227 (#1): Vor dem verzögerten Aufbau nur die Hülle layouten.
+        guard isContentBuilt else { return }
         layoutAllPages(in: pageViewport.bounds)
     }
 
@@ -7622,7 +7716,7 @@ final class SettingsModalOverlayView: UIView {
                        stylusScroll, sensitivityScroll, hoverPreviewScroll, doubleTapScroll, squeezeScroll,
                        paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll,
                        templatesManageScroll, handwritingScroll,
-                       aiProviderScroll, aiProviderChoiceScroll, aiKeysScroll] {
+                       aiProviderScroll, aiProviderChoiceScroll, aiKeysScroll, aiPersonalityScroll] {
             if scroll.transform == .identity {
                 scroll.frame = bounds
             }
@@ -7671,17 +7765,26 @@ final class SettingsModalOverlayView: UIView {
         handwritingScroll.contentSize = CGSize(width: w,
                                                height: max(h + 1, 24 + 88 + 14 + 50 + 24))
 
-        // V223 (#8f): KI-Anbieter-Seiten.
+        // V223 (#8f) / V227 (#7): KI-Anbieter-Seiten. „Anbieter" ist eine eigene
+        // Option (Abstand 10 pt); darunter die verbundene Gruppe
+        // [API-Keys | Personalität] mit Trennlinie (nur bei Groq).
         aiProviderRowButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
-        aiProviderKeysDivider.frame = CGRect(x: pad, y: 20 + rowH - 0.5, width: listW, height: 0.6)
-        aiProviderKeysRowButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
-        // V225 (#5c): „Beschreibung zu tief" — bei „Keiner" (API-Keys-Zeile ausgeblendet)
-        // rückt die Beschreibung direkt unter die sichtbare Zeile nach oben.
-        let aiRowsVisible = aiProviderKeysRowButton.isHidden ? 1 : 2
-        aiProviderEmptyLabel.frame = CGRect(x: pad + 16, y: 20 + rowH * CGFloat(aiRowsVisible) + 12,
+        let aiGroupY: CGFloat = 20 + rowH + 10
+        aiProviderKeysRowButton.setRestingFrame(CGRect(x: pad, y: aiGroupY, width: listW, height: rowH))
+        aiProviderKeysDivider.frame = CGRect(x: pad, y: aiGroupY + rowH - 0.5, width: listW, height: 0.6)
+        aiProviderPersonalityRowButton.setRestingFrame(
+            CGRect(x: pad, y: aiGroupY + rowH, width: listW, height: rowH))
+        aiProviderPersonalityDivider.frame = aiProviderKeysDivider.frame
+        let aiIsGroq = !aiProviderKeysRowButton.isHidden
+        // V225 (#5c): „Beschreibung zu tief" — bei „Keiner" rückt die Beschreibung
+        // direkt unter die Anbieter-Option nach oben.
+        aiProviderEmptyLabel.frame = CGRect(x: pad + 16, y: 20 + rowH + 12,
                                             width: listW - 32, height: 72)
-        aiProviderScroll.contentSize = CGSize(width: w,
-                                              height: max(h + 1, 20 + rowH * CGFloat(aiRowsVisible) + 12 + 72 + 24))
+        aiProviderScroll.contentSize = CGSize(
+            width: w,
+            height: max(h + 1, aiIsGroq
+                ? aiGroupY + rowH * 2 + 24
+                : 20 + rowH + 12 + 72 + 24))
         aiProviderNoneButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
         aiProviderGroqButton.setRestingFrame(CGRect(x: pad, y: 20 + rowH, width: listW, height: rowH))
         // V225 (#5a): Haarlinie zwischen „Keiner" und "Groq".
@@ -7705,28 +7808,54 @@ final class SettingsModalOverlayView: UIView {
         aiKeyListTitleLabel.frame = CGRect(x: pad + 16, y: aiKeysCountLabel.frame.maxY + 14,
                                            width: listW - 32, height: 20)
         var keyListY = aiKeyListTitleLabel.frame.maxY + 8
+        // V227 (#7): Key-Zeilen als verbundene Gruppe (kein Abstand, Haarlinien
+        // dazwischen); Empty-State als nicht anklickbare Optionszeile.
+        // Während der Add/Delete-Animation bleiben die Frames handgesteuert.
         if aiKeyListRows.isEmpty {
-            aiKeyListEmptyLabel.isHidden = false
-            aiKeyListEmptyLabel.frame = CGRect(x: pad + 16, y: keyListY,
-                                               width: listW - 32, height: 22)
-            keyListY += 22 + 8
+            if !isAIKeyListAnimating {
+                for divider in aiKeyListDividers { divider.isHidden = true }
+                aiKeyListEmptyLabel.isHidden = false
+                aiKeyListEmptyLabel.setRestingFrame(
+                    CGRect(x: pad, y: keyListY, width: listW, height: rowH))
+            }
+            keyListY += rowH
         } else {
-            aiKeyListEmptyLabel.isHidden = true
-            for row in aiKeyListRows {
-                row.setRestingFrame(CGRect(x: pad, y: keyListY, width: listW, height: rowH))
-                keyListY += rowH + 6
+            if !isAIKeyListAnimating {
+                aiKeyListEmptyLabel.isHidden = true
+                for (idx, row) in aiKeyListRows.enumerated() {
+                    row.setRestingFrame(CGRect(x: pad, y: keyListY, width: listW, height: rowH))
+                    if idx < aiKeyListDividers.count {
+                        let divider = aiKeyListDividers[idx]
+                        divider.isHidden = idx >= aiKeyListRows.count - 1
+                        divider.frame = CGRect(x: pad, y: keyListY + rowH - 0.3,
+                                               width: listW, height: 0.6)
+                    }
+                    keyListY += rowH
+                }
+            } else {
+                keyListY += rowH * CGFloat(aiKeyListRows.count)
             }
         }
-        aiLimitsHintLabel.frame = CGRect(x: pad + 16, y: keyListY + 2, width: listW - 32, height: 20)
         // V225 (#5f): verbundene Gruppe [API-Key hinzufügen | Alle Keys löschen] UNTEN.
-        let grpY = aiLimitsHintLabel.frame.maxY + 12
-        aiAddKeyButton.setRestingFrame(CGRect(x: pad, y: grpY, width: listW, height: rowH))
-        aiAddDeleteDivider.frame = CGRect(x: pad, y: grpY + rowH - 0.5, width: listW, height: 0.6)
+        let grpY = keyListY + 12
+        if !isAIKeyListAnimating {
+            aiAddKeyButton.setRestingFrame(CGRect(x: pad, y: grpY, width: listW, height: rowH))
+            aiAddDeleteDivider.frame = CGRect(x: pad, y: grpY + rowH - 0.5, width: listW, height: 0.6)
+            let delY = grpY + rowH
+            aiDeleteAllKeysButton.setRestingFrame(CGRect(x: pad, y: delY, width: listW, height: rowH))
+        }
         let delY = grpY + rowH
-        aiDeleteAllKeysButton.setRestingFrame(CGRect(x: pad, y: delY, width: listW, height: rowH))
         // V224 (#6e): die „Zurücksetzen"-Zeile entfällt.
         aiKeysScroll.contentSize = CGSize(width: w,
                                           height: max(h + 1, delY + rowH + 24))
+        // V227 (#7): Persönlichkeits-Seite — große Textbox + kleiner Reset-Knopf.
+        let personalityTextH: CGFloat = 250
+        aiPersonalityTextView.frame = CGRect(x: pad, y: 20, width: listW, height: personalityTextH)
+        let resetW = min(180, listW)
+        aiPersonalityResetButton.setRestingFrame(
+            CGRect(x: pad, y: 20 + personalityTextH + 12, width: resetW, height: 42))
+        aiPersonalityScroll.contentSize = CGSize(
+            width: w, height: max(h + 1, 20 + personalityTextH + 12 + 42 + 24))
 
         // Sprache
         languageGermanButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
@@ -8105,6 +8234,9 @@ final class SettingsModalOverlayView: UIView {
     /// V224 (#7): öffnet die Einstellungen direkt auf „KI-Anbieter" — genutzt vom
     /// KI-Chat, wenn ohne Anbieter/Key gesendet wird.
     func openAIProviderRoute() {
+        // V227 (#1): Falls die Route vor dem verzögerten Aufbau aufgerufen wird,
+        // Inhalt sofort (synchron) aufbauen — Navigation braucht die Seiten.
+        buildContentIfNeeded()
         refreshAIProviderChrome()
         navigate(to: .aiProvider, forward: true)
     }
@@ -8113,6 +8245,10 @@ final class SettingsModalOverlayView: UIView {
         backdropView.alpha = 0
         panel.alpha = 0
         panel.transform = .identity
+        // Shell einmal layouten, damit der erste Frame steht, DANACH den schweren
+        // Aufbau im Hintergrund dieser Animation nachholen (V227 #1).
+        layoutIfNeeded()
+        scheduleDeferredContentBuild()
         UIView.animate(withDuration: 0.22, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
             self.backdropView.alpha = 1
@@ -8121,6 +8257,9 @@ final class SettingsModalOverlayView: UIView {
     }
 
     func dismissAnimated(completion: @escaping () -> Void) {
+        // V227 (#1): Ausstehender Aufbau wird verworfen (Overlay wird entfernt).
+        contentBuildWork?.cancel()
+        contentBuildWork = nil
         UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseIn]) {
             self.backdropView.alpha = 0
@@ -8230,17 +8369,16 @@ final class SettingsModalOverlayView: UIView {
     private func refreshAIProviderChrome() {
         let isGroq = AIProviderKeyStore.providerRaw == "groq"
         aiProviderRowButton.setDetailValue(isGroq ? "Groq" : "Keiner")
-        // „Untermenü zunächst leer, nur Option Anbieter" — die Key-Verwaltung gibt
-        // es erst bei aktivem Anbieter (Groq); bei „Keiner" ist das System deaktiviert.
+        // V227 (#7): „Anbieter" ist IMMER eine eigene Option (alle Ecken gerundet,
+        // ohne Trennlinie nach unten). Die verbundene Gruppe
+        // [API-Keys | Personalität] steht darunter und gibt es nur bei Groq;
+        // bei „Keiner" ist das System deaktiviert.
         aiProviderKeysRowButton.isHidden = !isGroq
         aiProviderKeysDivider.isHidden = !isGroq
-        // V225 (#5b): „bei ‚Keiner': Option nicht abgerundet" — bleibt die API-Keys-Zeile
-        // allein (Anbieter „Keiner"), wird die Option UNTEN mitgerundet statt eckig
-        // in der Luft zu hängen.
-        aiProviderRowButton.layer.maskedCorners = isGroq
-            ? [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-            : [.layerMinXMinYCorner, .layerMaxXMinYCorner,
-               .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        aiProviderPersonalityRowButton.isHidden = !isGroq
+        aiProviderPersonalityDivider.isHidden = !isGroq
+        aiProviderRowButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
+                                                   .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         aiProviderEmptyLabel.isHidden = isGroq
         aiProviderEmptyLabel.text = "Der KI-Assistent ist deaktiviert. Wähle unter „Anbieter“ „Groq“, um API-Keys zu hinterlegen."
         aiProviderNoneButton.showsCheckmark = !isGroq
@@ -8259,10 +8397,40 @@ final class SettingsModalOverlayView: UIView {
         dateFmt.locale = Locale(identifier: "de_DE")
         dateFmt.dateStyle = .medium
         dateFmt.timeStyle = .none
-        for row in aiKeyListRows { row.removeFromSuperview() }
-        aiKeyListRows = []
-        for name in names {
-            let row = RoundedActionButton()
+        // V227 (#7): Diff-basierter Umbau statt Komplett-Neuaufbau — hinzugefügte
+        // Cases blenden ein, gelöschte blenden aus (kein Wegspringen mehr).
+        // 2+ Zeilen bilden eine verbundene Gruppe mit Trennlinien.
+        let hadRows = !aiKeyListRows.isEmpty
+        let oldRows = aiKeyListRows
+        var oldFramesByID: [ObjectIdentifier: CGRect] = [:]
+        for row in oldRows {
+            oldFramesByID[ObjectIdentifier(row)] = Self.restingRect(of: row)
+        }
+        let oldEmptyFrame = Self.restingRect(of: aiKeyListEmptyLabel)
+        let oldGroupFrames: [ObjectIdentifier: CGRect] = [
+            ObjectIdentifier(aiAddKeyButton): Self.restingRect(of: aiAddKeyButton),
+            ObjectIdentifier(aiAddDeleteDivider): Self.restingRect(of: aiAddDeleteDivider),
+            ObjectIdentifier(aiDeleteAllKeysButton): Self.restingRect(of: aiDeleteAllKeysButton)
+        ]
+        var poolsByName: [String: [RoundedActionButton]] = [:]
+        for row in oldRows {
+            poolsByName[row.accessibilityLabel ?? "", default: []].append(row)
+        }
+        var newRows: [RoundedActionButton] = []
+        var addedRows: [RoundedActionButton] = []
+        var reusedIDs: Set<ObjectIdentifier> = []
+        for (idx, name) in names.enumerated() {
+            let row: RoundedActionButton
+            if var pool = poolsByName[name], !pool.isEmpty {
+                row = pool.removeFirst()
+                poolsByName[name] = pool
+                reusedIDs.insert(ObjectIdentifier(row))
+            } else {
+                row = RoundedActionButton()
+                row.addTarget(self, action: #selector(aiKeyRowTapped(_:)), for: .touchUpInside)
+                aiKeysScroll.addSubview(row)
+                addedRows.append(row)
+            }
             row.restingColor = AppTheme.modeRest
             row.hoverSurfaceColor = AppTheme.pressed.withAlphaComponent(0.68)
             row.pressedSurfaceColor = AppTheme.pressed
@@ -8272,16 +8440,159 @@ final class SettingsModalOverlayView: UIView {
             // hinzugefügt am."
             if let created = creationDates[name] {
                 row.setDetailValue("hinzugefügt am " + dateFmt.string(from: created))
+            } else {
+                row.setDetailValue(nil)
             }
             row.showsArrow = false
             row.usesFullPillCorners = true
             row.customCornerRadius = 22
             row.accessibilityLabel = name
-            row.addTarget(self, action: #selector(aiKeyRowTapped(_:)), for: .touchUpInside)
-            aiKeysScroll.addSubview(row)
-            aiKeyListRows.append(row)
+            let mask: CACornerMask = names.count == 1
+                ? [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+                : idx == 0
+                    ? [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+                    : idx == names.count - 1
+                        ? [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+                        : []
+            row.layer.maskedCorners = mask
+            newRows.append(row)
         }
+        let removedRows = oldRows.filter { !reusedIDs.contains(ObjectIdentifier($0)) }
+        while aiKeyListDividers.count < max(0, names.count - 1) {
+            let divider = UIView()
+            divider.backgroundColor = AppTheme.border
+            divider.isUserInteractionEnabled = false
+            aiKeysScroll.addSubview(divider)
+            aiKeyListDividers.append(divider)
+        }
+        aiKeyListRows = newRows
         setNeedsLayout()
+        layoutIfNeeded()
+
+        let emptyTransition = hadRows != !newRows.isEmpty
+        let canAnimate = window != nil && aiKeysScroll.bounds.width > 1
+            && (!addedRows.isEmpty || !removedRows.isEmpty || emptyTransition)
+        guard canAnimate else {
+            isAIKeyListAnimating = false
+            for row in newRows {
+                row.transform = .identity
+                row.alpha = 1
+            }
+            aiKeyListEmptyLabel.transform = .identity
+            aiKeyListEmptyLabel.alpha = 1
+            aiKeyListEmptyLabel.isHidden = !newRows.isEmpty
+            for divider in aiKeyListDividers { divider.alpha = 1 }
+            setNeedsLayout()
+            return
+        }
+
+        aiKeyListTransitionEpoch &+= 1
+        let epoch = aiKeyListTransitionEpoch
+        isAIKeyListAnimating = true
+        let finalFramesByID: [ObjectIdentifier: CGRect] = Dictionary(
+            uniqueKeysWithValues: newRows.map { (ObjectIdentifier($0), Self.restingRect(of: $0)) })
+        let finalGroupFrames: [ObjectIdentifier: CGRect] = [
+            ObjectIdentifier(aiAddKeyButton): Self.restingRect(of: aiAddKeyButton),
+            ObjectIdentifier(aiAddDeleteDivider): Self.restingRect(of: aiAddDeleteDivider),
+            ObjectIdentifier(aiDeleteAllKeysButton): Self.restingRect(of: aiDeleteAllKeysButton)
+        ]
+        let finalEmptyFrame = Self.restingRect(of: aiKeyListEmptyLabel)
+
+        UIView.performWithoutAnimation {
+            for row in newRows {
+                let id = ObjectIdentifier(row)
+                if reusedIDs.contains(id), let old = oldFramesByID[id] {
+                    Self.applyRestingRect(old, to: row)
+                    row.alpha = 1
+                    row.transform = .identity
+                } else if let fin = finalFramesByID[id] {
+                    Self.applyRestingRect(fin, to: row)
+                    row.alpha = 0
+                    row.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+                }
+            }
+            for row in removedRows {
+                if row.superview !== aiKeysScroll {
+                    aiKeysScroll.addSubview(row)
+                }
+                if let old = oldFramesByID[ObjectIdentifier(row)] {
+                    Self.applyRestingRect(old, to: row)
+                }
+                row.alpha = 1
+                row.transform = .identity
+            }
+            if let old = oldGroupFrames[ObjectIdentifier(aiAddKeyButton)] {
+                Self.applyRestingRect(old, to: aiAddKeyButton)
+            }
+            if let old = oldGroupFrames[ObjectIdentifier(aiAddDeleteDivider)] {
+                aiAddDeleteDivider.frame = old
+            }
+            if let old = oldGroupFrames[ObjectIdentifier(aiDeleteAllKeysButton)] {
+                Self.applyRestingRect(old, to: aiDeleteAllKeysButton)
+            }
+            if !hadRows && !newRows.isEmpty {
+                aiKeyListEmptyLabel.isHidden = false
+                Self.applyRestingRect(oldEmptyFrame, to: aiKeyListEmptyLabel)
+                aiKeyListEmptyLabel.alpha = 1
+                aiKeyListEmptyLabel.transform = .identity
+            } else if hadRows && newRows.isEmpty {
+                aiKeyListEmptyLabel.isHidden = false
+                Self.applyRestingRect(finalEmptyFrame, to: aiKeyListEmptyLabel)
+                aiKeyListEmptyLabel.alpha = 0
+                aiKeyListEmptyLabel.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+            } else {
+                aiKeyListEmptyLabel.isHidden = true
+            }
+            for divider in aiKeyListDividers { divider.alpha = 0 }
+        }
+
+        UIView.animate(withDuration: 0.28, delay: 0,
+                       usingSpringWithDamping: 0.88, initialSpringVelocity: 0.25,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            for row in newRows {
+                if let fin = finalFramesByID[ObjectIdentifier(row)] {
+                    Self.applyRestingRect(fin, to: row)
+                }
+                row.alpha = 1
+                row.transform = .identity
+            }
+            for row in removedRows {
+                row.alpha = 0
+                row.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
+            }
+            if let fin = finalGroupFrames[ObjectIdentifier(self.aiAddKeyButton)] {
+                Self.applyRestingRect(fin, to: self.aiAddKeyButton)
+            }
+            if let fin = finalGroupFrames[ObjectIdentifier(self.aiAddDeleteDivider)] {
+                self.aiAddDeleteDivider.frame = fin
+            }
+            if let fin = finalGroupFrames[ObjectIdentifier(self.aiDeleteAllKeysButton)] {
+                Self.applyRestingRect(fin, to: self.aiDeleteAllKeysButton)
+            }
+            if newRows.isEmpty {
+                self.aiKeyListEmptyLabel.alpha = 1
+                self.aiKeyListEmptyLabel.transform = .identity
+            } else if !hadRows {
+                self.aiKeyListEmptyLabel.alpha = 0
+                self.aiKeyListEmptyLabel.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+            }
+            for (idx, divider) in self.aiKeyListDividers.enumerated()
+                where idx < max(0, newRows.count - 1) {
+                divider.alpha = 1
+            }
+        } completion: { [weak self] _ in
+            guard let self, self.aiKeyListTransitionEpoch == epoch else { return }
+            self.isAIKeyListAnimating = false
+            for row in removedRows { row.removeFromSuperview() }
+            self.aiKeyListEmptyLabel.alpha = 1
+            self.aiKeyListEmptyLabel.transform = .identity
+            self.aiKeyListEmptyLabel.isHidden = !newRows.isEmpty
+            for row in newRows {
+                row.alpha = 1
+                row.transform = .identity
+            }
+            self.setNeedsLayout()
+        }
     }
 
     @objc private func openAIProviderPage() {
@@ -8300,6 +8611,30 @@ final class SettingsModalOverlayView: UIView {
         onInteraction?(aiProviderKeysRowButton, aiProviderKeysRowButton.wasPressedByPencil)
         refreshAIProviderChrome()
         navigate(to: .aiKeys, forward: true)
+    }
+
+    /// V227 (#7): Persönlichkeits-Seite — Textbox mit der bereits existierenden
+    /// Persönlichkeit (persistiert), darunter kleiner „Zurücksetzen"-Knopf.
+    @objc private func openAIPersonalityPage() {
+        onInteraction?(aiProviderPersonalityRowButton, aiProviderPersonalityRowButton.wasPressedByPencil)
+        aiPersonalityTextView.text = AIProviderKeyStore.personality
+        navigate(to: .aiPersonality, forward: true)
+    }
+
+    @objc private func aiPersonalityResetTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AIProviderKeyStore.resetPersonality()
+        aiPersonalityTextView.text = AIProviderKeyStore.personality
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        guard textView === aiPersonalityTextView else { return }
+        AIProviderKeyStore.personality = textView.text ?? ""
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        guard textView === aiPersonalityTextView else { return }
+        AIProviderKeyStore.personality = textView.text ?? ""
     }
 
     @objc private func aiProviderNoneTapped(_ sender: RoundedActionButton) {

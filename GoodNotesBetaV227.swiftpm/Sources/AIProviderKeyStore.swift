@@ -12,6 +12,30 @@ enum AIProviderKeyStore {
 
     /// UserDefaults-Flag: „none" (Default, System deaktiviert) oder „groq".
     static let providerDefaultsKey = "aiProviderRaw"
+    /// V227 (#7): Persistierte Persönlichkeit des KI-Assistenten (große Textbox
+    /// in den Einstellungen). Fehlt der Eintrag, gilt die Standard-Persönlichkeit
+    /// (`AIChatService.personality`).
+    static let personalityDefaultsKey = "aiPersonalityText"
+
+    static var personality: String {
+        get {
+            if let stored = UserDefaults.standard.string(forKey: personalityDefaultsKey) {
+                return stored
+            }
+            return AIChatService.personality
+        }
+        set {
+            // Bewusst KEINE `didChangeNotification`: Tippen in der Textbox soll
+            // weder Sync-Status noch Rate-Limit-Cache zurücksetzen. Der Chat
+            // liest den Wert bei jedem Senden frisch.
+            UserDefaults.standard.set(newValue, forKey: personalityDefaultsKey)
+        }
+    }
+
+    /// V227 (#7): „Zurücksetzen" unter der Persönlichkeits-Textbox.
+    static func resetPersonality() {
+        personality = AIChatService.personality
+    }
     /// V224 (#7): Anbieter-/Key-Änderungen melden (Sync-Status des Chats + Limits).
     static let didChangeNotification = Notification.Name("de.mertastudios.goodnotes.aiKeysDidChange")
     private static let service = "de.mertastudios.goodnotes.aikeys"

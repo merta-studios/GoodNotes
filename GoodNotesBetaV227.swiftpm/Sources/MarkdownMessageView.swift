@@ -1,5 +1,54 @@
 import UIKit
 
+/// V227 (#8): Nicht-editierbare, aber selektierbare TextView für den Chatverlauf
+/// (Apple-Textmarkierung mit blauem Cursor/Tint, Kopieren). Ersetzt die früheren
+/// `UILabel`s, die keine Textauswahl erlaubten. `numberOfLines` ist ein reiner
+/// Kompatibilitäts-Platzhalter für die bestehenden Aufrufstellen (TextViews
+/// umbrechen immer mehrzeilig).
+final class ChatSelectableTextView: UITextView, UITextViewDelegate {
+    var onOpenLink: ((URL) -> Void)?
+
+    var numberOfLines: Int {
+        get { 0 }
+        set { }
+    }
+
+    init() {
+        super.init(frame: .zero, textContainer: nil)
+        configureSelectable()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureSelectable()
+    }
+
+    private func configureSelectable() {
+        isEditable = false
+        isSelectable = true
+        isScrollEnabled = false
+        backgroundColor = .clear
+        textContainerInset = .zero
+        textContainer.lineFragmentPadding = 0
+        tintColor = .systemBlue
+        delegate = self
+        adjustsFontForContentSizeCategory = false
+        accessibilityTraits = .staticText
+    }
+
+    // V227: Moderne UITextItem-API (iOS 17+) statt des deprecated
+    // `shouldInteractWith`-Delegates (dessen `UITextItemInteraction.link`
+    // im aktuellen SDK nicht mehr existiert).
+    func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem,
+                  defaultAction: UIAction) -> UIAction? {
+        if case .link(let url) = textItem.content {
+            onOpenLink?(url)
+            return nil
+        }
+        return defaultAction
+    }
+}
+
 // V226 (#7e/#8): Nativer Markdown-Renderer für KI-Antworten — „Markdown rendern
 // (Tabellen, Listen, Mathematik, alles … richtig)\": Überschriften, Absätze,
 // fett/kursiv/durchgestrichen/Inline-Code, Links, Aufzählungs-/Nummernlisten
@@ -64,22 +113,33 @@ enum MathTypesetter {
         var i = s.startIndex
         func peek() -> Character? { i < s.endIndex ? s[i] : nil }
         func advance() { i = s.index(after: i) }
-        /// Liest `{...}`-Gruppe (balance-aware) ODER ein Einzelzeichen.
+        /// Liest `{...}`-Gruppe (balance-aware, OHNE die äußeren Klammern) ODER
+        /// ein Einzelzeichen. V227 (#8): Früher blieb die öffnende Klammer im
+        /// Ergebnis („{}"-Müll bei `\frac{}{}`, `A = {}`, `\text{…}`).
         func readGroup() -> String {
             guard let c = peek() else { return "" }
             if c != "{" {
                 advance()
                 return String(c)
             }
-            var depth = 0
+            advance() // öffnende Klammer konsumieren (nicht mitlesen!)
+            var depth = 1
             var res = ""
             while let ch = peek() {
-                if ch == "{" { depth += 1 }
+                if ch == "{" {
+                    depth += 1
+                    res.append(ch)
+                    advance()
+                    continue
+                }
                 if ch == "}" {
                     depth -= 1
-                    if depth == 0 { advance(); break }
+                    advance()
+                    if depth == 0 { break }
+                    res.append(ch)
+                    continue
                 }
-                if depth > 0 { res.append(ch) }
+                res.append(ch)
                 advance()
             }
             return res
@@ -111,30 +171,80 @@ enum MathTypesetter {
                     let frac = makeFractionImage(
                         numerator: render(num, size: size * 0.92, color: color),
                         denominator: render(den, size: size * 0.92, color: color),
-                        fontSize: size)
+                        fontSize: size, color: color)
                     out.append(NSAttributedString(attachment: frac))
                 case "sqrt":
+                    // Optionaler Wurzelexponent `\sqrt[3]{x}` überspringen.
+                    if peek() == "[" {
+                        while let ch = peek(), ch != "]" { advance() }
+                        if peek() == "]" { advance() }
+                    }
                     let arg = readGroup()
                     let img = makeSqrtImage(content: render(arg, size: size * 0.95, color: color),
-                                            fontSize: size)
+                                            fontSize: size, color: color)
                     out.append(NSAttributedString(attachment: img))
-                case "text", "mathrm", "operatorname":
+                case "text", "textbf", "textit", "textrm", "mathrm", "operatorname", "mbox":
+                    // V227 (#8): `\text{…}` & Co. rendern ihren Inhalt aufrecht
+                    // (vorher mit führender `{` + sichtbaren Klammern).
                     let arg = readGroup()
-                    run(arg, serif(size, italic: false))
+                    let rendered = render(arg, size: size, color: color)
+                    let m = NSMutableAttributedString(attributedString: rendered)
+                    if cmd == "textbf" || cmd == "textit" {
+                        let font = cmd == "textbf"
+                            ? serif(size, italic: false).bold()
+                            : serif(size, italic: true)
+                        m.addAttribute(.font, value: font,
+                                       range: NSRange(location: 0, length: m.length))
+                    }
+                    out.append(m)
                 case "left", "right":
                     if let ch = peek() {
                         run(String(ch == "(" || ch == ")" || ch == "[" || ch == "]" || ch == "{" || ch == "}" ? ch : " "),
                             serif(size * 1.15, italic: false))
                         advance()
                     }
+                case "begin", "end":
+                    // Umgebungen (`matrix`, `cases`, …): nur den Namen schlucken,
+                    // Inhalt läuft normal weiter (kein `\\begin{…}`-Müll).
+                    _ = readGroup()
+                case "displaystyle", "textstyle", "scriptstyle", "limits", "nolimits",
+                     "color", "textcolor":
+                    if cmd == "textcolor" { _ = readGroup() }
+                    if cmd == "color" { _ = readGroup() }
+                case "overline", "underline", "hat", "vec", "bar", "tilde", "widehat", "widetilde":
+                    let arg = readGroup()
+                    let rendered = render(arg, size: size, color: color)
+                    let m = NSMutableAttributedString(attributedString: rendered)
+                    if cmd == "overline" || cmd == "underline" {
+                        m.addAttribute(.underlineStyle,
+                                       value: NSUnderlineStyle.single.rawValue,
+                                       range: NSRange(location: 0, length: m.length))
+                    }
+                    out.append(m)
                 default:
                     if let sym = symbols[cmd] {
                         let big = ["sum", "prod", "int", "oint"].contains(cmd)
                         run(sym, serif(big ? size * 1.5 : size, italic: false))
                     } else {
-                        run("\\" + cmd, serif(size, italic: false))
+                        // V227 (#8): Unbekannte Befehle NICHT als `\befehl` zeigen
+                        // (umgedrehter Slash war sichtbar). Ihr Argument (falls
+                        // vorhanden) wird gerendert, sonst ein Leerzeichen.
+                        if peek() == "{" {
+                            let arg = readGroup()
+                            out.append(render(arg, size: size, color: color))
+                        } else {
+                            run(" ", serif(size, italic: false))
+                        }
                     }
                 }
+            case "{":
+                // Freie Gruppe: Inhalt rendern, Klammern sind unsichtbar
+                // (`A = {}` → „A =", `{x+y}` → „x+y").
+                let group = readGroup()
+                out.append(render(group, size: size, color: color))
+            case "}":
+                // Verwaiste schließende Klammer: schlucken statt zeigen.
+                advance()
             case "^", "_":
                 advance()
                 let arg = readGroup()
@@ -162,7 +272,8 @@ enum MathTypesetter {
 
     private static func makeFractionImage(numerator: NSAttributedString,
                                           denominator: NSAttributedString,
-                                          fontSize: CGFloat) -> NSTextAttachment {
+                                          fontSize: CGFloat,
+                                          color: UIColor) -> NSTextAttachment {
         let pad: CGFloat = 3
         let numW = ceil(numerator.size().width)
         let denW = ceil(denominator.size().width)
@@ -175,7 +286,9 @@ enum MathTypesetter {
             UIColor.clear.setFill()
             let numRect = CGRect(x: (w - numW) / 2, y: pad, width: numW, height: numH)
             numerator.draw(in: numRect)
-            UIColor(white: 1, alpha: 1).setFill()
+            // V227 (#8): Bruchstrich in der Textfarbe — nicht hartes Weiß
+            // (reißt bei gedimmter/gefärbter Mathe sichtbar aus dem Satz).
+            color.setFill()
             let barY = pad + numH + barH / 2
             UIBezierPath(rect: CGRect(x: pad, y: barY - barH / 2,
                                       width: w - pad * 2, height: barH)).fill()
@@ -189,7 +302,8 @@ enum MathTypesetter {
     }
 
     private static func makeSqrtImage(content: NSAttributedString,
-                                      fontSize: CGFloat) -> NSTextAttachment {
+                                      fontSize: CGFloat,
+                                      color: UIColor) -> NSTextAttachment {
         let pad: CGFloat = 3
         let tickW = fontSize * 0.55
         let cW = ceil(content.size().width)
@@ -197,7 +311,8 @@ enum MathTypesetter {
         let w = tickW + cW + pad * 2
         let h = cH + fontSize * 0.32
         let img = UIGraphicsImageRenderer(size: CGSize(width: w, height: h)).image { _ in
-            UIColor.white.setStroke()
+            // V227 (#8): Wurzelstrich in der Textfarbe (s. o. Bruchstrich).
+            color.setStroke()
             let lineW = max(1, fontSize * 0.055)
             let path = UIBezierPath()
             let baseY = h - fontSize * 0.18
@@ -222,15 +337,20 @@ enum MathTypesetter {
 
 // MARK: - Tabellen-Ansicht
 
-final class MarkdownTableView: UIView {
-    private var cellLabels: [UILabel] = []
+/// V227 (#8): Tabelle als horizontale ScrollView — Spalten bekommen ihre
+/// natürliche Breite; nur wenn sie zusammen breiter als der Chat sind, wird
+/// seitlich gescrollt (vertikal bleibt der Chat-Scroll verantwortlich).
+final class MarkdownTableView: UIScrollView {
+    private var cellLabels: [ChatSelectableTextView] = []
     private var colWidths: [CGFloat] = []
     private var rowHeights: [CGFloat] = []
-    private let headers: [String]
-    private let rows: [[String]]
+    // V227 (#8): Zellen als Attributed Strings — Inline-Styles (fett/kursiv/
+    // Code/Links) und Mathe-Attachments bleiben erhalten statt Plain-Text.
+    private let headers: [NSAttributedString]
+    private let rows: [[NSAttributedString]]
     private let fontSize: CGFloat
 
-    init(headers: [String], rows: [[String]], fontSize: CGFloat) {
+    init(headers: [NSAttributedString], rows: [[NSAttributedString]], fontSize: CGFloat) {
         self.headers = headers
         self.rows = rows
         self.fontSize = fontSize
@@ -240,18 +360,23 @@ final class MarkdownTableView: UIView {
         layer.borderWidth = 1
         layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
         clipsToBounds = true
+        showsHorizontalScrollIndicator = true
+        showsVerticalScrollIndicator = false
+        alwaysBounceHorizontal = true
+        bounces = true
+        contentInsetAdjustmentBehavior = .never
+        decelerationRate = .fast
         let cols = headers.count
         for (ri, row) in ([headers] + rows).enumerated() {
             // IMMER `cols` Zellen pro Zeile (unvollständige Zeilen mit "" auffüllen)
             // — sonst zeigt `cellLabels[idx]` beim Layout über das Array-Ende hinaus.
             for ci in 0..<cols {
-                let l = UILabel()
-                l.numberOfLines = 0
+                let l = ChatSelectableTextView()
                 l.font = ri == 0
                     ? UIFont.boldSystemFont(ofSize: fontSize)
                     : UIFont.systemFont(ofSize: fontSize)
                 l.textColor = .white
-                l.text = ci < row.count ? row[ci] : ""
+                l.attributedText = ci < row.count ? row[ci] : NSAttributedString(string: "")
                 addSubview(l)
                 cellLabels.append(l)
             }
@@ -261,40 +386,78 @@ final class MarkdownTableView: UIView {
     required init?(coder: NSCoder) { fatalError("init(headers:rows:fontSize:)") }
 
     /// Misst und legt aus; liefert die benötigte Höhe.
+    /// V227 (#8): Spaltenbreiten aus dem natürlichen Inhalt (langsamste Spalte
+    /// bestimmt die Breite), Zeilenhöhen aus dem umgebrochenen Zelltext. Passt
+    /// alles in die Breite, werden die Spalten proportional auf die volle Breite
+    /// gestreckt; sonst bleibt die natürliche Breite und die Tabelle scrollt
+    /// waagerecht (nie senkrecht, nie gequetscht).
     func layoutCells(width: CGFloat) -> CGFloat {
         let cols = headers.count
         guard cols > 0 else { return 0 }
         let allRows = [headers] + rows
         let hPad: CGFloat = 8
         let vPad: CGFloat = 5
-        let colW = floor((width - 2 - hPad * 2 * CGFloat(cols)) / CGFloat(cols))
-        // Zeilenhöhen = max Zellhöhe pro Zeile.
+        let border: CGFloat = 1
+
+        // Natürliche Spaltenbreiten (einzeilig gemessen, inkl. Mathe-Attachments)
+        // je Spalte.
+        let minColW: CGFloat = 44
+        var natural: [CGFloat] = Array(repeating: minColW, count: cols)
+        for row in allRows {
+            for ci in 0..<cols {
+                let attr: NSAttributedString = ci < row.count
+                    ? row[ci] : NSAttributedString(string: "")
+                natural[ci] = max(natural[ci], ceil(attr.size().width) + hPad * 2)
+            }
+        }
+        let naturalTotal = natural.reduce(0, +) + border * 2
+        let availInner = max(40, width - border * 2)
+        if naturalTotal <= width {
+            let sum = natural.reduce(0, +)
+            let scale = sum > 0 ? availInner / sum : 1
+            colWidths = natural.map { floor($0 * scale) }
+            // Rundungsrest auf die letzte Spalte, damit die Tabelle bündig endet.
+            let used = colWidths.reduce(0, +)
+            if !colWidths.isEmpty {
+                colWidths[colWidths.count - 1] += availInner - used
+            }
+        } else {
+            colWidths = natural
+        }
+        let contentW = colWidths.reduce(0, +) + border * 2
+
+        // Zeilenhöhen = max Zellhöhe pro Zeile (bei dieser Spaltenbreite).
         rowHeights = []
         for row in allRows {
             var h: CGFloat = 0
-            for text in row {
-                let sz = (text as NSString).boundingRect(
-                    with: CGSize(width: max(20, colW), height: .greatestFiniteMagnitude),
+            for ci in 0..<cols {
+                let attr: NSAttributedString = ci < row.count
+                    ? row[ci] : NSAttributedString(string: "")
+                let cellW = max(20, colWidths[ci] - hPad * 2)
+                let sz = attr.boundingRect(
+                    with: CGSize(width: cellW, height: .greatestFiniteMagnitude),
                     options: [.usesLineFragmentOrigin, .usesFontLeading],
-                    attributes: [.font: UIFont.systemFont(ofSize: fontSize)], context: nil)
+                    context: nil)
                 h = max(h, ceil(sz.height) + vPad * 2)
             }
             rowHeights.append(max(22, h))
         }
-        colWidths = Array(repeating: colW + hPad * 2, count: cols)
-        var y: CGFloat = 1
+
+        var y: CGFloat = border
         var idx = 0
         for (ri, _) in allRows.enumerated() {
-            var x: CGFloat = 1
+            var x: CGFloat = border
             for ci in 0..<cols {
-                cellLabels[idx].frame = CGRect(x: x + hPad, y: y + vPad,
-                                               width: colW, height: rowHeights[ri] - vPad * 2)
+                cellLabels[idx].frame = CGRect(
+                    x: x + hPad, y: y + vPad,
+                    width: max(1, colWidths[ci] - hPad * 2),
+                    height: max(1, rowHeights[ri] - vPad * 2))
                 idx += 1
                 x += colWidths[ci]
             }
             y += rowHeights[ri]
             if ri == 0 {
-                // Haarlinie unter dem Header.
+                // Haarlinie unter dem Header (über die volle Tabellenbreite).
                 let div = viewWithTag(999) ?? {
                     let v = UIView()
                     v.tag = 999
@@ -302,10 +465,15 @@ final class MarkdownTableView: UIView {
                     addSubview(v)
                     return v
                 }()
-                div.frame = CGRect(x: 0, y: y - 0.5, width: width, height: 0.8)
+                div.frame = CGRect(x: 0, y: y - 0.5, width: contentW, height: 0.8)
             }
         }
-        return y + 1
+        let totalH = y + border
+        contentSize = CGSize(width: contentW, height: totalH)
+        contentOffset = CGPoint(
+            x: min(max(0, contentOffset.x), max(0, contentW - width)),
+            y: 0)
+        return totalH
     }
 }
 
@@ -316,7 +484,20 @@ final class MarkdownMessageView: UIView {
     private let markdown: String
     private var lastWidth: CGFloat = 0
     private var laidOutHeight: CGFloat = 0
-    var onOpenLink: ((URL) -> Void)?
+    var onOpenLink: ((URL) -> Void)? {
+        didSet { propagateLinkHandler() }
+    }
+
+    /// V227 (#8): Link-Taps der selektierbaren TextViews ans Host-Fenster melden.
+    private func propagateLinkHandler() {
+        func visit(_ view: UIView) {
+            if let textView = view as? ChatSelectableTextView {
+                textView.onOpenLink = onOpenLink
+            }
+            for sub in view.subviews { visit(sub) }
+        }
+        for sub in subviews { visit(sub) }
+    }
 
     init(markdown: String) {
         self.markdown = markdown
@@ -357,19 +538,33 @@ final class MarkdownMessageView: UIView {
         let maskSide = max(64, diag * 2)
         let mask = CALayer()
         mask.contents = Self.revealGradientImage(size: maskSide).cgImage
+        mask.contentsScale = UIScreen.main.scale
         mask.anchorPoint = .zero
         mask.position = .zero
         mask.bounds = CGRect(x: 0, y: 0, width: maskSide, height: maskSide)
-        layer.mask = mask
-        let start = CGAffineTransform(scaleX: 0.03, y: 0.03)
-        mask.setAffineTransform(start)
+        // V227 (#8): Startzustand OHNE Animation setzen, danach erst im nächsten
+        // Runloop-Durchlauf eine explizite Animation starten. Die alte implizite
+        // CATransaction im selben Aufruf wurde vom Compositor verworfen
+        // (Start/Endzustand im selben Pass) — die Antwort erschien sofort voll.
         CATransaction.begin()
-        CATransaction.setAnimationDuration(0.55)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-        mask.setAffineTransform(.identity)
+        CATransaction.setDisableActions(true)
+        mask.transform = CATransform3DMakeScale(0.03, 0.03, 1)
+        layer.mask = mask
         CATransaction.commit()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-            self?.layer.mask = nil
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.layer.mask === mask else { return }
+            let animation = CABasicAnimation(keyPath: "transform")
+            animation.fromValue = NSValue(caTransform3D: CATransform3DMakeScale(0.03, 0.03, 1))
+            animation.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+            animation.duration = 0.6
+            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animation.fillMode = .both
+            animation.isRemovedOnCompletion = false
+            mask.add(animation, forKey: "goodnotes.chatReveal")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self] in
+            guard let self, self.layer.mask === mask else { return }
+            self.layer.mask = nil
         }
     }
 
@@ -428,7 +623,7 @@ final class MarkdownMessageView: UIView {
                     i += 1
                 }
                 i += 1
-                let l = UILabel()
+                let l = ChatSelectableTextView()
                 l.numberOfLines = 0
                 l.font = UIFont(name: "Menlo", size: 12) ?? UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)
                 l.textColor = UIColor(white: 0.92, alpha: 1)
@@ -450,7 +645,7 @@ final class MarkdownMessageView: UIView {
                     i += 1
                 }
                 if i < lines.count { i += 1 }
-                let l = UILabel()
+                let l = ChatSelectableTextView()
                 l.numberOfLines = 0
                 l.textAlignment = .center
                 l.attributedText = MathTypesetter.render(tex, size: 16, color: baseColor)
@@ -475,11 +670,12 @@ final class MarkdownMessageView: UIView {
                 var text = trimmed.drop(while: { $0 == "#" })
                 if text.hasPrefix(" ") { text = text.dropFirst() }
                 let sizes: [CGFloat] = [19, 16.5, 14.5, 13.5]
-                let l = UILabel()
+                let l = ChatSelectableTextView()
                 l.numberOfLines = 0
-                l.font = UIFont.boldSystemFont(ofSize: sizes[level - 1])
+                let headingFont = UIFont.boldSystemFont(ofSize: sizes[level - 1])
+                l.font = headingFont
                 l.textColor = baseColor
-                l.attributedText = inline(String(text), font: l.font)
+                l.attributedText = inline(String(text), font: headingFont)
                 blocks.append((wrapPad(l, pad: 2), 8))
                 i += 1
                 continue
@@ -489,21 +685,26 @@ final class MarkdownMessageView: UIView {
             if trimmed.hasPrefix("|") && i + 1 < lines.count {
                 let sep = lines[i + 1].trimmingCharacters(in: .whitespaces)
                 if sep.hasPrefix("|") && sep.contains("-") {
-                    func cells(_ s: String) -> [String] {
+                    // V227 (#8): Attributed Strings behalten (Inline-Styles +
+                    // Mathe), statt über `.string` alles platt zu machen.
+                    func cells(_ s: String, isHeader: Bool) -> [NSAttributedString] {
                         var t = s
                         if t.hasPrefix("|") { t = String(t.dropFirst()) }
                         if t.hasSuffix("|") { t = String(t.dropLast()) }
+                        let cellFont = isHeader
+                            ? UIFont.boldSystemFont(ofSize: 12.5)
+                            : UIFont.systemFont(ofSize: 12.5)
                         return t.components(separatedBy: "|").map {
                             parseInline($0.trimmingCharacters(in: .whitespaces),
-                                        font: UIFont.systemFont(ofSize: 12.5),
-                                        color: baseColor).string
+                                        font: cellFont,
+                                        color: baseColor)
                         }
                     }
-                    let headers = cells(line)
-                    var rows: [[String]] = []
+                    let headers = cells(line, isHeader: true)
+                    var rows: [[NSAttributedString]] = []
                     i += 2
                     while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
-                        rows.append(cells(lines[i]))
+                        rows.append(cells(lines[i], isHeader: false))
                         i += 1
                     }
                     let tv = MarkdownTableView(headers: headers, rows: rows, fontSize: 12.5)
@@ -523,7 +724,7 @@ final class MarkdownMessageView: UIView {
                     q.append(body)
                     i += 1
                 }
-                let l = UILabel()
+                let l = ChatSelectableTextView()
                 l.numberOfLines = 0
                 l.font = bodyFont
                 l.textColor = UIColor(white: 1, alpha: 0.78)
@@ -565,7 +766,7 @@ final class MarkdownMessageView: UIView {
                 stack.spacing = 3
                 var usedNumbered = false
                 for it in items {
-                    let row = UILabel()
+                    let row = ChatSelectableTextView()
                     row.numberOfLines = 0
                     row.font = bodyFont
                     row.textColor = baseColor
@@ -584,7 +785,7 @@ final class MarkdownMessageView: UIView {
             }
 
             // Absatz
-            let l = UILabel()
+            let l = ChatSelectableTextView()
             l.numberOfLines = 0
             l.font = bodyFont
             l.textColor = baseColor
@@ -694,13 +895,24 @@ final class MarkdownMessageView: UIView {
                 i = uclose.upperBound
                 continue
             }
-            // Inline-Mathe
-            if c == "$", let close = s.range(of: "$", range: s.index(after: i)..<s.endIndex),
-               close.lowerBound > s.index(after: i) {
-                let tex = slice(s.index(after: i), close.lowerBound)
-                out.append(MathTypesetter.render(tex, size: font.pointSize + 1, color: color))
-                i = close.upperBound
-                continue
+            // Inline-Mathe (`$…$` und `$$…$$` im Fließtext — sonst bleiben
+            // sichtbare Dollar-Reste um die Formel stehen).
+            if c == "$" {
+                let afterFirst = s.index(after: i)
+                if afterFirst < s.endIndex, s[afterFirst] == "$",
+                   let close = s.range(of: "$$", range: s.index(after: afterFirst)..<s.endIndex) {
+                    let tex = slice(s.index(after: afterFirst), close.lowerBound)
+                    out.append(MathTypesetter.render(tex, size: font.pointSize + 1, color: color))
+                    i = close.upperBound
+                    continue
+                }
+                if let close = s.range(of: "$", range: afterFirst..<s.endIndex),
+                   close.lowerBound > afterFirst {
+                    let tex = slice(afterFirst, close.lowerBound)
+                    out.append(MathTypesetter.render(tex, size: font.pointSize + 1, color: color))
+                    i = close.upperBound
+                    continue
+                }
             }
             out.append(NSAttributedString(string: String(c), attributes: [
                 .font: font, .foregroundColor: color
@@ -725,11 +937,11 @@ final class MarkdownMessageView: UIView {
                 let pad = CGFloat(v.tag) / 100.0
                 let innerW = max(20, width - pad * 2)
                 var sz: CGSize
-                if let label = inner as? UILabel {
+                if let label = inner as? UITextView {
                     sz = label.sizeThatFits(CGSize(width: innerW, height: .greatestFiniteMagnitude))
                 } else if let stack = inner as? UIStackView {
                     var total: CGFloat = 0
-                    for case let row as UILabel in stack.arrangedSubviews {
+                    for case let row as UITextView in stack.arrangedSubviews {
                         total += ceil(row.sizeThatFits(
                             CGSize(width: innerW, height: .greatestFiniteMagnitude)).height)
                             + stack.spacing
@@ -745,6 +957,7 @@ final class MarkdownMessageView: UIView {
             v.frame = CGRect(x: 0, y: y, width: width, height: h)
             y += h + spacing
         }
+        propagateLinkHandler()
         laidOutHeight = max(1, y)
     }
 }

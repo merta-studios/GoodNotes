@@ -33,6 +33,12 @@ struct AIKeyRateState {
     var remainingRequestsDay: Double = 0
     var resetDay: Date = .distantPast
 
+    /// Tageslimit erschöpft? (Rest = 0 bei bekanntem Limit)
+    var isDayBlocked: Bool {
+        (limitTokensDay > 0 && remainingTokensDay <= 0)
+            || (limitRequestsDay > 0 && remainingRequestsDay <= 0)
+    }
+
     /// Min-Limit erschöpft? → die Zeit, ab der wieder geschrieben werden darf.
     var minuteBlockedUntil: Date? {
         var until: Date? = nil
@@ -102,6 +108,14 @@ final class AIChatService {
         "Wenn ich etwas nicht verstehe, dann erkläre es mir ausführlicher. " +
         "Die App \"GoodNotes Advanced\" ist ein Fanmade Projekt. Antworte in Markdown."
 
+    /// V227 (#7): In den Einstellungen gepflegte Persönlichkeit (Fallback:
+    /// Standard oben, falls das Feld leer ist).
+    static var effectivePersonality: String {
+        let custom = AIProviderKeyStore.personality
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return custom.isEmpty ? personality : custom
+    }
+
     /// „Synchronisiert/Nicht synchronisiert" (7d) + Zustands-Updates für die UI.
     static let didChangeNotification = Notification.Name("de.mertastudios.goodnotes.aiChatStateChanged")
 
@@ -141,13 +155,56 @@ final class AIChatService {
     var hasProvider: Bool { AIProviderKeyStore.providerRaw == "groq" }
     var hasKeys: Bool { AIProviderKeyStore.keyCount() > 0 }
 
-    /// Min-Limit erschöpft → RAM-Cache + Reset-Zeit (über den AKTIVEN Key).
+    /// V227 (#8): Zustand über ALLE Keys — nicht nur über den aktiven. Die UI ist
+    /// nur dann gesperrt, wenn KEIN Key mehr nutzbar ist (Rotation greift sonst).
+    private func rolledState(for name: String) -> AIKeyRateState {
+        var state = keyStates[name] ?? AIKeyRateState()
+        state.rollDayIfNeeded()
+        return state
+    }
+
+    private var hasUsableKey: Bool {
+        let now = Date()
+        return AIProviderKeyStore.keyNames().contains { name in
+            let state = rolledState(for: name)
+            if let blocked = state.minuteBlockedUntil, blocked > now { return false }
+            if state.isDayBlocked { return false }
+            return true
+        }
+    }
+
+    /// Min-Limit: früheste Reset-Zeit, ab der wieder geschrieben werden kann —
+    /// gilt nur, wenn kein Key nutzbar ist und die Sperre nicht vom Tageslimit kommt.
     var minuteBlockedUntil: Date? {
-        let names = AIProviderKeyStore.keyNames()
-        guard names.indices.contains(activeKeyIndex % max(1, names.count)) else { return nil }
-        var state = keyStates[names[activeKeyIndex % names.count]]
-        state?.rollDayIfNeeded()
-        return state?.minuteBlockedUntil
+        guard !hasUsableKey else { return nil }
+        let now = Date()
+        var earliest: Date?
+        for name in AIProviderKeyStore.keyNames() {
+            let state = rolledState(for: name)
+            guard !state.isDayBlocked,
+                  let blocked = state.minuteBlockedUntil, blocked > now else { continue }
+            earliest = min(earliest ?? blocked, blocked)
+        }
+        return earliest
+    }
+
+    /// Tageslimit erschöpft: früheste Tages-Reset-Zeit (gilt nur, wenn kein Key
+    /// mehr nutzbar ist). Die UI zeigt dann Stunden+Minuten statt eines Countdowns.
+    var dayBlockedUntil: Date? {
+        guard !hasUsableKey else { return nil }
+        let now = Date()
+        var earliest: Date?
+        for name in AIProviderKeyStore.keyNames() {
+            let state = rolledState(for: name)
+            guard state.isDayBlocked, state.resetDay > now else { continue }
+            earliest = min(earliest ?? state.resetDay, state.resetDay)
+        }
+        return earliest
+    }
+
+    /// Ob überhaupt Tages-Limitdaten vorliegen (sonst wäre „100 %" nur geraten).
+    var hasDayLimitData: Bool {
+        keyStates.values.contains { $0.limitTokensDay > 0 || $0.limitRequestsDay > 0 }
     }
 
     /// Tageslimit über ALLE Keys: pro Key das meist-verbrauchte Metrum, summiert.
@@ -203,7 +260,7 @@ final class AIChatService {
             }
             let keyName = pair.name
             let keyValue = pair.value
-            var messages: [AIChatMessage] = [AIChatMessage(role: "system", content: Self.personality)]
+            var messages: [AIChatMessage] = [AIChatMessage(role: "system", content: Self.effectivePersonality)]
             messages.append(contentsOf: history)
             if let err = self.lastErrorContext {
                 messages.append(AIChatMessage(
@@ -363,6 +420,9 @@ final class AIChatService {
             state.rollDayIfNeeded(now: now)
             keyStates[name] = state
             if let blocked = state.minuteBlockedUntil, blocked > now { continue }
+            // V227 (#8): tages-erschöpfte Keys werden ebenfalls übersprungen
+            // (vorher zählten sie als „nutzbar" und der Balken blieb bei 100 %).
+            if state.isDayBlocked { continue }
             guard let value = AIProviderKeyStore.keyValue(named: name) else { continue }
             activeKeyIndex = idx
             return (name, value)
@@ -374,15 +434,37 @@ final class AIChatService {
 
     private func markKeyExhausted(keyName: String, headers: [AnyHashable: Any]) {
         var state = keyStates[keyName] ?? AIKeyRateState()
-        state.remainingTokensMinute = 0
-        state.remainingRequestsMinute = 0
-        if state.resetTokensMinute <= Date() {
-            state.resetTokensMinute = Self.date(
-                fromResetHeader: headers, keys: ["x-ratelimit-reset-tokens-minute"]) ?? Date().addingTimeInterval(60)
-        }
-        if state.resetRequestsMinute <= Date() {
-            state.resetRequestsMinute = Self.date(
-                fromResetHeader: headers, keys: ["x-ratelimit-reset-requests-minute"]) ?? Date().addingTimeInterval(60)
+        let now = Date()
+        // V227 (#8): 429 kann Minuten- ODER Tageslimit sein. Kurze Resets (<= 5 Min)
+        // sperren nur die Minute; lange Resets (Stunden) sind das Tageslimit.
+        let resetCandidates = [
+            Self.date(fromResetHeader: headers, keys: ["x-ratelimit-reset-tokens-minute", "x-ratelimit-reset-tokens"]),
+            Self.date(fromResetHeader: headers, keys: ["x-ratelimit-reset-requests-minute", "x-ratelimit-reset-requests"]),
+            Self.date(fromResetHeader: headers, keys: ["x-ratelimit-reset-tokens-day"]),
+            Self.date(fromResetHeader: headers, keys: ["x-ratelimit-reset-requests-day"])
+        ].compactMap { $0 }
+        let longestReset = resetCandidates.map { $0.timeIntervalSince(now) }.max() ?? 60
+        if longestReset > 300 {
+            if state.limitTokensDay <= 0 { state.limitTokensDay = 1 }
+            if state.limitRequestsDay <= 0 { state.limitRequestsDay = 1 }
+            state.remainingTokensDay = 0
+            state.remainingRequestsDay = 0
+            state.resetDay = now.addingTimeInterval(longestReset)
+        } else {
+            state.remainingTokensMinute = 0
+            state.remainingRequestsMinute = 0
+            if state.resetTokensMinute <= now {
+                state.resetTokensMinute = Self.date(
+                    fromResetHeader: headers,
+                    keys: ["x-ratelimit-reset-tokens-minute", "x-ratelimit-reset-tokens"])
+                    ?? now.addingTimeInterval(60)
+            }
+            if state.resetRequestsMinute <= now {
+                state.resetRequestsMinute = Self.date(
+                    fromResetHeader: headers,
+                    keys: ["x-ratelimit-reset-requests-minute", "x-ratelimit-reset-requests"])
+                    ?? now.addingTimeInterval(60)
+            }
         }
         keyStates[keyName] = state
         notifyChanged()
@@ -391,22 +473,29 @@ final class AIChatService {
     private func updateRateState(keyName: String, headers: [AnyHashable: Any]) {
         var state = keyStates[keyName] ?? AIKeyRateState()
         let now = Date()
-        if let v = Self.double(headers, keys: ["x-ratelimit-limit-tokens-minute"]) {
+        // V227 (#8): Groq liefert die Header oft OHNE „-minute"-Suffix
+        // (`x-ratelimit-limit-tokens` statt `…-tokens-minute`). Vorher wurden
+        // dadurch alle Minuten-Limits nie erkannt (Balken dauerhaft 100,0 %,
+        // kein Countdown, kein Key-Wechsel). Fallback-Namen ergänzt; die
+        // Tages-Header behalten ihr „-day"-Suffix (eindeutig).
+        if let v = Self.double(headers, keys: ["x-ratelimit-limit-tokens-minute", "x-ratelimit-limit-tokens"]) {
             state.limitTokensMinute = v
         }
-        if let v = Self.double(headers, keys: ["x-ratelimit-remaining-tokens-minute"]) {
+        if let v = Self.double(headers, keys: ["x-ratelimit-remaining-tokens-minute", "x-ratelimit-remaining-tokens"]) {
             state.remainingTokensMinute = v
         }
-        if let d = Self.date(fromResetHeader: headers, keys: ["x-ratelimit-reset-tokens-minute"]) {
+        if let d = Self.date(fromResetHeader: headers,
+                             keys: ["x-ratelimit-reset-tokens-minute", "x-ratelimit-reset-tokens"]) {
             state.resetTokensMinute = max(state.resetTokensMinute, d)
         }
-        if let v = Self.double(headers, keys: ["x-ratelimit-limit-requests-minute"]) {
+        if let v = Self.double(headers, keys: ["x-ratelimit-limit-requests-minute", "x-ratelimit-limit-requests"]) {
             state.limitRequestsMinute = v
         }
-        if let v = Self.double(headers, keys: ["x-ratelimit-remaining-requests-minute"]) {
+        if let v = Self.double(headers, keys: ["x-ratelimit-remaining-requests-minute", "x-ratelimit-remaining-requests"]) {
             state.remainingRequestsMinute = v
         }
-        if let d = Self.date(fromResetHeader: headers, keys: ["x-ratelimit-reset-requests-minute"]) {
+        if let d = Self.date(fromResetHeader: headers,
+                             keys: ["x-ratelimit-reset-requests-minute", "x-ratelimit-reset-requests"]) {
             state.resetRequestsMinute = max(state.resetRequestsMinute, d)
         }
         if let v = Self.double(headers, keys: ["x-ratelimit-limit-tokens-day"]) {

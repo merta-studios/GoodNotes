@@ -1506,134 +1506,123 @@ enum TableGeometry {
               let table = strokes[idx].tableData,
               table.canAddColumn else { return nil }
         let curB = table.bounds
-        // V226 (#4c): „die Zeile/Spalte größer machen als die letzte, aber nur bis
-        // zu einer doppelten Größe wie die letzte Spalte" — Inhalte, die nur
-        // TEILWEISE neben der Tabelle liegen (halb überlappend), lassen den neuen
-        // Streifen bis 2× die letzte Spaltenbreite WACHSEN, damit sie komplett
-        // eingefangen werden (Zell-Inhalt via `translatedTableAndCellContents`).
+        // V227 (#5): „… dann klicke ich Plus in der Tabelle, ohne über die Ränder
+        // gezeichnet zu haben, die dort kommen werden. Die Tabelle soll NICHT nach
+        // oben/links rutschen, sondern unten/rechts ein Feld erstellen, das die
+        // Höhe/Breite des letzten Feldes nimmt oder — falls das nicht reicht —
+        // höher/breiter geht über die neuen geschriebenen Sachen."
+        // → Die Tabelle bleibt UNVERSCHOBEN verankert; der neue Streifen wächst
+        //    so weit, bis alles, was in der Wachstumsrichtung an der Kante hängt,
+        //    komplett eingefangen ist (bis zum Seitenrand). Die 2×-Obergrenze von
+        //    V226 fiel; Hindernisse sind jetzt nur noch Inhalte, die den Streifen
+        //    QUER schneiden (über die Tabellenkante hinausragend) — und auch die
+        //    werden eingefangen, sobald der Streifen sie ganz umfasst.
         let minAdd = table.lastColumnWidth
-        let maxAdd = minAdd * 2
         var addW = minAdd
-        let maxStrip = CGRect(x: curB.maxX, y: curB.minY, width: maxAdd, height: curB.height)
-        for ob in outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
-        where ob.intersects(maxStrip) {
-            // Hindernis schneidet den 2×-Streifen: so weit wachsen lassen, dass es
-            // ganz im Streifen landet (Obergrenze 2×), sonst bleibt es Hindernis.
-            let need = ob.maxX - curB.maxX
-            if need > addW { addW = min(maxAdd, need) }
-        }
-        // V225 (#3b): Inhalte, die VOLLSTÄNDIG im neuen Spalten-Streifen liegen,
-        // sind KEINE Hindernisse: die Tabelle wächst darüber, die Striche werden
-        // per `ownedCellGroup` (geometrisch) automatisch Zell-Inhalt der neuen
-        // Spalte. Nur nicht-auffangbare Außen-Inhalte bremsen weiter (Auto-
-        // Rutschen / „Kein Platz"-Meldung wie V224-5).
-        let captureStrip = CGRect(x: curB.maxX, y: curB.minY, width: addW, height: curB.height)
         let obstacles = outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
-            .filter { !captureStrip.contains($0) }
-        var grownCols = table.columnPositions
-        grownCols.append(curB.maxX + addW)
-
-        func fits(_ cols: [CGFloat]) -> Bool {
-            guard let x0 = cols.first, let x1 = cols.last else { return false }
-            guard x0 >= pageMarginNorm - 1e-6, x1 <= 1 - pageMarginNorm + 1e-6 else { return false }
-            let rect = CGRect(x: x0, y: curB.minY, width: x1 - x0, height: curB.height)
-            return !collides(rect, with: obstacles)
-        }
-        func shifted(_ s: CGFloat) -> [CGFloat] { grownCols.map { $0 - s } }
-
-        var finalCols: [CGFloat]?
-        if fits(grownCols) {
-            finalCols = grownCols
-        } else {
-            // Minimalen Linksrutsch suchen, der alles sauber macht (Inhalte ziehen mit).
-            let maxShift = max(0, curB.minX - pageMarginNorm)
-            if maxShift > 1e-6, fits(shifted(maxShift)) {
-                var lo: CGFloat = 0, hi = maxShift
-                for _ in 0..<18 {
-                    let mid = (lo + hi) * 0.5
-                    if fits(shifted(mid)) { hi = mid } else { lo = mid }
-                }
-                finalCols = shifted(hi)
+        // Inhalte, die an der Plus-Kante hängen (überlappend oder direkt anliegend),
+        // ganz einfangen: Streifen wächst bis zu ihrer Außenkante.
+        var grew = true
+        while grew {
+            grew = false
+            let strip = CGRect(x: curB.maxX, y: curB.minY, width: addW, height: curB.height)
+            for ob in obstacles where !strip.contains(ob) && ob.intersects(strip) {
+                let need = ob.maxX - curB.maxX
+                if need > addW + 1e-9 { addW = need; grew = true }
             }
         }
-        guard let newCols = finalCols else { return nil }
+        let maxAdd = max(minAdd, (1 - pageMarginNorm) - curB.maxX)
+        guard addW <= maxAdd + 1e-6 else { return nil }
+        let captureStrip = CGRect(x: curB.maxX, y: curB.minY, width: addW, height: curB.height)
+        let remaining = obstacles.filter { !captureStrip.contains($0) }
+        // Tabelle bleibt verankert (kein Rutsch): Passt der gewachsene Streifen
+        // nicht ins Blatt, ist die Erweiterung unmöglich („Kein Platz"-Meldung).
+        guard curB.maxX + addW <= 1 - pageMarginNorm + 1e-6 else { return nil }
+        guard !collides(CGRect(x: curB.minX, y: curB.minY, width: curB.width + addW, height: curB.height),
+                        with: remaining) else { return nil }
 
-        let newTable = TableData(columnPositions: newCols, rowPositions: table.rowPositions,
+        var grownCols = table.columnPositions
+        grownCols.append(curB.maxX + addW)
+        let newTable = TableData(columnPositions: grownCols, rowPositions: table.rowPositions,
                                  removedDividers: table.removedDividers)
         return translatedTableAndCellContents(strokes: strokes, tableID: tableID,
-                                              from: table, to: newTable)
+                                              from: table, to: newTable,
+                                              appendedStripIsTrailing: true)
     }
 
-    /// Appends 1 row on the bottom edge if `rowCount < 25`. V224 (#5): exakt wie
-    /// `appendColumn` — letzte Zeilenhöhe + Auto-Rutschen nach oben, sonst Meldung.
+    /// Appends 1 row on the bottom edge if `rowCount < 25`. V227 (#5): exakt wie
+    /// `appendColumn` — Tabelle bleibt verankert, der neue Zeilen-Streifen wächst
+    /// über das Geschriebene (mindestens letzte Höhe, nötigenfalls bis zum Rand).
     static func appendRow(tableID: UUID, in strokes: [InkStroke]) -> [InkStroke]? {
         guard let idx = strokes.firstIndex(where: { $0.id == tableID }),
               let table = strokes[idx].tableData,
               table.canAddRow else { return nil }
         let curB = table.bounds
-        // V226 (#4c): wie `appendColumn` — der Zeilen-Streifen wächst bei halb
-        // überlappenden Inhalten bis 2× die letzte Zeilenhöhe, damit sie ganz
-        // eingefangen werden (Zell-Inhalt statt „Kein Platz").
         let minAdd = table.lastRowHeight
-        let maxAdd = minAdd * 2
         var addH = minAdd
-        let maxStrip = CGRect(x: curB.minX, y: curB.maxY, width: curB.width, height: maxAdd)
-        for ob in outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
-        where ob.intersects(maxStrip) {
-            let need = ob.maxY - curB.maxY
-            if need > addH { addH = min(maxAdd, need) }
-        }
-        // V225 (#3b): siehe `appendColumn` — Inhalte im neuen Zeilen-Streifen werden
-        // aufgefangen (Zell-Inhalt) statt die Erweiterung zu blockieren.
-        let captureStrip = CGRect(x: curB.minX, y: curB.maxY, width: curB.width, height: addH)
         let obstacles = outsideObstacleBounds(forTableID: tableID, table: table, in: strokes)
-            .filter { !captureStrip.contains($0) }
-        var grownRows = table.rowPositions
-        grownRows.append(curB.maxY + addH)
-
-        func fits(_ rows: [CGFloat]) -> Bool {
-            guard let y0 = rows.first, let y1 = rows.last else { return false }
-            guard y0 >= pageMarginNorm - 1e-6, y1 <= 1 - pageMarginNorm + 1e-6 else { return false }
-            let rect = CGRect(x: curB.minX, y: y0, width: curB.width, height: y1 - y0)
-            return !collides(rect, with: obstacles)
-        }
-        func shifted(_ s: CGFloat) -> [CGFloat] { grownRows.map { $0 - s } }
-
-        var finalRows: [CGFloat]?
-        if fits(grownRows) {
-            finalRows = grownRows
-        } else {
-            let maxShift = max(0, curB.minY - pageMarginNorm)
-            if maxShift > 1e-6, fits(shifted(maxShift)) {
-                var lo: CGFloat = 0, hi = maxShift
-                for _ in 0..<18 {
-                    let mid = (lo + hi) * 0.5
-                    if fits(shifted(mid)) { hi = mid } else { lo = mid }
-                }
-                finalRows = shifted(hi)
+        var grew = true
+        while grew {
+            grew = false
+            let strip = CGRect(x: curB.minX, y: curB.maxY, width: curB.width, height: addH)
+            for ob in obstacles where !strip.contains(ob) && ob.intersects(strip) {
+                let need = ob.maxY - curB.maxY
+                if need > addH + 1e-9 { addH = need; grew = true }
             }
         }
-        guard let newRows = finalRows else { return nil }
+        guard curB.maxY + addH <= 1 - pageMarginNorm + 1e-6 else { return nil }
+        let captureStrip = CGRect(x: curB.minX, y: curB.maxY, width: curB.width, height: addH)
+        let remaining = obstacles.filter { !captureStrip.contains($0) }
+        guard !collides(CGRect(x: curB.minX, y: curB.minY, width: curB.width, height: curB.height + addH),
+                        with: remaining) else { return nil }
 
-        let newTable = TableData(columnPositions: table.columnPositions, rowPositions: newRows,
+        var grownRows = table.rowPositions
+        grownRows.append(curB.maxY + addH)
+        let newTable = TableData(columnPositions: table.columnPositions, rowPositions: grownRows,
                                  removedDividers: table.removedDividers)
         return translatedTableAndCellContents(strokes: strokes, tableID: tableID,
-                                              from: table, to: newTable)
+                                              from: table, to: newTable,
+                                              appendedStripIsTrailing: true)
     }
 
     /// V224 (#5): reine Tabellen-Übersetzung — das Raster wandert, die Zell-Inhalte
     /// rutschen mit (wie beim Verschieben der Tabelle, `applyTableAndCellShifts`),
     /// Striche auf Linien und anderer Außen-Inhalt bleiben unangetastet.
+    /// V227 (#5): `appendedStripIsTrailing` (Plus-Erweiterung) — zusätzlich Inhalte
+    /// übernehmen, die VOLLSTÄNDIG im neuen (noch nicht existierenden) Streifen
+    /// liegen: Sie wurden „vorbereitend" unter/​neben die Tabelle geschrieben und
+    /// werden jetzt Zell-Inhalt der neuen Zeile/Spalte (ohne Verschiebung).
     private static func translatedTableAndCellContents(strokes: [InkStroke], tableID: UUID,
-                                                       from: TableData, to: TableData) -> [InkStroke] {
+                                                       from: TableData, to: TableData,
+                                                       appendedStripIsTrailing: Bool = false) -> [InkStroke] {
         var result = strokes
+        // Geänderte Positionen (Zeile/Spalte) erkennen.
+        let colsChanged = from.columnPositions.count != to.columnPositions.count
+            || zip(from.columnPositions, to.columnPositions).contains { abs($0 - $1) > 1e-6 }
+        let rowsChanged = from.rowPositions.count != to.rowPositions.count
+            || zip(from.rowPositions, to.rowPositions).contains { abs($0 - $1) > 1e-6 }
+        let oldBounds = from.bounds
+        let newStrip: CGRect
+        if to.columnCount > from.columnCount {
+            newStrip = CGRect(x: oldBounds.maxX, y: from.rowPositions.first ?? oldBounds.minY,
+                              width: (to.columnPositions.last ?? oldBounds.maxX) - oldBounds.maxX,
+                              height: oldBounds.height)
+        } else if to.rowCount > from.rowCount {
+            newStrip = CGRect(x: from.columnPositions.first ?? oldBounds.minX, y: oldBounds.maxY,
+                              width: oldBounds.width,
+                              height: (to.rowPositions.last ?? oldBounds.maxY) - oldBounds.maxY)
+        } else {
+            newStrip = .null
+        }
         for i in result.indices {
             if result[i].id == tableID {
                 result[i].tableData = to
-            } else if isTableCompatible(result[i], excludingTableID: tableID),
-                      let group = ownedCellGroup(of: result[i], in: from),
-                      group.colRange.lowerBound < to.columnCount,
-                      group.rowRange.lowerBound < to.rowCount {
+                continue
+            }
+            guard isTableCompatible(result[i], excludingTableID: tableID) else { continue }
+            if let group = ownedCellGroup(of: result[i], in: from),
+               group.colRange.lowerBound < to.columnCount,
+               group.rowRange.lowerBound < to.rowCount {
                 let dx = to.columnPositions[group.colRange.lowerBound]
                     - from.columnPositions[group.colRange.lowerBound]
                 let dy = to.rowPositions[group.rowRange.lowerBound]
@@ -1641,7 +1630,15 @@ enum TableGeometry {
                 if abs(dx) > 1e-6 || abs(dy) > 1e-6 {
                     result[i] = SelectionGeometry.translated(result[i], dx: dx, dy: dy)
                 }
+            } else if appendedStripIsTrailing, !newStrip.isNull, !newStrip.isEmpty,
+                      let sb = strokeBounds(result[i]),
+                      newStrip.contains(sb) {
+                // V227 (#5): vorbereitend geschriebener Inhalt im neuen Streifen —
+                // er bleibt an Ort und Stelle und ist ab jetzt Zell-Inhalt.
+                continue
             }
+            _ = colsChanged
+            _ = rowsChanged
         }
         return result
     }
