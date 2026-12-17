@@ -1082,11 +1082,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                                                  format: format).image { ctx in
                     // Ausschnitt: auf die Ausgabegröße clippen und das Bild um
                     // den Crop-Ursprung versetzen (kein draw(at:from:) in UIKit-Swift).
-                    ctx.saveGState()
+                    ctx.cgContext.saveGState()
                     ctx.cgContext.clip(to: CGRect(x: 0, y: 0, width: outSide, height: outSide))
                     ctx.cgContext.translateBy(x: -cropRect.minX, y: -cropRect.minY)
                     pageImage.draw(at: .zero)
-                    ctx.restoreGState()
+                    ctx.cgContext.restoreGState()
                     // Treffer-Grün: Box in den Ausschnitt abbilden (Y gespiegelt).
                     let hx = (hitRect.minX * pageImage.size.width - originX) / cropW * outSide
                     let hw = max(4, hitRect.width * pageImage.size.width / cropW * outSide)
