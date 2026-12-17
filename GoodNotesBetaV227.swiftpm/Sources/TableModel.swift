@@ -56,21 +56,33 @@ struct TableData: Codable, Equatable {
     var columnPositions: [CGFloat]
     var rowPositions: [CGFloat]
     var removedDividers: [TableRemovedDivider] = []
+    /// Tabellenkopf entfernt: Die obere und die linke Linie des ersten Feldes
+    /// (oben links) sind nicht gezeichnet; die Ecken rechts neben der oberen
+    /// Linie und unter der linken Linie sind abgerundet. Nur bei ≥2 Zeilen und
+    /// ≥2 Spalten sinnvoll — entfernt automatisch, sobald eine Dimension auf 1
+    /// schrumpft (der Kopf wird dann wieder sichtbar „eingehängt").
+    var headerRemoved: Bool = false
     /// Transient UI preview divider dimmed while a combine-cell popover is open (never persisted).
     var dimmedDivider: TableRemovedDivider? = nil
+    /// Transient: Tabellenkopf-Linien während der Entfernen-Bestätigung gedimmt (nie persistiert).
+    var dimmedHeaderLines: Bool = false
 
     private enum CodingKeys: String, CodingKey {
-        case columnPositions, rowPositions, removedDividers
+        case columnPositions, rowPositions, removedDividers, headerRemoved
     }
 
     init(columnPositions: [CGFloat],
          rowPositions: [CGFloat],
          removedDividers: [TableRemovedDivider] = [],
-         dimmedDivider: TableRemovedDivider? = nil) {
+         headerRemoved: Bool = false,
+         dimmedDivider: TableRemovedDivider? = nil,
+         dimmedHeaderLines: Bool = false) {
         self.columnPositions = columnPositions
         self.rowPositions = rowPositions
         self.removedDividers = removedDividers
+        self.headerRemoved = headerRemoved
         self.dimmedDivider = dimmedDivider
+        self.dimmedHeaderLines = dimmedHeaderLines
     }
 
     init(from decoder: Decoder) throws {
@@ -78,7 +90,14 @@ struct TableData: Codable, Equatable {
         columnPositions = (try? c.decode([CGFloat].self, forKey: .columnPositions)) ?? [0, 1]
         rowPositions = (try? c.decode([CGFloat].self, forKey: .rowPositions)) ?? [0, 1]
         removedDividers = (try? c.decodeIfPresent([TableRemovedDivider].self, forKey: .removedDividers)) ?? []
+        headerRemoved = (try? c.decodeIfPresent(Bool.self, forKey: .headerRemoved)) ?? false
         dimmedDivider = nil
+        dimmedHeaderLines = false
+    }
+
+    /// Effektiver Kopf-Zustand: nur bei mindestens 2 Zeilen UND 2 Spalten aktiv.
+    var isHeaderRemoved: Bool {
+        headerRemoved && rowCount >= 2 && columnCount >= 2
     }
 
     var columnCount: Int { max(0, columnPositions.count - 1) }
@@ -297,7 +316,9 @@ struct TableData: Codable, Equatable {
             columnPositions: columnPositions.map { $0 + dx },
             rowPositions: rowPositions.map { $0 + dy },
             removedDividers: removedDividers,
-            dimmedDivider: dimmedDivider
+            headerRemoved: headerRemoved,
+            dimmedDivider: dimmedDivider,
+            dimmedHeaderLines: dimmedHeaderLines
         )
     }
 }
@@ -640,15 +661,35 @@ enum TableGeometry {
         }
 
         // 1. 4 Straight Outer Edges (shortened by corner radii)
-        appendLine(CGPoint(x: xMin + rx, y: yMin), CGPoint(x: xMax - rx, y: yMin)) // Top
-        appendLine(CGPoint(x: xMin + rx, y: yMax), CGPoint(x: xMax - rx, y: yMax)) // Bottom
-        appendLine(CGPoint(x: xMin, y: yMin + ry), CGPoint(x: xMin, y: yMax - ry)) // Left
-        appendLine(CGPoint(x: xMax, y: yMin + ry), CGPoint(x: xMax, y: yMax - ry)) // Right
+        if table.isHeaderRemoved {
+            // Kopf entfernt: oberer/Linker Rand des ersten Feldes fehlen; die
+            // Innenkanten der Aussparung (rechts neben der oberen Linie und
+            // unter der linken Linie) werden als Linien + Kurven ergänzt.
+            let xC1 = table.columnPositions[1]
+            let yR1 = table.rowPositions[1]
+            appendLine(CGPoint(x: xC1 + rx, y: yMin), CGPoint(x: xMax - rx, y: yMin)) // Top (ab 2. Spalte)
+            appendLine(CGPoint(x: xMin + rx, y: yMax), CGPoint(x: xMax - rx, y: yMax)) // Bottom
+            appendLine(CGPoint(x: xMin, y: yR1 + ry), CGPoint(x: xMin, y: yMax - ry)) // Left (ab 2. Zeile)
+            appendLine(CGPoint(x: xMax, y: yMin + ry), CGPoint(x: xMax, y: yMax - ry)) // Right
+            appendLine(CGPoint(x: xMin + rx, y: yR1), CGPoint(x: xC1 - rx, y: yR1)) // Innenkante unter linker Linie
+            appendLine(CGPoint(x: xC1, y: yMin + ry), CGPoint(x: xC1, y: yR1 - ry)) // Innenkante rechts neben oberer Linie
+            appendCornerCurve(start: CGPoint(x: xC1, y: yMin + ry),
+                              corner: CGPoint(x: xC1, y: yMin),
+                              end: CGPoint(x: xC1 + rx, y: yMin)) // Ecke rechts neben oberer Linie
+            appendCornerCurve(start: CGPoint(x: xC1 - rx, y: yR1),
+                              corner: CGPoint(x: xC1, y: yR1),
+                              end: CGPoint(x: xC1, y: yR1 - ry)) // Innenecke der Aussparung
+            appendCornerCurve(start: CGPoint(x: xMin, y: yR1 + ry),
+                              corner: CGPoint(x: xMin, y: yR1),
+                              end: CGPoint(x: xMin + rx, y: yR1)) // Ecke unter linker Linie
+        } else {
+            appendLine(CGPoint(x: xMin + rx, y: yMin), CGPoint(x: xMax - rx, y: yMin)) // Top
+            appendLine(CGPoint(x: xMin + rx, y: yMax), CGPoint(x: xMax - rx, y: yMax)) // Bottom
+            appendLine(CGPoint(x: xMin, y: yMin + ry), CGPoint(x: xMin, y: yMax - ry)) // Left
+            appendLine(CGPoint(x: xMax, y: yMin + ry), CGPoint(x: xMax, y: yMax - ry)) // Right
+        }
 
         // 2. 4 Rounded Outer Corners as Quadratic Bézier Curves
-        appendCornerCurve(start: CGPoint(x: xMin, y: yMin + ry),
-                          corner: CGPoint(x: xMin, y: yMin),
-                          end: CGPoint(x: xMin + rx, y: yMin)) // Top-Left
         appendCornerCurve(start: CGPoint(x: xMax - rx, y: yMin),
                           corner: CGPoint(x: xMax, y: yMin),
                           end: CGPoint(x: xMax, y: yMin + ry)) // Top-Right
@@ -658,6 +699,11 @@ enum TableGeometry {
         appendCornerCurve(start: CGPoint(x: xMin + rx, y: yMax),
                           corner: CGPoint(x: xMin, y: yMax),
                           end: CGPoint(x: xMin, y: yMax - ry)) // Bottom-Left
+        if !table.isHeaderRemoved {
+            appendCornerCurve(start: CGPoint(x: xMin, y: yMin + ry),
+                              corner: CGPoint(x: xMin, y: yMin),
+                              end: CGPoint(x: xMin + rx, y: yMin)) // Top-Left
+        }
 
         // 3. All Visible Interior Horizontal Dividers
         if table.rowCount > 1 {
@@ -724,8 +770,38 @@ enum TableGeometry {
 
         // 1. Rounded outer border rectangle (only when not drawing a single isolated divider)
         if divider == nil {
-            let rounded = UIBezierPath(roundedRect: outerRect, cornerRadius: cr)
-            path.addPath(rounded.cgPath)
+            if (table.isHeaderRemoved || table.dimmedHeaderLines) &&
+               table.rowCount >= 2 && table.columnCount >= 2 {
+                // Tabellenkopf entfernt (oder Vorschau darauf): Die obere und
+                // linke Linie des ERSTEN Feldes fehlen; die Ecken rechts neben
+                // der oberen Linie und unter der linken Linie sind abgerundet.
+                // Die Border läuft als geschlossene Schleife um die Aussparung.
+                let xC1 = frame.minX + table.columnPositions[1] * frame.width
+                let yR1 = frame.minY + table.rowPositions[1] * frame.height
+                path.move(to: CGPoint(x: xC1 + cr, y: yMin))
+                path.addLine(to: CGPoint(x: xMax - cr, y: yMin))
+                path.addQuadCurve(to: CGPoint(x: xMax, y: yMin + cr),
+                                  control: CGPoint(x: xMax, y: yMin))
+                path.addLine(to: CGPoint(x: xMax, y: yMax - cr))
+                path.addQuadCurve(to: CGPoint(x: xMax - cr, y: yMax),
+                                  control: CGPoint(x: xMax, y: yMax))
+                path.addLine(to: CGPoint(x: xMin + cr, y: yMax))
+                path.addQuadCurve(to: CGPoint(x: xMin, y: yMax - cr),
+                                  control: CGPoint(x: xMin, y: yMax))
+                path.addLine(to: CGPoint(x: xMin, y: yR1 + cr))
+                path.addQuadCurve(to: CGPoint(x: xMin + cr, y: yR1),
+                                  control: CGPoint(x: xMin, y: yR1))
+                path.addLine(to: CGPoint(x: xC1 - cr, y: yR1))
+                path.addQuadCurve(to: CGPoint(x: xC1, y: yR1 - cr),
+                                  control: CGPoint(x: xC1, y: yR1))
+                path.addLine(to: CGPoint(x: xC1, y: yMin + cr))
+                path.addQuadCurve(to: CGPoint(x: xC1 + cr, y: yMin),
+                                  control: CGPoint(x: xC1, y: yMin))
+                path.closeSubpath()
+            } else {
+                let rounded = UIBezierPath(roundedRect: outerRect, cornerRadius: cr)
+                path.addPath(rounded.cgPath)
+            }
         }
 
         // 2. Interior horizontal dividers (1 ..< rowCount)
@@ -810,7 +886,61 @@ enum TableGeometry {
             ctx.addPath(dimPath)
             ctx.strokePath()
         }
+        if table.dimmedHeaderLines && !table.isHeaderRemoved {
+            // Vorschau beim Entfernen-Bestätigungsfenster: obere + linke Linie
+            // des ersten Feldes werden mit Transparenz markiert.
+            ctx.setStrokeColor(baseColor.withAlphaComponent(0.30).cgColor)
+            ctx.addPath(headerLinePath(for: table, in: frame))
+            ctx.strokePath()
+        }
         ctx.restoreGState()
+    }
+
+    /// Die beiden Kopf-Linien (oben + links) des ersten Feldes als Pfad —
+    /// für die gedimmte Vorschau beim Bestätigungsfenster.
+    static func headerLinePath(for table: TableData, in frame: CGRect) -> CGPath {
+        let path = CGMutablePath()
+        guard table.rowCount >= 2, table.columnCount >= 2,
+              let xMinN = table.columnPositions.first, let yMinN = table.rowPositions.first else {
+            return path
+        }
+        let xMin = frame.minX + xMinN * frame.width
+        let yMin = frame.minY + yMinN * frame.height
+        let x1 = frame.minX + table.columnPositions[1] * frame.width
+        let y1 = frame.minY + table.rowPositions[1] * frame.height
+        path.move(to: CGPoint(x: xMin, y: yMin))
+        path.addLine(to: CGPoint(x: x1, y: yMin))
+        path.move(to: CGPoint(x: xMin, y: yMin))
+        path.addLine(to: CGPoint(x: xMin, y: y1))
+        return path
+    }
+
+    /// Hit-tests obere+linke Linie des ERSTEN Feldes (für „Tabellenkopf
+    /// entfernen"). Greift nur bei ≥2 Zeilen und ≥2 Spalten und nur solange
+    /// der Kopf noch sichtbar ist. Liefert einen Popover-Ankerpunkt.
+    static func hitTestHeaderLines(screenPoint: CGPoint,
+                                   table: TableData,
+                                   pageFrame: CGRect,
+                                   tolerancePt: CGFloat = 16.0) -> CGPoint? {
+        guard table.rowCount >= 2, table.columnCount >= 2, !table.isHeaderRemoved,
+              let xMinN = table.columnPositions.first, let yMinN = table.rowPositions.first else {
+            return nil
+        }
+        let xMin = pageFrame.minX + xMinN * pageFrame.width
+        let yMin = pageFrame.minY + yMinN * pageFrame.height
+        let x1 = pageFrame.minX + table.columnPositions[1] * pageFrame.width
+        let y1 = pageFrame.minY + table.rowPositions[1] * pageFrame.height
+        // Obere Linie des ersten Feldes.
+        if abs(screenPoint.y - yMin) <= tolerancePt,
+           screenPoint.x >= xMin - tolerancePt, screenPoint.x <= x1 + tolerancePt {
+            return CGPoint(x: min(x1, max(xMin, screenPoint.x)), y: yMin)
+        }
+        // Linke Linie des ersten Feldes.
+        if abs(screenPoint.x - xMin) <= tolerancePt,
+           screenPoint.y >= yMin - tolerancePt, screenPoint.y <= y1 + tolerancePt {
+            return CGPoint(x: xMin, y: min(y1, max(yMin, screenPoint.y)))
+        }
+        return nil
     }
 
     /// Hit-tests whether a screen point lies directly on any outer or visible interior line of `table`.
@@ -834,7 +964,17 @@ enum TableGeometry {
         for r in 0...table.rowCount {
             let y = pageFrame.minY + table.rowPositions[r] * pageFrame.height
             guard abs(screenPoint.y - y) <= tolerancePt else { continue }
-            if r == 0 || r == table.rowCount { return true }
+            if r == 0 {
+                if table.isHeaderRemoved {
+                    // Obere Linie des ersten Feldes ist entfernt — nur die
+                    // sichtbare Fortsetzung ab der zweiten Spalte zählt.
+                    let x1 = pageFrame.minX + table.columnPositions[1] * pageFrame.width
+                    if screenPoint.x >= x1 - tolerancePt { return true }
+                    continue
+                }
+                return true
+            }
+            if r == table.rowCount { return true }
             for c in 0..<table.columnCount {
                 if table.isDividerRemoved(TableRemovedDivider(axis: .horizontal, lineIndex: r, spanIndex: c)) { continue }
                 let x0 = pageFrame.minX + table.columnPositions[c] * pageFrame.width
@@ -845,7 +985,17 @@ enum TableGeometry {
         for c in 0...table.columnCount {
             let x = pageFrame.minX + table.columnPositions[c] * pageFrame.width
             guard abs(screenPoint.x - x) <= tolerancePt else { continue }
-            if c == 0 || c == table.columnCount { return true }
+            if c == 0 {
+                if table.isHeaderRemoved {
+                    // Linke Linie des ersten Feldes ist entfernt — nur die
+                    // sichtbare Fortsetzung ab der zweiten Zeile zählt.
+                    let y1 = pageFrame.minY + table.rowPositions[1] * pageFrame.height
+                    if screenPoint.y >= y1 - tolerancePt { return true }
+                    continue
+                }
+                return true
+            }
+            if c == table.columnCount { return true }
             for r in 0..<table.rowCount {
                 if table.isDividerRemoved(TableRemovedDivider(axis: .vertical, lineIndex: c, spanIndex: r)) { continue }
                 let y0 = pageFrame.minY + table.rowPositions[r] * pageFrame.height
@@ -1242,7 +1392,8 @@ enum TableGeometry {
         let newCols = initT.columnPositions.map { validRect.minX + ($0 - initB.minX) * scaleX }
         let newRows = initT.rowPositions.map { validRect.minY + ($0 - initB.minY) * scaleY }
         let newTable = TableData(columnPositions: newCols, rowPositions: newRows,
-                                 removedDividers: initT.removedDividers)
+                                 removedDividers: initT.removedDividers,
+                                 headerRemoved: initT.headerRemoved)
         let newWidthMM: Double
         if scalesThickness {
             let uniformScale = Double(sqrt(max(0.01, scaleX * scaleY)))
@@ -1291,7 +1442,8 @@ enum TableGeometry {
                 var cols = initT.columnPositions
                 for i in c...initT.columnCount { cols[i] += delta }
                 return TableData(columnPositions: cols, rowPositions: initT.rowPositions,
-                                 removedDividers: initT.removedDividers)
+                                 removedDividers: initT.removedDividers,
+                                 headerRemoved: initT.headerRemoved)
             }
 
             // Clamp expansion cleanly against outside obstacles!
@@ -1357,7 +1509,8 @@ enum TableGeometry {
                 var rows = initT.rowPositions
                 for i in r...initT.rowCount { rows[i] += delta }
                 return TableData(columnPositions: initT.columnPositions, rowPositions: rows,
-                                 removedDividers: initT.removedDividers)
+                                 removedDividers: initT.removedDividers,
+                                 headerRemoved: initT.headerRemoved)
             }
 
             var finalDelta = desiredDelta
@@ -1544,7 +1697,8 @@ enum TableGeometry {
         var grownCols = table.columnPositions
         grownCols.append(curB.maxX + addW)
         let newTable = TableData(columnPositions: grownCols, rowPositions: table.rowPositions,
-                                 removedDividers: table.removedDividers)
+                                 removedDividers: table.removedDividers,
+                                 headerRemoved: table.headerRemoved)
         return translatedTableAndCellContents(strokes: strokes, tableID: tableID,
                                               from: table, to: newTable,
                                               appendedStripIsTrailing: true)
@@ -1579,7 +1733,8 @@ enum TableGeometry {
         var grownRows = table.rowPositions
         grownRows.append(curB.maxY + addH)
         let newTable = TableData(columnPositions: table.columnPositions, rowPositions: grownRows,
-                                 removedDividers: table.removedDividers)
+                                 removedDividers: table.removedDividers,
+                                 headerRemoved: table.headerRemoved)
         return translatedTableAndCellContents(strokes: strokes, tableID: tableID,
                                               from: table, to: newTable,
                                               appendedStripIsTrailing: true)
@@ -1654,8 +1809,15 @@ enum TableGeometry {
             if i == colIndex + 1 { continue }
             newCols.append(i > colIndex + 1 ? initT.columnPositions[i] - removedW : initT.columnPositions[i])
         }
-        let newTable = TableData(columnPositions: newCols, rowPositions: initT.rowPositions,
-                                 removedDividers: initT.removingColumn(at: colIndex))
+        var newTable = TableData(columnPositions: newCols, rowPositions: initT.rowPositions,
+                                 removedDividers: initT.removingColumn(at: colIndex),
+                                 headerRemoved: initT.headerRemoved)
+        // Kopf-Auto-Restore: Bleibt nur noch EINE Spalte übrig, wird der
+        // entfernte Tabellenkopf automatisch wieder sichtbar eingehängt —
+        // die Tabelle sieht dann aus wie eine ganz normale 1-spaltige Tabelle.
+        if newTable.columnCount < 2 || newTable.rowCount < 2 {
+            newTable.headerRemoved = false
+        }
 
         var result: [InkStroke] = []
         result.reserveCapacity(session.initialStrokes.count)
@@ -1692,8 +1854,14 @@ enum TableGeometry {
             if i == rowIndex + 1 { continue }
             newRows.append(i > rowIndex + 1 ? initT.rowPositions[i] - removedH : initT.rowPositions[i])
         }
-        let newTable = TableData(columnPositions: initT.columnPositions, rowPositions: newRows,
-                                 removedDividers: initT.removingRow(at: rowIndex))
+        var newTable = TableData(columnPositions: initT.columnPositions, rowPositions: newRows,
+                                 removedDividers: initT.removingRow(at: rowIndex),
+                                 headerRemoved: initT.headerRemoved)
+        // Kopf-Auto-Restore: Bleibt nur noch EINE Zeile übrig, wird der
+        // entfernte Tabellenkopf automatisch wieder sichtbar eingehängt.
+        if newTable.columnCount < 2 || newTable.rowCount < 2 {
+            newTable.headerRemoved = false
+        }
 
         var result: [InkStroke] = []
         result.reserveCapacity(session.initialStrokes.count)

@@ -1138,6 +1138,100 @@ enum TextBoxGeometry {
         ])
     }
 
+    // MARK: - Wirkliche Textfläche (Glyphen) für Lasso-/Tap-Treffer
+
+    private static let glyphCacheLock = NSLock()
+    private static var glyphCache: [UUID: (data: TextBoxData, boxCorners: [CGPoint], corners: [CGPoint]?)] = [:]
+
+    /// Ecken der WIRKLICH gerenderten Glyphen (Zeilen-Used-Rects) in normierten
+    /// Seitenkoordinaten — IMMER an der Textfläche gemessen, unabhängig vom
+    /// (größeren) Box-Feld/Rahmen. `nil`, wenn kein sichtbarer Text vorhanden ist.
+    /// Das sichtbare Feld bleibt unverändert; nur Treffer (Lasso-Umkreisung und
+    /// Anklicken) zählen ausschließlich diese Fläche.
+    static func glyphBoundsCornersNormalized(of stroke: InkStroke) -> [CGPoint]? {
+        guard stroke.isText, let data = stroke.textData,
+              !data.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let boxCorners = corners(of: stroke)
+        glyphCacheLock.lock()
+        if let hit = glyphCache[stroke.id], hit.data == data, hit.boxCorners == boxCorners {
+            let cached = hit.corners
+            glyphCacheLock.unlock()
+            return cached
+        }
+        glyphCacheLock.unlock()
+        let measured = measureGlyphCorners(stroke: stroke, data: data)
+        glyphCacheLock.lock()
+        if glyphCache.count > 64 { glyphCache.removeAll(keepingCapacity: false) }
+        glyphCache[stroke.id] = (data, boxCorners, measured)
+        glyphCacheLock.unlock()
+        return measured
+    }
+
+    private static func measureGlyphCorners(stroke: InkStroke, data: TextBoxData) -> [CGPoint]? {
+        let refBox = referenceBox(of: stroke)
+        let inset = uniformInsetRef(for: data.formatting)
+        let innerW = max(2, refBox.widthRef - inset * 2)
+        let sampleText = data.text.hasSuffix("\n") ? data.text + " " : data.text
+        let multi = isMultiLine(data: data, innerWidthRef: innerW)
+        let attr = data.attributedString(scale: 1.0, textOverride: sampleText, applyLineSpacing: multi)
+
+        let storage = NSTextStorage(attributedString: attr)
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: innerW, height: 10_000))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+
+        var usedMinX = innerW
+        var usedMaxX: CGFloat = 0
+        var usedMinY: CGFloat = 10_000
+        var usedMaxY: CGFloat = 0
+        var foundLine = false
+        let glyphRange = manager.glyphRange(for: container)
+        manager.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, _, _ in
+            guard usedRect.width > 0.1 || usedRect.height > 0.1 else { return }
+            foundLine = true
+            usedMinX = min(usedMinX, usedRect.minX)
+            usedMaxX = max(usedMaxX, usedRect.maxX)
+            usedMinY = min(usedMinY, usedRect.minY)
+            usedMaxY = max(usedMaxY, usedRect.maxY)
+        }
+        guard foundLine, usedMaxX > usedMinX, usedMaxY > usedMinY else { return nil }
+
+        let pad: CGFloat = 3.0
+        let lx0 = -refBox.widthRef * 0.5 + inset + max(0, usedMinX - pad)
+        let lx1 = -refBox.widthRef * 0.5 + inset + min(innerW, usedMaxX + pad)
+        let ly0 = -refBox.heightRef * 0.5 + inset + max(0, usedMinY - pad)
+        let ly1 = -refBox.heightRef * 0.5 + inset + min(max(2, refBox.heightRef - inset * 2), usedMaxY + pad)
+
+        let aspect = InkGeometry.pageAspect
+        let refH = referenceWidth * aspect
+        let ux = cos(refBox.angle), uy = sin(refBox.angle)
+        let vx = -sin(refBox.angle), vy = cos(refBox.angle)
+        func normPt(_ lx: CGFloat, _ ly: CGFloat) -> CGPoint {
+            CGPoint(
+                x: (refBox.centerRef.x + ux * lx + vx * ly) / referenceWidth,
+                y: (refBox.centerRef.y + uy * lx + vy * ly) / refH
+            )
+        }
+        return [
+            normPt(lx0, ly0), normPt(lx1, ly0),
+            normPt(lx1, ly1), normPt(lx0, ly1)
+        ]
+    }
+
+    /// True, wenn `point` (normiert) wirklich auf dem gerenderten Text liegt —
+    /// nicht nur irgendwo im (deutlich größeren) Feld der Textbox. Leere Boxen
+    /// ohne sichtbaren Text bleiben über ihr Feld treffbar (Fallback), damit sie
+    /// nicht unantastbar werden.
+    static func hitsActualText(at point: CGPoint, stroke: InkStroke) -> Bool {
+        guard let glyphCorners = glyphBoundsCornersNormalized(of: stroke) else {
+            return SelectionGeometry.contains(point, polygon: corners(of: stroke))
+        }
+        return SelectionGeometry.contains(point, polygon: glyphCorners)
+    }
+
     private static func boundingRect(of pts: [CGPoint]) -> CGRect {
         guard let first = pts.first else {
             return CGRect(x: 0.30, y: 0.30, width: 0.33, height: 0.08)

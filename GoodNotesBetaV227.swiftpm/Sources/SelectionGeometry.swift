@@ -208,7 +208,8 @@ enum SelectionGeometry {
         let target = CGPoint(x: point.x, y: point.y * aspect)
         if stroke.isNote { return StickyNoteGeometry.contains(point, note: stroke) }
         if stroke.isImage { return contains(point, polygon: ImageGeometry.corners(of: stroke)) }
-        if stroke.isText { return contains(point, polygon: TextBoxGeometry.corners(of: stroke)) }
+        // Treffer nur auf der wirklichen Glyphenfläche (nicht Feldrand).
+        if stroke.isText { return TextBoxGeometry.hitsActualText(at: point, stroke: stroke) }
         let isRoundedHighlighter = stroke.tool == .highlighter && stroke.appearance.kind == "rounded"
         let halfW = paintedHalfWidth(for: stroke)
         if isRoundedHighlighter {
@@ -429,13 +430,23 @@ enum SelectionGeometry {
                 if containsCenter(CGPoint(x: box.midX, y: box.midY)) { return stroke.id }
             }
             if stroke.isImage || stroke.isText {
-                let corners = stroke.isText ? TextBoxGeometry.corners(of: stroke) : ImageGeometry.corners(of: stroke)
+                // Textboxen zählen NUR über ihre wirkliche Textfläche: Das Lasso
+                // muss den gerenderten Text treffen (Text-Mitte/corner darin, ein
+                // Lasso-Punkt auf dem Text oder eine kreuzende Kante) — das große
+                // (unsichtbare) Feld der Box allein genügt nie. Visuell bleibt das
+                // Feld unverändert. Bilder bleiben rahmenbasiert.
+                let corners = stroke.isText
+                    ? (TextBoxGeometry.glyphBoundsCornersNormalized(of: stroke)
+                        ?? TextBoxGeometry.corners(of: stroke))
+                    : ImageGeometry.corners(of: stroke)
                 let center = CGPoint(
                     x: corners.reduce(0) { $0 + $1.x } / CGFloat(max(1, corners.count)),
                     y: corners.reduce(0) { $0 + $1.y } / CGFloat(max(1, corners.count))
                 )
                 if containsCenter(center) || corners.contains(where: containsCenter) ||
-                   (polygon.first.map { contains($0, polygon: corners) } ?? false) {
+                   (stroke.isText
+                        ? polygon.contains { contains($0, polygon: corners) }
+                        : (polygon.first.map { contains($0, polygon: corners) } ?? false)) {
                     return stroke.id
                 }
                 // Also select image if the lasso crosses any edge of the image frame.
@@ -561,7 +572,9 @@ enum SelectionGeometry {
             if stroke.isImage && contains(point, polygon: ImageGeometry.corners(of: stroke)) {
                 return stroke.id
             }
-            if stroke.isText && contains(point, polygon: TextBoxGeometry.corners(of: stroke)) {
+            // Anklicken zählt nur bei echtem Text-Treffer auf der Glyphenfläche
+            // (Feldrand allein genügt nicht — das Feld bleibt visuell gleich).
+            if stroke.isText && TextBoxGeometry.hitsActualText(at: point, stroke: stroke) {
                 return stroke.id
             }
             if stroke.appearance.fillOpacity >= 0.1 && containsShapeInterior(point, stroke: stroke) {
