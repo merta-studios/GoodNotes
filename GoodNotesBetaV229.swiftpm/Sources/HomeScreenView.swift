@@ -735,20 +735,26 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
         }
 
         currentFolderID = resolvedID
-        // V228 (#8a): Scroll-Position vor dem Umbau merken — schrumpft der
-        // Inhalt (weniger Items im Zielordner), klemmt die ScrollView den
-        // Offset hart auf das neue Maximum (sichtbarer Sprung). Wir stellen
-        // die alte Position (am neuen Limit gekappt) wieder her und animieren
-        // sie unten sanft auf 0 — der Inhalt rutscht weich nach oben statt
-        // zu springen. Der Press-Snapshot deckt die Bühne währenddessen ab.
+        // V229 (#7): Scroll-Position vor dem Umbau merken UND die alte
+        // Inhaltshöhe. Schrumpft der Inhalt (Ordner mit weniger Inhalt),
+        // würde die ScrollView den Offset beim Umbau HART auf das neue
+        // Maximum klemmen (sichtbarer Sprung). Statt den gekappten Wert
+        // zurückzusetzen (V228 — sprang trotzdem), bekommt die ScrollView
+        // einen temporären unteren Inset in Höhe des Höhenverlusts: Der
+        // alte Offset bleibt gültig, NICHTS springt, und der Inhalt rutscht
+        // danach weich (eigene Animation) an den Anfang. Am Ende wird der
+        // Inset bei Offset 0 folgenlos entfernt.
         let startOffsetY = scrollView.contentOffset.y
+        let oldContentHeight = scrollView.contentSize.height
         syncFolderCells(animated: false, forceRecreate: true)
         setNeedsLayout()
         layoutIfNeeded()
-        let maxOffsetY = max(0, scrollView.contentSize.height - scrollView.bounds.height)
-        let clampedStartY = min(startOffsetY, maxOffsetY)
-        if abs(scrollView.contentOffset.y - clampedStartY) > 0.5 {
-            scrollView.contentOffset = CGPoint(x: 0, y: clampedStartY)
+        let deficit = max(0, oldContentHeight - scrollView.contentSize.height)
+        scrollView.contentInset.bottom = deficit
+        // Offset bleibt unverändert gültig (Inset hält ihn) — kein Setzen,
+        // kein Sprung. Nur falls er trotzdem geklemmt wurde, zurückstellen.
+        if abs(scrollView.contentOffset.y - startOffsetY) > 0.5 {
+            scrollView.contentOffset = CGPoint(x: 0, y: startOffsetY)
         }
 
         // V190 (#9): Full-width horizontal slide all the way across when opening/closing folders.
@@ -762,14 +768,27 @@ final class HomeScreenView: UIView, UIScrollViewDelegate {
                        options: [.beginFromCurrentState, .curveEaseInOut]) {
             self.folderStageView.transform = .identity
             pressSnapshot?.transform = CGAffineTransform(translationX: -shift, y: 0)
-            // V228 (#8a): gleichzeitig weich an den Anfang rutschen.
-            self.scrollView.contentOffset = .zero
         } completion: { _ in
             pressSnapshot?.removeFromSuperview()
             self.folderStageView.transform = .identity
             self.folderStageView.alpha = 1.0
             self.isNavigatingFolder = false
             self.backButton.isUserInteractionEnabled = true
+        }
+        // V229 (#7): SEPARAT weich an den Anfang rutschen (eigene Kurve,
+        // etwas ruhiger als der Horizontalslide) — der Inhalt gleitet
+        // hoch statt zu springen. Danach den temporären Inset entfernen.
+        if startOffsetY > 0.5 || deficit > 0 {
+            UIView.animate(withDuration: 0.45, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+                self.scrollView.contentOffset = .zero
+            } completion: { _ in
+                UIView.performWithoutAnimation {
+                    self.scrollView.contentInset.bottom = 0
+                }
+            }
+        } else {
+            scrollView.contentInset.bottom = 0
         }
     }
 

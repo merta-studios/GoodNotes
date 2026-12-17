@@ -16,8 +16,7 @@ final class GlobePaddedHitButton: UIButton {
 }
 
 final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDelegate,
-    UITextViewDelegate, PHPickerViewControllerDelegate, WKNavigationDelegate,
-    UIContextMenuInteractionDelegate {
+    UITextViewDelegate, PHPickerViewControllerDelegate, WKNavigationDelegate {
 
     static let defaultSize = CGSize(width: 360, height: 300)
     private static let minSize = CGSize(width: 220, height: 170)
@@ -90,10 +89,22 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private let chatSendButton = UIButton(type: .system)
     private let chatAttachmentsBar = UIView()
     private let chatSidebarView = UIView()
-    private let chatSidebarTitle = UILabel()
     private var chatSidebarVisible = false
     /// V219 (#5): ✕ in der Seitenleiste (garantierter Close-Weg).
     private let chatSidebarCloseButton = UIButton(type: .system)
+    // V229 (#4): Vollständiges Chat-System in der Seitenleiste — alles eckig.
+    // ⬆ „Neuer Chat" (Plus), Trennlinie, „Ältere Chats", Scroll-Frame mit den
+    // gespeicherten Verläufen, ⬇ fixierter Einstellungen-Knopf (außerhalb des
+    // Scroll-Bereichs, der Scroll-Frame wird an ihn geklippt).
+    private let chatSidebarNewButton = UIButton(type: .system)
+    private let chatSidebarDivider = UIView()
+    private let chatSidebarSectionTitle = UILabel()
+    private let chatSidebarScroll = UIScrollView()
+    private let chatSidebarSettingsButton = UIButton(type: .system)
+    /// Angezeigte Chat-Zeilen (parallel zu `AIChatStore.chats`).
+    private var chatSidebarRows: [UIButton] = []
+    /// Aktuell geladener Chat (persistiert im `AIChatStore`).
+    private var activeChatID: UUID?
     // V218 (#9): Sidebar-Dim (rechts abgedunkelt + nicht benutzbar, nur Resize + ✕).
     private let chatSidebarDim = UIView()
     // V218 (#9): Web — Link-Zeile ausblendbar (Pfeil hoch) + Pfeil runter mittig oben.
@@ -578,13 +589,56 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatSidebarView.transform = CGAffineTransform(translationX: -28, y: 0)
         chatSidebarView.isUserInteractionEnabled = false
         detailView.addSubview(chatSidebarView)
-        // V223 (#8): „diese Chatverläufe einfach nicht speichern" — es gibt bewusst
-        // KEINE Persistenz für Gespräche (weder UserDefaults noch Dateien); die Liste
-        // bleibt für diese Sitzung im Speicher.
-        chatSidebarTitle.text = "Chats:"
-        chatSidebarTitle.font = AppTheme.futuraDemi(15)
-        chatSidebarTitle.textColor = UIColor.white.withAlphaComponent(0.85)
-        chatSidebarView.addSubview(chatSidebarTitle)
+        // V229 (#4): Vollständiges Chat-System — ALLE Elemente eckig (kein
+        // Radius), Felder etwas heller als das Sidebar-Grau; beim Hovern/
+        // Drücken noch grauer. Oben „Neuer Chat" (Plus), Trennlinie, Titel
+        // „Ältere Chats", Scroll-Frame mit den gespeicherten Verläufen
+        // (`AIChatStore`), unten fixiert der Einstellungen-Knopf.
+        func sidebarButton(_ btn: UIButton, title: String, symbol: String?) {
+            btn.layer.cornerRadius = 0
+            btn.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+            btn.tintColor = UIColor.white.withAlphaComponent(0.92)
+            btn.setTitleColor(UIColor.white.withAlphaComponent(0.92), for: .normal)
+            btn.setTitleColor(UIColor.white, for: .highlighted)
+            // Gedrückt/Hover: noch grauer (1×1-Bild als Hintergrund).
+            let pressedBG = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1))
+                .image { ctx in
+                    UIColor.white.withAlphaComponent(0.30).setFill()
+                    ctx.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+                }
+            btn.setBackgroundImage(pressedBG, for: .highlighted)
+            if let symbol {
+                btn.setImage(UIImage(systemName: symbol,
+                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)),
+                             for: .normal)
+            }
+            btn.titleLabel?.font = AppTheme.futuraDemi(14)
+            btn.contentHorizontalAlignment = .left
+            btn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+            btn.titleEdgeInsets = UIEdgeInsets(top: 0, left: symbol == nil ? 0 : 8, bottom: 0, right: 0)
+        }
+        sidebarButton(chatSidebarNewButton, title: "Neuer Chat", symbol: "plus")
+        chatSidebarNewButton.setTitle("Neuer Chat", for: .normal)
+        chatSidebarNewButton.addTarget(self, action: #selector(chatSidebarNewChatTapped), for: .touchUpInside)
+        chatSidebarView.addSubview(chatSidebarNewButton)
+
+        chatSidebarDivider.backgroundColor = UIColor.white.withAlphaComponent(0.18)
+        chatSidebarView.addSubview(chatSidebarDivider)
+
+        chatSidebarSectionTitle.text = "Ältere Chats"
+        chatSidebarSectionTitle.font = AppTheme.futuraDemi(13)
+        chatSidebarSectionTitle.textColor = UIColor.white.withAlphaComponent(0.55)
+        chatSidebarView.addSubview(chatSidebarSectionTitle)
+
+        chatSidebarScroll.backgroundColor = .clear
+        chatSidebarScroll.alwaysBounceVertical = true
+        chatSidebarScroll.showsVerticalScrollIndicator = true
+        chatSidebarView.addSubview(chatSidebarScroll)
+
+        sidebarButton(chatSidebarSettingsButton, title: "Einstellungen", symbol: "gearshape")
+        chatSidebarSettingsButton.setTitle("Einstellungen", for: .normal)
+        chatSidebarSettingsButton.addTarget(self, action: #selector(chatSidebarSettingsTapped), for: .touchUpInside)
+        chatSidebarView.addSubview(chatSidebarSettingsButton)
 
         // ✕ oben rechts — quadratisch, weiß-transparenter Klick-Hintergrund, KEIN Glass.
         closeButton.setTitle("✕", for: .normal)
@@ -931,7 +985,23 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             // Layouts mitten in der Animation. bounds/center sind transform-sicher.
             chatSidebarView.bounds = CGRect(x: 0, y: 0, width: sbW, height: h)
             chatSidebarView.center = CGPoint(x: sbW * 0.5, y: h * 0.5)
-            chatSidebarTitle.frame = CGRect(x: 46, y: 8, width: sbW - 46 - 14, height: 30)
+            // V229 (#4): Neuer-Chat-Knopf oben, Trennlinie, „Ältere Chats",
+            // Scroll-Frame (bis zum Einstellungen-Bereich geklippt), unten
+            // fixiert der Einstellungen-Knopf außerhalb des Scrolls.
+            let sbPad: CGFloat = 10
+            chatSidebarNewButton.frame = CGRect(x: sbPad, y: 48,
+                                                width: max(60, sbW - sbPad * 2), height: 40)
+            chatSidebarDivider.frame = CGRect(x: sbPad, y: 96,
+                                              width: max(40, sbW - sbPad * 2), height: 0.6)
+            chatSidebarSectionTitle.frame = CGRect(x: sbPad + 2, y: 104,
+                                                   width: max(60, sbW - sbPad * 2 - 4), height: 20)
+            let settingsH: CGFloat = 40
+            let settingsY = max(130, h - settingsH - 10)
+            chatSidebarScroll.frame = CGRect(x: 0, y: 132, width: sbW,
+                                             height: max(1, settingsY - 132))
+            chatSidebarSettingsButton.frame = CGRect(x: sbPad, y: settingsY,
+                                                     width: max(60, sbW - sbPad * 2), height: settingsH)
+            layoutChatSidebarRows()
             // V221 (#6): „Seitenleiste offen → Menü bleibt, KEIN ✕ (Pfeil-zurück regelt)"
             // — das ✕ der Seitenleiste entfällt; der Hamburger bleibt sichtbar und
             // bedienbar (liegt ÜBER der Seitenleiste), der Zurück-Knopf schließt sie.
@@ -1393,6 +1463,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         layoutIfNeeded()
         appendChatMessage(role: "user", text: text, images: sentImages)
         chatHistory.append(AIChatMessage(role: "user", content: text, images: imageData))
+        // V229 (#4): Verlauf sofort persistieren (nichts geht verloren).
+        saveCurrentChat()
         refreshChatChrome()
         // V225 (#6i): 3 animierte Punkte + Status-Text an der KI-Position.
         showTypingIndicator()
@@ -1403,6 +1475,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             switch outcome {
             case .success(let answer):
                 self.chatHistory.append(AIChatMessage(role: "assistant", content: answer))
+                self.saveCurrentChat()
                 // V226 (#7e/#8): Markdown GERENDERT + „magischer" Kreis-Reveal
                 // (kein Typewriter mehr).
                 self.appendAIAnswer(answer)
@@ -1416,6 +1489,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 self.chatHistory.append(AIChatMessage(
                     role: "system",
                     content: "Hinweis: Die letzte Antwort konnte nicht erstellt werden. Fehlermeldung: \(error)"))
+                self.saveCurrentChat()
                 var displayError = error
                 if let blocked = service.minuteBlockedUntil, blocked > Date() {
                     // V228 (#5i): Minutenlimit im Eintrag ausdrücklich nennen.
@@ -1460,7 +1534,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         }
         chatHistoryScroll.addSubview(container)
         chatMessageViews.append((container, label, role, imageViews, nil))
-        installChatMessageMenu(on: container)
         layoutChatMessages()
         // V226 (#7a): „sobald ich meine Nachricht absende, soll sie so weit
         // hochrücken, dass sie ganz oben ist, also dass man sie auch sieht" —
@@ -1520,7 +1593,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         container.addSubview(label)
         chatHistoryScroll.addSubview(container)
         chatMessageViews.append((container, label, "error", [iconView], nil))
-        installChatMessageMenu(on: container)
         layoutChatMessages()
         gentlyScrollChatHistory(toContentY: container.frame.minY)
     }
@@ -1538,7 +1610,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         container.addSubview(mdView)
         chatHistoryScroll.addSubview(container)
         chatMessageViews.append((container, nil, "assistant", [], mdView))
-        installChatMessageMenu(on: container)
         layoutChatMessages()
         layoutIfNeeded()
         // V228 (#5b): Nach Ankunft NICHT springen — von der aktuellen Position
@@ -1555,76 +1626,12 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         layoutChatMessages()
     }
 
-    // MARK: - V228 (#5d): Nachrichten markieren/kopieren über den ganzen Verlauf
-
-    /// Hängt Kontextmenü + Lange-drücken-Auswahl an eine Nachrichten-Bubble.
-    /// Vorher musste der Text EXAKT getroffen werden (die Bubble-Padding-Fläche
-    /// war tot) — jetzt markiert ein langes Drücken IRGENDWO auf der Nachricht
-    /// den ganzen Nachrichtentext; das Kontextmenü bietet zusätzlich
-    /// „Nachricht kopieren" und „Gesamten Verlauf kopieren" an.
-    private func installChatMessageMenu(on container: UIView) {
-        let interaction = UIContextMenuInteraction(delegate: self)
-        container.addInteraction(interaction)
-        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(chatMessageLongPressed(_:)))
-        longPress.minimumPressDuration = 0.35
-        longPress.cancelsTouchesInView = false
-        container.addGestureRecognizer(longPress)
-    }
-
-    @objc private func chatMessageLongPressed(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began, let container = gesture.view,
-              let entry = chatMessageViews.first(where: { $0.container === container }),
-              let label = entry.label else { return }
-        label.becomeFirstResponder()
-        label.selectedRange = NSRange(location: 0, length: label.attributedText.length)
-    }
-
-    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
-                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        guard let container = interaction.view,
-              let entry = chatMessageViews.first(where: { $0.container === container }) else { return nil }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            guard let self else { return UIMenu(children: []) }
-            var actions: [UIMenuElement] = []
-            if let label = entry.label {
-                actions.append(UIAction(title: "Nachricht markieren",
-                                        image: UIImage(systemName: "textformat")) { _ in
-                    label.becomeFirstResponder()
-                    label.selectedRange = NSRange(location: 0, length: label.attributedText.length)
-                })
-                actions.append(UIAction(title: "Nachricht kopieren",
-                                        image: UIImage(systemName: "doc.on.doc")) { _ in
-                    UIPasteboard.general.string = label.attributedText.string
-                })
-            } else if let md = entry.markdown {
-                actions.append(UIAction(title: "Nachricht kopieren",
-                                        image: UIImage(systemName: "doc.on.doc")) { _ in
-                    UIPasteboard.general.string = md.plainTextForCopy
-                })
-            }
-            actions.append(UIAction(title: "Gesamten Verlauf kopieren",
-                                    image: UIImage(systemName: "doc.on.doc.fill")) { [weak self] _ in
-                self?.copyEntireChatHistoryToPasteboard()
-            })
-            return UIMenu(title: "", children: actions)
-        }
-    }
-
-    /// Baut den kompletten sichtbaren Verlauf als Text zusammen (für
-    /// „Gesamten Verlauf kopieren" — Nachrichten übergreifend markieren ist
-    /// in getrennten TextViews systemseitig nicht möglich).
-    private func copyEntireChatHistoryToPasteboard() {
-        var parts: [String] = []
-        for entry in chatMessageViews {
-            if let label = entry.label {
-                let prefix = entry.role == "user" ? "Du: " : ""
-                parts.append(prefix + label.attributedText.string)
-            } else if let md = entry.markdown {
-                parts.append("KI: " + md.plainTextForCopy)
-            }
-        }
-        UIPasteboard.general.string = parts.joined(separator: "\n\n")
-    }
+    // MARK: - V229 (#4): Freie Textmarkierung im Chatverlauf
+    //
+    // KEIN Long-Press-Aktionsmenü mehr („Nachricht markieren" ist entfernt).
+    // Die Nachrichten-TextViews (`ChatSelectableTextView`, blauer Tint) sind
+    // frei selektierbar: Der Nutzer markiert mit dem blauen Cursor selbst,
+    // was er kopieren will — im gesamten Verlauf, ohne Aktionsmenü.
 
     // V228 (#5i): Der mittlere Fehler-Frame (`showChatError`) ist entfernt —
     // Fehler stehen nur noch als Eintrag im Chatverlauf (weiß + Warnsymbol).
@@ -1710,8 +1717,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 let h = ceil(size.height) + 18 + thumbsH
                 entry.container.frame = CGRect(x: scrollW - 8 - bubbleW, y: y,
                                                width: bubbleW, height: h)
-                // „max. abgerundet" — volle Kapsel-Rundung.
-                entry.container.layer.cornerRadius = h / 2
+                // V229 (#4): Normale, moderate Rundung wie einzeilige Blasen —
+                // KEINE Kapsel-Rundung (h/2 wirkte bei mehrzeiligen
+                // Nachrichten extrem stark abgerundet).
+                entry.container.layer.cornerRadius = 12
                 label.frame = CGRect(x: 12, y: 9 + thumbsH,
                                      width: bubbleW - 24, height: h - 18 - thumbsH)
                 var tx: CGFloat = 12
@@ -1934,7 +1943,261 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // Sidebar verschwindet er komplett. Schließen = NUR der Zurück-Knopf.
         guard !chatSidebarVisible else { return }
         chatSidebarVisible = true
+        // V229 (#4): Liste aus dem Store neu aufbauen (inkl. Markierung).
+        refreshChatSidebarRows()
         applyChatSidebarState(animated: true)
+    }
+
+    // MARK: - V229 (#4): Chat-System der Seitenleiste
+
+    /// Nächster ViewController in der Responder-Kette (für Apple-Dialoge).
+    private func owningViewController() -> UIViewController? {
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let vc = current as? UIViewController { return vc }
+            responder = current.next
+        }
+        return window?.rootViewController
+    }
+
+    /// Baut die Zeilen aus dem `AIChatStore` neu (Reihenfolge: zuletzt benutzt
+    /// oben). Der aktive Chat ist grau markiert und nicht erneut anklickbar.
+    private func refreshChatSidebarRows() {
+        AIChatStore.shared.loadIfNeeded()
+        for row in chatSidebarRows { row.removeFromSuperview() }
+        chatSidebarRows.removeAll()
+        for stored in AIChatStore.shared.chats {
+            let row = UIButton(type: .system)
+            row.layer.cornerRadius = 0 // alles eckig
+            row.setTitle(stored.title, for: .normal)
+            row.titleLabel?.font = AppTheme.futuraMedium(13.5)
+            row.titleLabel?.lineBreakMode = .byTruncatingTail
+            row.contentHorizontalAlignment = .left
+            row.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+            row.tag = chatSidebarRows.count
+            row.accessibilityIdentifier = stored.id.uuidString
+            let isActive = stored.id == activeChatID
+            row.backgroundColor = UIColor.white.withAlphaComponent(isActive ? 0.30 : 0.16)
+            row.setTitleColor(UIColor.white.withAlphaComponent(isActive ? 1 : 0.92), for: .normal)
+            row.setTitleColor(.white, for: .highlighted)
+            let pressedBG = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1))
+                .image { ctx in
+                    UIColor.white.withAlphaComponent(0.30).setFill()
+                    ctx.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+                }
+            row.setBackgroundImage(pressedBG, for: .highlighted)
+            // Aktiver Chat: bereits gewählt — kein erneuter Tap möglich.
+            row.isEnabled = !isActive
+            row.addTarget(self, action: #selector(chatSidebarRowTapped(_:)), for: .touchUpInside)
+            let longPress = UILongPressGestureRecognizer(
+                target: self, action: #selector(chatSidebarRowLongPressed(_:)))
+            longPress.minimumPressDuration = 0.45
+            row.addGestureRecognizer(longPress)
+            chatSidebarScroll.addSubview(row)
+            chatSidebarRows.append(row)
+        }
+        layoutChatSidebarRows()
+    }
+
+    private func layoutChatSidebarRows() {
+        let rowH: CGFloat = 38
+        let gap: CGFloat = 6
+        let pad: CGFloat = 10
+        let w = max(60, chatSidebarScroll.bounds.width - pad * 2)
+        var y: CGFloat = 6
+        for row in chatSidebarRows {
+            row.frame = CGRect(x: pad, y: y, width: w, height: rowH)
+            y += rowH + gap
+        }
+        chatSidebarScroll.contentSize = CGSize(
+            width: chatSidebarScroll.bounds.width, height: max(1, y + 4))
+    }
+
+    @objc private func chatSidebarRowTapped(_ sender: UIButton) {
+        guard let idStr = sender.accessibilityIdentifier,
+              let id = UUID(uuidString: idStr),
+              let stored = AIChatStore.shared.chat(withID: id) else { return }
+        // V229 (#4): anderen Verlauf laden und Sidebar schließen.
+        loadStoredChat(stored)
+        closeChatSidebar(animated: true)
+    }
+
+    @objc private func chatSidebarNewChatTapped() {
+        // V229 (#4): Seitenleiste schließen + neuen (leeren) Chat beginnen.
+        // Der Store-Eintrag entsteht beim ersten Senden (`ensureActiveChat`).
+        startNewChat()
+        closeChatSidebar(animated: true)
+    }
+
+    @objc private func chatSidebarSettingsTapped() {
+        // V229 (#4): Einstellungen-Knopf unten → KI-Anbieter-Einstellungen.
+        closeChatSidebar(animated: true)
+        onOpenAISettings?()
+    }
+
+    /// Leert den Verlauf und beginnt einen neuen Chat.
+    private func startNewChat() {
+        activeChatID = nil
+        chatHistory = []
+        for entry in chatMessageViews {
+            entry.container.removeFromSuperview()
+        }
+        chatMessageViews.removeAll()
+        chatInputTextView.text = ""
+        chatInputH = 30
+        chatAttachments.removeAll()
+        refreshChatAttachments()
+        hideTypingIndicator()
+        layoutChatMessages()
+        chatHistoryScroll.setContentOffset(.zero, animated: false)
+        refreshChatChrome()
+    }
+
+    /// Stellt sicher, dass ein Store-Eintrag für den aktuellen Chat existiert.
+    private func ensureActiveChat() {
+        if activeChatID == nil || AIChatStore.shared.chat(withID: activeChatID!) == nil {
+            let created = AIChatStore.shared.createChat()
+            activeChatID = created.id
+        }
+    }
+
+    /// Persistiert den aktuellen Verlauf (nach Senden/Antwort/Fehler).
+    private func saveCurrentChat() {
+        ensureActiveChat()
+        guard let id = activeChatID else { return }
+        AIChatStore.shared.update(id: id, messages: chatHistory)
+    }
+
+    /// Baut einen gespeicherten Verlauf in der Ansicht neu auf.
+    private func loadStoredChat(_ stored: StoredAIChat) {
+        activeChatID = stored.id
+        chatHistory = stored.messages
+        for entry in chatMessageViews {
+            entry.container.removeFromSuperview()
+        }
+        chatMessageViews.removeAll()
+        for message in stored.messages {
+            switch message.role {
+            case "user":
+                let container = UIView()
+                container.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+                container.layer.cornerCurve = .continuous
+                let label = ChatSelectableTextView()
+                label.font = UIFont.systemFont(ofSize: 13.5)
+                label.textColor = .white
+                label.text = message.content
+                container.addSubview(label)
+                var imageViews: [UIImageView] = []
+                for data in message.images {
+                    guard let img = UIImage(data: data) else { continue }
+                    let iv = UIImageView(image: img)
+                    iv.contentMode = .scaleAspectFill
+                    iv.clipsToBounds = true
+                    iv.layer.cornerRadius = 8
+                    container.addSubview(iv)
+                    imageViews.append(iv)
+                }
+                chatHistoryScroll.addSubview(container)
+                chatMessageViews.append((container, label, "user", imageViews, nil))
+            case "assistant":
+                let container = UIView()
+                container.backgroundColor = .clear
+                container.layer.cornerRadius = 10
+                container.layer.cornerCurve = .continuous
+                let mdView = MarkdownMessageView(markdown: message.content)
+                container.addSubview(mdView)
+                chatHistoryScroll.addSubview(container)
+                chatMessageViews.append((container, nil, "assistant", [], mdView))
+            default:
+                // System-Hinweise (z. B. Fehler-Kontext) bleiben nur im
+                // Service-Verlauf, ohne eigene Anzeige-Zeile.
+                break
+            }
+        }
+        layoutChatMessages()
+        // Ans Ende des Verlaufs (jüngste Nachrichten zuerst sichtbar).
+        let maxY = max(0, chatHistoryScroll.contentSize.height - chatHistoryScroll.bounds.height)
+        chatHistoryScroll.setContentOffset(CGPoint(x: 0, y: maxY), animated: false)
+        refreshChatChrome()
+    }
+
+    @objc private func chatSidebarRowLongPressed(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began, let row = gesture.view as? UIButton,
+              let idStr = row.accessibilityIdentifier,
+              let id = UUID(uuidString: idStr),
+              let stored = AIChatStore.shared.chat(withID: id),
+              let host = owningViewController() else { return }
+        // Apple-Aktionsblatt über dem Chatfenster (kein Fensterwechsel).
+        let sheet = UIAlertController(title: stored.title, message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Umbenennen", style: .default) { [weak self] _ in
+            self?.renameChat(id: id, currentTitle: stored.title, host: host)
+        })
+        sheet.addAction(UIAlertAction(title: "Löschen", style: .destructive) { [weak self] _ in
+            self?.confirmDeleteChat(id: id, title: stored.title, host: host)
+        })
+        sheet.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = row
+        sheet.popoverPresentationController?.sourceRect = row.bounds
+        host.present(sheet, animated: true)
+    }
+
+    /// Umbenennen per Apple-Texteingabefenster.
+    private func renameChat(id: UUID, currentTitle: String, host: UIViewController) {
+        let alert = UIAlertController(title: "Chat umbenennen", message: nil, preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = currentTitle
+            field.placeholder = "Name"
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Speichern", style: .default) { [weak self] _ in
+            guard let self, let text = alert.textFields?.first?.text else { return }
+            AIChatStore.shared.rename(id: id, title: text)
+            self.refreshChatSidebarRows()
+        })
+        host.present(alert, animated: true)
+    }
+
+    /// Löschen mit Apple-Bestätigung; das Löschen selbst ist animiert.
+    private func confirmDeleteChat(id: UUID, title: String, host: UIViewController) {
+        let alert = UIAlertController(
+            title: "Chat löschen?",
+            message: "„\(title)\" wird endgültig gelöscht.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Löschen", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            let wasActive = id == self.activeChatID
+            if wasActive {
+                // Aktiver Chat gelöscht → frisch beginnen (Anzeige leeren).
+                self.startNewChat()
+            }
+            self.animateDeleteChatRow(id: id)
+            AIChatStore.shared.delete(id: id)
+        })
+        host.present(alert, animated: true)
+    }
+
+    /// Animiertes Entfernen der Zeile aus der Liste (schrumpfen + nachrücken).
+    private func animateDeleteChatRow(id: UUID) {
+        guard let row = chatSidebarRows.first(where: { $0.accessibilityIdentifier == id.uuidString }) else {
+            refreshChatSidebarRows()
+            return
+        }
+        let rowH = row.bounds.height
+        chatSidebarRows.removeAll { $0 === row }
+        UIView.animate(withDuration: 0.3, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseInOut]) {
+            row.alpha = 0
+            row.frame = CGRect(x: row.frame.origin.x, y: row.frame.origin.y,
+                               width: row.frame.width, height: 0)
+            for other in self.chatSidebarRows where other.frame.minY > row.frame.minY {
+                other.frame.origin.y -= rowH + 6
+            }
+        } completion: { _ in
+            row.removeFromSuperview()
+            self.layoutChatSidebarRows()
+        }
     }
 
     @objc private func chatSidebarCloseTapped() {
@@ -2035,6 +2298,15 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatDailyBarBack.isHidden = !isChat
         if !isChat {
             chatRateLabel.isHidden = true
+        }
+        // V229 (#4): Frische Fenster-Instanz (App-Neustart) → den zuletzt
+        // benutzten gespeicherten Verlauf laden, statt leer zu starten.
+        if isChat, chatHistory.isEmpty, chatMessageViews.isEmpty, activeChatID == nil {
+            AIChatStore.shared.loadIfNeeded()
+            if let latest = AIChatStore.shared.chats.first {
+                loadStoredChat(latest)
+                chatHelpLabel.isHidden = !chatMessageViews.isEmpty
+            }
         }
         refreshChatChrome()
         if !isVideo {

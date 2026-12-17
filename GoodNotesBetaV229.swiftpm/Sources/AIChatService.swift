@@ -6,17 +6,132 @@ import Foundation
 // („Min-Limit erschöpft → RAM-Cache + Reset-Zeit"), Tageslimit-Summe über alle
 // Keys (pro Key das meist-verbrauchte Metrum) und Neustart-Neuer-Tag-Check.
 // Harte Regeln aus dem Auftrag:
-//  * Chatverläufe werden NICHT gespeichert (kein UserDefaults, kein File).
+//  * V229 (#4): Chatverläufe werden auf Nutzer-Wunsch PERSISTIERT
+//    (`AIChatStore`, eine JSON-Datei) — mit Titel, Umbenennen/Löschen in der
+//    Chat-Seitenleiste und „Alle Chatverläufe löschen" in den Einstellungen.
 //  * V226 (#7f): Bilder werden JETZT gesendet (Groq-Vision-Modell, base64).
 //  * V226 (#7e): Antworten werden als Markdown GERICHERT.
 
 /// Eine Chat-Nachricht im OpenAI-kompatiblen Format.
-struct AIChatMessage {
+struct AIChatMessage: Codable {
     let role: String // "system" | "user" | "assistant"
     let content: String
     /// V226 (#7f): optionale Bildanhänge (JPEG-Daten) — werden als
     /// `image_url`-data-URLs an das Vision-Modell gesendet.
     var images: [Data] = []
+}
+
+/// V229 (#4): Ein gespeicherter Chatverlauf der Seitenleiste.
+struct StoredAIChat: Codable {
+    var id: UUID
+    var title: String
+    var messages: [AIChatMessage]
+    var createdAt: Date
+    var updatedAt: Date
+}
+
+/// V229 (#4): Persistenz aller Chatverläufe (Datei `goodnotes-ai-chats.json`
+/// im Documents-Verzeichnis). Die Seitenleiste des KI-Chats liest/schreibt
+/// hierüber; Löschen/Umbenennen/„Alle löschen" laufen ebenfalls hierüber.
+final class AIChatStore {
+    static let shared = AIChatStore()
+    static let didChangeNotification =
+        Notification.Name("de.mertastudios.goodnotes.aiChatsChanged")
+
+    private(set) var chats: [StoredAIChat] = []
+    private var loaded = false
+
+    private var fileURL: URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("goodnotes-ai-chats.json")
+    }
+
+    func loadIfNeeded() {
+        guard !loaded else { return }
+        loaded = true
+        guard let fileURL, let data = try? Data(contentsOf: fileURL) else { return }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let decoded = try? decoder.decode([StoredAIChat].self, from: data) {
+            chats = decoded.sorted { $0.updatedAt > $1.updatedAt }
+        }
+    }
+
+    func chat(withID id: UUID) -> StoredAIChat? {
+        loadIfNeeded()
+        return chats.first { $0.id == id }
+    }
+
+    /// Legt einen neuen, leeren Chat an (Titel „Neuer Chat") und gibt ihn zurück.
+    @discardableResult
+    func createChat() -> StoredAIChat {
+        loadIfNeeded()
+        let now = Date()
+        let chat = StoredAIChat(id: UUID(), title: "Neuer Chat", messages: [],
+                                createdAt: now, updatedAt: now)
+        chats.insert(chat, at: 0)
+        save()
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        return chat
+    }
+
+    /// Schreibt den aktuellen Nachrichtenstand (Titel wird aus der ersten
+    /// Nutzer-Nachricht abgeleitet, solange er noch der Standard ist).
+    func update(id: UUID, messages: [AIChatMessage]) {
+        loadIfNeeded()
+        guard let idx = chats.firstIndex(where: { $0.id == id }) else { return }
+        chats[idx].messages = messages
+        chats[idx].updatedAt = Date()
+        if chats[idx].title == "Neuer Chat",
+           let firstUser = messages.first(where: { $0.role == "user" }) {
+            let trimmed = firstUser.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                chats[idx].title = String(trimmed.prefix(42))
+            }
+        }
+        chats.sort { $0.updatedAt > $1.updatedAt }
+        save()
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+
+    func rename(id: UUID, title: String) {
+        loadIfNeeded()
+        guard let idx = chats.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        chats[idx].title = trimmed.isEmpty ? "Neuer Chat" : trimmed
+        chats[idx].updatedAt = Date()
+        chats.sort { $0.updatedAt > $1.updatedAt }
+        save()
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+
+    func delete(id: UUID) {
+        loadIfNeeded()
+        chats.removeAll { $0.id == id }
+        if chats.isEmpty {
+            // Datei entfernen, damit kein leerer Stand zurückbleibt.
+            if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
+        } else {
+            save()
+        }
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+
+    func deleteAll() {
+        loadIfNeeded()
+        chats = []
+        if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+
+    private func save() {
+        guard let fileURL else { return }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(chats) else { return }
+        try? data.write(to: fileURL, options: [.atomic])
+    }
 }
 
 /// Die vier Rate-Limits eines Keys (aus den Groq-Response-Headern).
@@ -107,6 +222,11 @@ final class AIChatService {
         "Du bist ein Schulassistent. Antworte einfach und kurz. " +
         "Wenn ich etwas nicht verstehe, dann erkläre es mir ausführlicher. " +
         "Die App \"GoodNotes Advanced\" ist ein Fanmade Projekt. Antworte in Markdown."
+
+    /// V229 (#4): FESTER, unveränderbarer System-Prompt — wird in den
+    /// Einstellungen nur angezeigt (klein, neben der Personalität) und immer
+    /// als erste System-Nachricht gesendet.
+    static let systemPrompt = "Antworte in Markdown."
 
     /// V227 (#7): In den Einstellungen gepflegte Persönlichkeit (Fallback:
     /// Standard oben, falls das Feld leer ist).
@@ -260,7 +380,9 @@ final class AIChatService {
             }
             let keyName = pair.name
             let keyValue = pair.value
-            var messages: [AIChatMessage] = [AIChatMessage(role: "system", content: Self.effectivePersonality)]
+            // V229 (#4): FESTER System-Prompt zuerst, dann die Personalität.
+            var messages: [AIChatMessage] = [AIChatMessage(role: "system", content: Self.systemPrompt),
+                                             AIChatMessage(role: "system", content: Self.effectivePersonality)]
             messages.append(contentsOf: history)
             if let err = self.lastErrorContext {
                 messages.append(AIChatMessage(

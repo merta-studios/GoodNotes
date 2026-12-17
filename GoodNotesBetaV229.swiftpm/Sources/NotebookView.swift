@@ -209,6 +209,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let localBubble = penBubble.convert(point, from: self)
             return penBubble.hitTest(localBubble, with: event) ?? penBubble
         }
+        // V229 (#1): Die Lasso-Bar liegt ÜBER dem Modal-Fenster (Z-Order) und
+        // muss ihre Touches bekommen — sonst schluckt das Modal-Routing
+        // unten jeden Tap auf der Bar weg.
+        if !selectionBar.isHidden, selectionBar.alpha > 0.01,
+           selectionBar.frame.contains(point), activeModalOverlay != nil {
+            let localBar = selectionBar.convert(point, from: self)
+            return selectionBar.hitTest(localBar, with: event) ?? selectionBar
+        }
         // V219 (#8/#10): MODAL-ROUTING WIEDER DA (V218 entfernte es — und die alte
         // V103-Zeile `hasActiveModalWindow -> nil` DARUNTER tötete dann JEDES
         // Modal-Fenster komplett: „im Einstellungen-Fenster geht gar nichts mehr",
@@ -7875,10 +7883,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // V105 (#12): Keep `selectionOverlay` visible during 2-finger pan/zoom so the Lasso
         // contour/box tracks `pageFrame` smoothly at 120 Hz without disappearing or flickering!
-        // V228 (#1): While a modal window (Settings & Co.) is presented, the overlay must
-        // stay hidden — it ghosted through the dimmed backdrop behind the settings card.
-        // `updateFingerScrollViewTouchPolicy()` restores it once the modal is gone.
-        let visible = (lassoPoints.count >= 2 || !selectedIDs.isEmpty) && activeModalOverlay == nil
+        // V229 (#1): Auch bei offenem Modal-Fenster sichtbar — die Z-Order
+        // (`enforceCanvasOverlayZOrder`) legt das Overlay ÜBER das Fenster,
+        // statt es (V228) zu verstecken.
+        let visible = lassoPoints.count >= 2 || !selectedIDs.isEmpty
         let wasHidden = selectionOverlay.isHidden
         selectionOverlay.isHidden = !visible
         if visible && wasHidden && !selectionHiddenForNavigation {
@@ -7912,7 +7920,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func layoutSelectionControls(precomputedSelection: [InkStroke]? = nil) {
-        guard !selectionHiddenForNavigation, activeModalOverlay == nil, transformTouch == nil,
+        // V229 (#1): KEIN Modal-Gate mehr — die Lasso-Bar bleibt über dem
+        // offenen Fenster sichtbar/bedienbar (Z-Order regelt die Lage).
+        guard !selectionHiddenForNavigation, transformTouch == nil,
               activeTableTouch == nil, tableDragSession == nil,
               !selectedIDs.isEmpty else {
             setSelectionBarVisible(false)
@@ -15191,11 +15201,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// Gibt `nil` zurück, wenn kein Clip nötig ist (Seiten-/Unter-Dock,
     /// Bars versteckt, Bar 3 komplett unterhalb von Bar 2).
     private func bar2ClippedMaskForFloatingBar() -> CALayer? {
-        guard floatingDock == .top, floatingBar.superview === self,
+        // V229 (#8): Rein GEOMETRISCH statt an den Dock-State gekoppelt —
+        // die Maske greift, sobald Bar 3 die Bar-2-Unterkante schneidet,
+        // egal ob sie gerade angedockt, gezogen oder per Textfeld-Build
+        // dorthin gefahren ist (V228 verlangte `floatingDock == .top` und
+        // ließ Bar 3 im Textfeld-Fall ungeclippt über Bar 2 rutschen).
+        guard floatingBar.superview === self,
               !isTopBarsHidden, !compactStickyActive else { return nil }
         let frame = floatingBar.frame
         let b = floatingBar.bounds
-        guard frame.width > 40, frame.height > 10, b.width > 40 else { return nil }
+        guard frame.width.isFinite, frame.height.isFinite,
+              frame.minX.isFinite, frame.minY.isFinite,
+              b.width > 40, b.height > 10, frame.width > 40, frame.height > 10 else { return nil }
         let flatY = upperGreenBaseHeight + secondBarHeight + resolvedStatusInset()
         let r = barCornerRadius
         let totalW = bounds.width
@@ -15259,6 +15276,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V212 (#2): kein `!floatingHidden`-Early-Return mehr (der ließ die Ecken in
         // Slide-Zuständen ungestylt zurück).
         guard !compactStickyActive else { return }
+        if floatingBar.superview === self, floatingBar.bounds.width <= 40 {
+            // V229 (#8/P5): Keine veraltete Maske an degenerierter Geometrie
+            // hängen lassen (Zwischenzustände beim Tool-Wechsel).
+            floatingBar.layer.mask = nil
+        }
         if floatingBar.superview === self, floatingBar.bounds.width > 40 {
             // V228 (#9a): „Bar 3 rutscht über Bar 2 und wird nicht daran
             // geclippt" — die Z-Order stimmt (Bar 3 liegt UNTER barContainer),
@@ -18676,6 +18698,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             floatingBar.center = CGPoint(x: current.x + (goal.x - current.x) * step,
                                          y: current.y + (goal.y - current.y) * step)
         }
+        // V229 (#8): Während des Ziehens/Gleitens bleibt der Bar-2-Clip aktuell.
+        updateBar3CornerClips()
     }
 
     override func layoutSubviews() {
@@ -19549,14 +19573,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // live above `fingerScrollView` in the view hierarchy and allow canvas finger pan/zoom
         // to start & auto-dismiss the popover cleanly.
         fingerScrollView.shouldPassThroughAllTouches = hasActiveModalWindow
-        // V228 (#1): While a modal window (Settings & Co.) owns the screen, the editor
-        // lasso selection (outline/handles/badges + bar) must not ghost through the
-        // dimmed backdrop — hide both now; `updateSelectionOverlay()` (also gated on
-        // `activeModalOverlay == nil`) restores them as soon as the modal is gone.
-        if activeModalOverlay != nil {
-            if !selectionOverlay.isHidden { selectionOverlay.isHidden = true }
-            setSelectionBarVisible(false)
-        } else if selectionOverlay.isHidden, lassoPoints.count >= 2 || !selectedIDs.isEmpty {
+        // V229 (#1): Auswahl bleibt bei offenem Modal sichtbar ÜBER dem
+        // Fenster (Z-Order) — bei Rückkehr des Fensters sofort wieder
+        // korrekt positionieren, falls nötig.
+        if activeModalOverlay == nil, selectionOverlay.isHidden,
+           lassoPoints.count >= 2 || !selectedIDs.isEmpty {
             updateSelectionOverlay()
         }
     }
@@ -20369,12 +20390,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         searchHitPulseView.isHidden = false
         syncSearchHitPulseFrame()
         searchHitPulseBox.layer.removeAllAnimations()
+        // V229 (#2): Der Rahmen darf seine GRÖSSE NIE verändern (der
+        // V228-Transform-Scale 1.1/1.22 + gleichzeitiges Frame-Setzen beim
+        // Pan/Zoom verzerrte die Box). Pulsiert werden nur Deckkraft und
+        // Rahmenstärke — der Frame folgt exakt der Trefferposition.
         searchHitPulseBox.transform = .identity
         searchHitPulseBox.alpha = 1
+        searchHitPulseBox.layer.borderWidth = 2.5
         UIView.animate(withDuration: 0.55, delay: 0,
                        options: [.autoreverse, .repeat, .allowUserInteraction]) {
-            self.searchHitPulseBox.transform = CGAffineTransform(scaleX: 1.1, y: 1.22)
-            self.searchHitPulseBox.alpha = 0.45
+            self.searchHitPulseBox.alpha = 0.5
+            self.searchHitPulseBox.layer.borderWidth = 4
         }
         searchHitPulseHideWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -20397,6 +20423,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard let self, generation == self.searchHitPulseGeneration else { return }
             self.searchHitPulseBox.transform = .identity
             self.searchHitPulseBox.alpha = 1
+            self.searchHitPulseBox.layer.borderWidth = 2.5
             self.searchHitPulseView.alpha = 1
             self.searchHitPulseView.isHidden = true
         }
@@ -20412,6 +20439,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         searchHitPulseBox.layer.removeAllAnimations()
         searchHitPulseBox.transform = .identity
         searchHitPulseBox.alpha = 1
+        searchHitPulseBox.layer.borderWidth = 2.5
         searchHitPulseView.layer.removeAllAnimations()
         searchHitPulseView.alpha = 1
         searchHitPulseView.isHidden = true
@@ -35047,6 +35075,20 @@ extension NotebookView: UITextViewDelegate {
         // (7) Modale (Mehr-Vorlagen & Co.) über allem außer Blockern:
         if let modal = activeModalOverlay, modal.superview === self {
             bringSubviewToFront(modal)
+            // V229 (#1): Die Lasso-Auswahl (Outline + Handles + Bar) liegt
+            // ÜBER dem offenen Fenster (z. B. Einstellungen) — sie darf nicht
+            // dahinter verschwinden oder „eingedrückt" wirken. V228 hatte sie
+            // stattdessen versteckt; korrekt ist: darüber darstellen.
+            if selectionOverlay.superview === self {
+                insertSubview(selectionOverlay, aboveSubview: modal)
+            }
+            if selectionBar.superview === self {
+                if selectionOverlay.superview === self {
+                    insertSubview(selectionBar, aboveSubview: selectionOverlay)
+                } else {
+                    insertSubview(selectionBar, aboveSubview: modal)
+                }
+            }
         }
         if squeezeRing.superview === self {
             bringSubviewToFront(squeezeRing)
@@ -36139,10 +36181,11 @@ extension NotebookView: UITextViewDelegate {
         }
     }
 
-    /// V228 (#7): Beim Aktivieren der Zoom-Ansicht automatisch herauszoomen/
-    /// verschieben, falls die Zoom-Box mehr als 50 % des aktuell sichtbaren
-    /// Bereichs verdecken würde. Ziel: Abdeckung gerade ≤ 50 % und die
-    /// Zoom-Box mittig im sichtbaren Bereich.
+    /// V229 (#6): Beim Aktivieren der Zoom-Ansicht NUR eingreifen, wenn die
+    /// Zoom-Box MEHR als 50 % des aktuell sichtbaren Bereichs verdecken
+    /// würde — dann herauszoomen + verschieben, bis sie gerade ≤ 50 %
+    /// bedeckt und mittig liegt. Bei ≤ 50 % bleibt ALLES unverändert
+    /// (V228 zentrierte fälschlich immer — die Ansicht „versprang").
     private func adjustMainViewportForZoomViewCoverage() {
         let box = zoomViewState.zoomRectDoc
         guard box.width > 1e-4, box.height > 1e-4,
@@ -36176,9 +36219,8 @@ extension NotebookView: UITextViewDelegate {
         }
 
         if coverage <= 0.5 {
-            // Schon klein genug — nur die Box mittig setzen.
-            pan = constrained(centeredPan(forZoom: zoom))
-            gesturePan = pan
+            // V229 (#6): Box bedeckt ≤ 50 % — Ansicht komplett in Ruhe lassen.
+            return
         } else {
             // Herauszoomen, bis die sichtbare Fläche doppelt so groß ist wie
             // die Box (dann deckt sie — voll sichtbar & zentriert — genau

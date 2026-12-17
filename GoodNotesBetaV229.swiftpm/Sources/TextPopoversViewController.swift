@@ -5744,10 +5744,14 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     /// („Noch keine Keys hinzugefügt") statt einer Fußzeilen-Beschriftung.
     private let aiKeyListTitleLabel = UILabel()
     private let aiKeyListEmptyLabel = RoundedActionButton(frame: .zero)
-    // V227 (#7): Persönlichkeits-Seite (große Textbox + kleiner Zurücksetzen-Knopf).
+    // V227 (#7): Persönlichkeits-Seite (große Textbox + Zurücksetzen-Knopf).
     private let aiPersonalityScroll = BubbleScrollView()
     private let aiPersonalityTextView = UITextView(frame: .zero)
     private let aiPersonalityResetButton = RoundedActionButton(frame: .zero)
+    // V229 (#4): „Alle Chatverläufe löschen" (rote Vollbreiten-Option unter
+    // der Personalität) + kleiner, unveränderbarer System-Prompt daneben.
+    private let aiDeleteAllChatsButton = RoundedActionButton(frame: .zero)
+    private let aiSystemPromptLabel = UILabel()
     private let rootHelpButton = RoundedActionButton(frame: .zero)
 
     // Sprache Page Views
@@ -6515,13 +6519,30 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         aiPersonalityTextView.delegate = self
         aiPersonalityTextView.accessibilityLabel = "Personalität"
         aiPersonalityScroll.addSubview(aiPersonalityTextView)
+        // V229 (#4): Kleiner, UNVERÄNDERBARER System-Prompt direkt über der
+        // Personalität (nur Anzeige — Inhalt: „Antworte in Markdown.").
+        aiSystemPromptLabel.text = "System-Prompt · \(AIChatService.systemPrompt)"
+        aiSystemPromptLabel.font = AppTheme.futuraMedium(11.5)
+        aiSystemPromptLabel.textColor = .secondaryLabel
+        aiPersonalityScroll.addSubview(aiSystemPromptLabel)
+        // V229 (#4): Zurücksetzen als breite, rote Vollbreiten-Option.
         configureGroupedButton(aiPersonalityResetButton,
                                title: "Zurücksetzen",
                                showsArrow: false,
                                maskedCorners: nil)
+        aiPersonalityResetButton.setLabel("Zurücksetzen", destructive: true)
         aiPersonalityResetButton.addTarget(self, action: #selector(aiPersonalityResetTapped(_:)),
                                            for: .touchUpInside)
         aiPersonalityScroll.addSubview(aiPersonalityResetButton)
+        // V229 (#4): Rote Option „Alle Chatverläufe löschen" (Bestätigung).
+        configureGroupedButton(aiDeleteAllChatsButton,
+                               title: "Alle Chatverläufe löschen",
+                               showsArrow: false,
+                               maskedCorners: nil)
+        aiDeleteAllChatsButton.setLabel("Alle Chatverläufe löschen", destructive: true)
+        aiDeleteAllChatsButton.addTarget(self, action: #selector(aiDeleteAllChatsTapped(_:)),
+                                         for: .touchUpInside)
+        aiPersonalityScroll.addSubview(aiDeleteAllChatsButton)
         refreshAIProviderChrome()
 
         // 1b. Sprache page
@@ -7866,14 +7887,18 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         // V224 (#6e): die „Zurücksetzen"-Zeile entfällt.
         aiKeysScroll.contentSize = CGSize(width: w,
                                           height: max(h + 1, delY + rowH + 24))
-        // V227 (#7): Persönlichkeits-Seite — große Textbox + kleiner Reset-Knopf.
+        // V227 (#7): Persönlichkeits-Seite — große Textbox + Reset-Knopf.
+        // V229 (#4): System-Prompt-Label über der Textbox; „Zurücksetzen" und
+        // „Alle Chatverläufe löschen" als VOLLBREITE rote Optionen darunter.
         let personalityTextH: CGFloat = 250
-        aiPersonalityTextView.frame = CGRect(x: pad, y: 20, width: listW, height: personalityTextH)
-        let resetW = min(180, listW)
+        aiSystemPromptLabel.frame = CGRect(x: pad + 2, y: 20, width: listW - 4, height: 18)
+        aiPersonalityTextView.frame = CGRect(x: pad, y: 44, width: listW, height: personalityTextH)
         aiPersonalityResetButton.setRestingFrame(
-            CGRect(x: pad, y: 20 + personalityTextH + 12, width: resetW, height: 42))
+            CGRect(x: pad, y: 44 + personalityTextH + 12, width: listW, height: 42))
+        aiDeleteAllChatsButton.setRestingFrame(
+            CGRect(x: pad, y: 44 + personalityTextH + 12 + 42 + 10, width: listW, height: 42))
         aiPersonalityScroll.contentSize = CGSize(
-            width: w, height: max(h + 1, 20 + personalityTextH + 12 + 42 + 24))
+            width: w, height: max(h + 1, 44 + personalityTextH + 12 + 42 + 10 + 42 + 24))
 
         // Sprache
         languageGermanButton.setRestingFrame(CGRect(x: pad, y: 20, width: listW, height: rowH))
@@ -8641,8 +8666,30 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
 
     @objc private func aiPersonalityResetTapped(_ sender: RoundedActionButton) {
         onInteraction?(sender, sender.wasPressedByPencil)
-        AIProviderKeyStore.resetPersonality()
-        aiPersonalityTextView.text = AIProviderKeyStore.personality
+        // V229 (#4): Zurücksetzen nur nach Bestätigung (rote Vollbreiten-Option).
+        let alert = UIAlertController(title: "Personalität zurücksetzen?",
+                                      message: "Die Persönlichkeit wird auf den Standardtext zurückgesetzt.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Zurücksetzen", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            AIProviderKeyStore.resetPersonality()
+            self.aiPersonalityTextView.text = AIProviderKeyStore.personality
+        })
+        present(alert, animated: true)
+    }
+
+    /// V229 (#4): Alle gespeicherten Chatverläufe löschen (mit Bestätigung).
+    @objc private func aiDeleteAllChatsTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        let alert = UIAlertController(title: "Alle Chatverläufe löschen?",
+                                      message: "Alle gespeicherten KI-Chats werden endgültig gelöscht.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Alle löschen", style: .destructive) { _ in
+            AIChatStore.shared.deleteAll()
+        })
+        present(alert, animated: true)
     }
 
     func textViewDidChange(_ textView: UITextView) {

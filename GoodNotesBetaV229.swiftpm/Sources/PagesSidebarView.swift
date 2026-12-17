@@ -494,14 +494,21 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         }
         searchPrevButton.addTarget(self, action: #selector(searchPrevTapped), for: .touchUpInside)
         searchNextButton.addTarget(self, action: #selector(searchNextTapped), for: .touchUpInside)
+        // V229 (#2): Schöne Hover-/Klick-Animation — beim Drücken federt der
+        // Kreis leicht ein (Scale 0.85), beim Loslassen mit Feder zurück.
+        for btn in [searchPrevButton, searchNextButton] {
+            btn.addTarget(self, action: #selector(searchArrowTouchDown(_:)), for: .touchDown)
+            btn.addTarget(self, action: #selector(searchArrowTouchUp(_:)),
+                          for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        }
         searchCountLabel.font = AppTheme.futuraMedium(12.5)
         searchCountLabel.textColor = .secondaryLabel
         searchCountLabel.textAlignment = .left
         searchFooterView.addSubview(searchCountLabel)
-        // V228 (#2): „x von y" rechts neben den Pfeilen.
+        // V229 (#2): „x von y" LINKS in der Fußzeile (einzige Trefferanzeige).
         searchPositionLabel.font = AppTheme.futuraMedium(12.5)
         searchPositionLabel.textColor = .secondaryLabel
-        searchPositionLabel.textAlignment = .right
+        searchPositionLabel.textAlignment = .left
         searchFooterView.addSubview(searchPositionLabel)
         searchLoadingIndicator.hidesWhenStopped = true
         searchFooterView.addSubview(searchLoadingIndicator)
@@ -881,28 +888,32 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                         hits.append(SearchHit(pageIndex: summary.index, pageID: summary.id,
                                               revision: summary.revision, rect: line.bounds,
                                               snippet: snippet, matchRange: snippetRange))
-                        if hits.count >= 500 { break }
                         searchStart = range.upperBound
                     }
-                    if hits.count >= 500 { break }
                 }
-                if hits.count >= 500 { break }
             }
             DispatchQueue.main.async {
                 guard let self, self.searchGeneration == generation else { return }
-                // V228 (#2): Innerhalb jeder Seite nach Lage sortieren
+                // V229 (#2/P5): Innerhalb jeder Seite nach Lage sortieren
                 // (oben→unten, dann links→rechts). Vision-Y läuft unten→oben,
                 // daher absteigend nach midY — in Zeilen-Bändern, damit
-                // Treffer derselben Zeile links vor rechts stehen.
+                // Treffer derselben Zeile links vor rechts stehen. STRENG
+                // lexikographisch über diskrete Schlüssel (Band als Int,
+                // danach exakte Vergleiche) — die V228-0.001-Schwelle war
+                // nicht transitiv (a≈b, b≈c, a≉c) und kann Swift's Sort
+                // zum Absturz bringen. Kein 500er-Deckel mehr: die Anzeige
+                // („x von y") muss exakt sein, nie gerundet/abgeschnitten.
                 let sorted = hits.sorted { a, b in
                     if a.pageIndex != b.pageIndex {
                         return newestFirst ? a.pageIndex > b.pageIndex : a.pageIndex < b.pageIndex
                     }
-                    let bandA = (a.rect.midY * 40).rounded() / 40
-                    let bandB = (b.rect.midY * 40).rounded() / 40
+                    let bandA = Int((a.rect.midY * 40).rounded())
+                    let bandB = Int((b.rect.midY * 40).rounded())
                     if bandA != bandB { return bandA > bandB }
-                    if abs(a.rect.minX - b.rect.minX) > 0.001 { return a.rect.minX < b.rect.minX }
-                    return a.rect.minY > b.rect.minY
+                    if a.rect.minX != b.rect.minX { return a.rect.minX < b.rect.minX }
+                    if a.rect.minY != b.rect.minY { return a.rect.minY > b.rect.minY }
+                    if a.rect.maxX != b.rect.maxX { return a.rect.maxX < b.rect.maxX }
+                    return a.rect.maxY > b.rect.maxY
                 }
                 self.searchHits = sorted
                 self.selectedHitIndex = nil
@@ -911,43 +922,46 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         }
     }
 
-    /// Fußzeile: Trefferzahl oder „Wird geladen…"; Pfeile erst nach Auswahl aktiv.
+    /// Fußzeile: NUR Positionsanzeige „x von y" (+ Pfeile). Die doppelte
+    /// Trefferzahl („38 Treffer gefunden") ist entfernt — sie wurde
+    /// abgeschnitten und wiederholt nur, was „x von y" schon sagt.
+    /// Während der Suche steht „Wird durchsucht (x %)" MITTIG über der
+    /// Ergebnisliste (searchHintLabel), nicht in der Fußzeile.
     private func refreshSearchFooter(searching: Bool = false) {
         let footerVisible = showingSearchPlaceholder && !isSearchOCRUnavailable
         searchFooterView.isHidden = !footerVisible
-        guard footerVisible else {
-            searchLoadingIndicator.stopAnimating()
-            return
-        }
         let ocrBusy = ocrPendingCount > 0 || ocrRunning
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        if searching || ocrBusy {
+        let busy = searching || ocrBusy
+        if busy {
             searchLoadingIndicator.startAnimating()
-            if q.isEmpty {
-                searchCountLabel.text = "Wird geladen…"
-            } else if ocrBusy {
-                // V228 (#2): „Wird durchsucht (x %)" — Fortschritt aus der Zahl
-                // noch nicht erkannter Seiten. Die Anzeige verschwindet sofort
-                // mit den fertigen Ergebnissen (Zweig unten ersetzt sie direkt).
-                let total = pageSummaries.count
-                if total > 0 {
-                    let done = max(0, min(total, total - ocrPendingCount))
-                    let pct = Int((Double(done) / Double(total) * 100).rounded())
-                    searchCountLabel.text = "Wird durchsucht (\(pct) %)"
+            if !q.isEmpty {
+                searchHintLabel.isHidden = false
+                if ocrBusy {
+                    let total = pageSummaries.count
+                    if total > 0 {
+                        let done = max(0, min(total, total - ocrPendingCount))
+                        let pct = Int((Double(done) / Double(total) * 100).rounded())
+                        searchHintLabel.text = "Wird durchsucht (\(pct) %)"
+                    } else {
+                        searchHintLabel.text = "Wird durchsucht…"
+                    }
                 } else {
-                    searchCountLabel.text = "Wird durchsucht…"
+                    searchHintLabel.text = "Wird durchsucht…"
                 }
-            } else {
-                searchCountLabel.text = "Wird durchsucht…"
             }
         } else {
             searchLoadingIndicator.stopAnimating()
-            if q.isEmpty {
-                searchCountLabel.text = ""
-            } else {
-                searchCountLabel.text = "\(searchHits.count) Treffer gefunden"
+            // Fertig: Hint nur zeigen, wenn es wirklich nichts zu zeigen gibt
+            // (keine Treffer) — sonst verdeckt er die Liste.
+            if !q.isEmpty, searchHits.isEmpty, !isSearchOCRUnavailable {
+                searchHintLabel.isHidden = false
+                searchHintLabel.text = "Keine Treffer"
+            } else if !searching {
+                searchHintLabel.isHidden = true
             }
         }
+        searchCountLabel.text = ""
         updateSearchArrowStates()
         setNeedsLayout()
     }
@@ -997,38 +1011,56 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             refreshSearchFooter(searching: searching)
             return
         }
-        searchHintLabel.isHidden = true
-        // V228 (#2): Gruppenüberschriften je Seite („Seite N · M Treffer");
-        // Treffer innerhalb der Gruppe nach Lage sortiert (Sortierung in
-        // `performSearch`). Zeilen zeigen nur noch Snippet + Screenshot.
+        searchHintLabel.isHidden = searching
+        // V229 (#2): Gruppenüberschriften je Seite — großer Titel ZWISCHEN
+        // zwei Linien, kein Feld/Hintergrund. Treffer innerhalb der Gruppe
+        // nach Lage sortiert (Sortierung in `performSearch`). Zeilen zeigen
+        // nur Snippet + Screenshot. Die Positionen setzt ausschließlich
+        // `layoutSearchRows` (Render + Layout teilen sich EIN System — die
+        // V228-Doppelberechnung mit i*88 machte die Liste ab ~444 Zeilen
+        // unerreichbar, weil Frames über die contentSize hinausliefen).
         let rowH: CGFloat = 76
         let pad: CGFloat = 16
         var pageCounts: [Int: Int] = [:]
         for hit in searchHits { pageCounts[hit.pageIndex, default: 0] += 1 }
-        var y: CGFloat = 4
         var lastPage: Int?
         for (i, hit) in searchHits.enumerated() {
             if hit.pageIndex != lastPage {
                 lastPage = hit.pageIndex
                 let header = UIView()
                 header.isUserInteractionEnabled = false
+                // V229 (#2): obere + untere Linie über die volle Listenbreite.
+                for lineTag in [994, 995] {
+                    let line = UIView()
+                    line.tag = lineTag
+                    line.backgroundColor = AppTheme.border
+                    line.isUserInteractionEnabled = false
+                    header.addSubview(line)
+                }
+                // Aktive-Seite-Marker (grüner Punkt, tag 996) — ersetzt das
+                // V228-Grau (wirkt deaktiviert/nicht anklickbar).
+                let dot = UIView()
+                dot.tag = 996
+                dot.backgroundColor = AppTheme.penSelection
+                dot.layer.cornerRadius = 4
+                dot.isUserInteractionEnabled = false
+                dot.isHidden = true
+                header.addSubview(dot)
                 let headLabel = UILabel()
+                headLabel.tag = 993
                 let headAttr = NSMutableAttributedString(
                     string: "Seite \(hit.pageIndex + 1)",
-                    attributes: [.font: AppTheme.futuraDemi(14),
+                    attributes: [.font: AppTheme.futuraDemi(16),
                                  .foregroundColor: AppTheme.ink])
                 headAttr.append(NSAttributedString(
                     string: "  ·  \(pageCounts[hit.pageIndex] ?? 0) Treffer",
-                    attributes: [.font: AppTheme.futuraMedium(12),
+                    attributes: [.font: AppTheme.futuraMedium(12.5),
                                  .foregroundColor: UIColor.secondaryLabel]))
                 headLabel.attributedText = headAttr
-                headLabel.frame = CGRect(x: pad, y: 3,
-                                         width: max(80, bounds.width - pad * 2), height: 20)
                 header.addSubview(headLabel)
-                header.frame = CGRect(x: 0, y: y, width: max(80, bounds.width), height: 26)
+                header.accessibilityIdentifier = "page-\(hit.pageIndex)"
                 searchResultsScroll.addSubview(header)
                 searchHeaderRows.append(header)
-                y += 26
             }
             let row = UIControl()
             row.tag = i
@@ -1047,10 +1079,13 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             ])
             if hit.matchRange.location != NSNotFound,
                hit.matchRange.location + hit.matchRange.length <= (hit.snippet as NSString).length {
-                attr.addAttribute(.foregroundColor, value: AppTheme.penSelection,
+                // V229 (#2): Textmarker statt Abdeckung — gelber, halbtransparenter
+                // Hintergrund, der Text selbst bleibt dunkel und voll lesbar
+                // (vorher grüner Text auf Grün — kaum lesbar).
+                attr.addAttribute(.foregroundColor, value: AppTheme.ink,
                                   range: hit.matchRange)
                 attr.addAttribute(.backgroundColor,
-                                  value: AppTheme.penSelection.withAlphaComponent(0.22),
+                                  value: UIColor.systemYellow.withAlphaComponent(0.45),
                                   range: hit.matchRange)
             }
             snippet.attributedText = attr
@@ -1076,29 +1111,88 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 sep.isUserInteractionEnabled = false
                 row.addSubview(sep)
             }
-            row.frame = CGRect(x: 0, y: y, width: max(80, bounds.width), height: rowH)
             layoutSearchRow(row, at: i)
             searchResultsScroll.addSubview(row)
             searchResultRows.append(row)
             loadSearchScreenshot(for: hit, into: shot)
-            y += rowH
         }
-        searchResultsScroll.contentSize = CGSize(width: bounds.width, height: y + 8)
+        // V229 (#2): EIN Layout-System für Header + Zeilen + contentSize.
+        layoutSearchRows(width: max(80, bounds.width))
         applySearchSamePageGraying()
         refreshSearchFooter(searching: searching)
     }
 
-    /// V228 (#2): Treffer der aktuell angezeigten Seite grau abblenden
-    /// (Snippet + Screenshot auf 45 % Alpha) — der gerade ausgewählte
-    /// Treffer bleibt voll sichtbar.
+    /// V229 (#2): Positioniert Gruppenüberschriften (34 pt: Linie – Titel –
+    /// Linie, KEIN Feld) und Trefferzeilen (76 pt) exakt aufeinanderfolgend
+    /// und setzt die contentSize auf die echte Listenhöhe — ALLE Treffer
+    /// sind bis zum Ende scrollbar (kein Runden, keine abgeschnittenen
+    /// Zeilen). Wird von `renderSearchHits` UND `layoutSubviews` gerufen,
+    /// damit Breitenänderungen dieselbe Geometrie erzeugen.
+    private func layoutSearchRows(width: CGFloat) {
+        let headerH: CGFloat = 34
+        let rowH: CGFloat = 76
+        let pad: CGFloat = 16
+        var y: CGFloat = 4
+        var headerIdx = 0
+        var lastPage: Int?
+        for (i, hit) in searchHits.enumerated() {
+            if hit.pageIndex != lastPage {
+                lastPage = hit.pageIndex
+                if headerIdx < searchHeaderRows.count {
+                    let header = searchHeaderRows[headerIdx]
+                    header.frame = CGRect(x: 0, y: y, width: width, height: headerH)
+                    for sub in header.subviews {
+                        switch sub.tag {
+                        case 994: // obere Linie
+                            sub.frame = CGRect(x: pad, y: 0, width: max(40, width - pad * 2), height: 0.6)
+                        case 995: // untere Linie
+                            sub.frame = CGRect(x: pad, y: headerH - 0.6, width: max(40, width - pad * 2), height: 0.6)
+                        case 996: // Aktive-Seite-Punkt (links vor dem Titel)
+                            sub.frame = CGRect(x: pad, y: (headerH - 8) / 2, width: 8, height: 8)
+                        case 993: // Titel
+                            let dotShown = !(sub.superview?.viewWithTag(996)?.isHidden ?? true)
+                            sub.frame = CGRect(x: pad + (dotShown ? 14 : 0), y: (headerH - 22) / 2,
+                                               width: max(60, width - pad * 2 - 14), height: 22)
+                        default:
+                            break
+                        }
+                    }
+                }
+                headerIdx += 1
+                y += headerH
+            }
+            if i < searchResultRows.count {
+                let row = searchResultRows[i]
+                row.frame = CGRect(x: 0, y: y, width: width, height: rowH)
+                layoutSearchRow(row, at: i)
+            }
+            y += rowH
+        }
+        searchResultsScroll.contentSize = CGSize(width: width, height: searchHits.isEmpty ? 1 : y + 8)
+    }
+
+    /// V229 (#2): KEIN Ausgrauen mehr — die V228-Alpha-Dimmung wirkte
+    /// deaktiviert/nicht anklickbar. Stattdessen markiert nur ein grüner
+    /// Punkt im Gruppenkopf die aktuell angezeigte Seite; alle Zeilen
+    /// bleiben voll sichtbar und anklickbar.
     private func applySearchSamePageGraying() {
         guard showingSearchPlaceholder, !searchHits.isEmpty else { return }
         for row in searchResultRows {
-            let idx = row.tag
-            guard searchHits.indices.contains(idx) else { continue }
-            let dimmed = searchHits[idx].pageIndex == activePageIndex && idx != selectedHitIndex
             for sub in row.subviews where sub.tag == 997 || sub.tag == 998 {
-                sub.alpha = dimmed ? 0.45 : 1
+                sub.alpha = 1
+            }
+        }
+        for header in searchHeaderRows {
+            guard let id = header.accessibilityIdentifier, id.hasPrefix("page-"),
+                  let page = Int(id.dropFirst(5)) else { continue }
+            header.viewWithTag(996)?.isHidden = page != activePageIndex
+        }
+        // Titel-Position an den Punkt anpassen (liegt der Punkt im Header,
+        // rückt der Titel 14 pt nach rechts).
+        for header in searchHeaderRows {
+            let dotShown = !(header.viewWithTag(996)?.isHidden ?? true)
+            if let label = header.viewWithTag(993) {
+                label.frame.origin.x = 16 + (dotShown ? 14 : 0)
             }
         }
     }
@@ -1152,7 +1246,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 // Treffer-Mitte in Bildkoordinaten (Vision-Y ist unten→oben).
                 let cx = hitRect.midX
                 let cyTop = 1 - hitRect.midY
-                let sideFrac: CGFloat = 0.58 // „ein bisschen rausgezoomt"
+                // V229 (#2): Deutlich näher am Treffer gezoomt (vorher 0.58 =
+                // zu weit raus) — der Ausschnitt zeigt den Trefferbereich groß.
+                let sideFrac: CGFloat = 0.30
                 let cropW = pageImage.size.width * sideFrac
                 let cropH = pageImage.size.height * sideFrac
                 var originX = cx * pageImage.size.width - cropW / 2
@@ -1217,6 +1313,23 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
 
     @objc private func searchRowTapped(_ sender: UIControl) {
         selectSearchHit(at: sender.tag)
+    }
+
+    /// V229 (#2): Pfeil-Kreise federn beim Drücken ein und beim Loslassen
+    /// mit kurzer Feder zurück — ruhige, wertige Rückmeldung.
+    @objc private func searchArrowTouchDown(_ sender: UIButton) {
+        UIView.animate(withDuration: 0.14, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+            sender.transform = CGAffineTransform(scaleX: 0.85, y: 0.85)
+        }
+    }
+
+    @objc private func searchArrowTouchUp(_ sender: UIButton) {
+        UIView.animate(withDuration: 0.38, delay: 0,
+                       usingSpringWithDamping: 0.55, initialSpringVelocity: 0.6,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            sender.transform = .identity
+        }
     }
 
     @objc private func searchPrevTapped() {
@@ -2386,12 +2499,12 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         searchPrevButton.frame = CGRect(x: prevX, y: circleY, width: circleSide, height: circleSide)
         searchLoadingIndicator.frame = CGRect(x: pad, y: (footerH - 20) / 2, width: 20, height: 20)
         let statusX = pad + 28
-        let positionW: CGFloat = 84
-        let positionX = max(statusX + 40, prevX - 8 - positionW)
-        searchPositionLabel.frame = CGRect(x: positionX, y: (footerH - 20) / 2,
-                                           width: positionW, height: 20)
+        // V229 (#2): EINZIGE Anzeige „x von y" — linksbündig mit voller
+        // Breite bis zu den Pfeilen (nie abgeschnitten, nie Ellipsis).
+        searchPositionLabel.frame = CGRect(x: statusX, y: (footerH - 20) / 2,
+                                           width: max(60, prevX - 8 - statusX), height: 20)
         searchCountLabel.frame = CGRect(x: statusX, y: (footerH - 20) / 2,
-                                        width: max(60, positionX - statusX - 8), height: 20)
+                                        width: 1, height: 20)
         searchResultsScroll.frame = CGRect(x: 0, y: gridTop, width: localBody.width,
                                            height: max(1, localBody.height - gridTop - footerH))
         if isSearchOCRUnavailable, showingSearchPlaceholder {
@@ -2403,11 +2516,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                                            width: max(60, localBody.width - (pad + 8) * 2), height: 60)
         }
         searchHintLabel.textAlignment = .center
-        for (i, row) in searchResultRows.enumerated() {
-            row.frame = CGRect(x: 0, y: 4 + CGFloat(i) * 88,
-                               width: localBody.width, height: 88)
-            layoutSearchRow(row, at: i)
-        }
+        // V229 (#2): Dieselbe Geometrie wie beim Rendern (Header 34 + Zeilen
+        // 76, kumulativ) — vorher schrieb diese Schleife i*88/88er-Zeilen und
+        // machte alles nach ~444 Treffern unscrollbar.
+        layoutSearchRows(width: localBody.width)
         emptyStateLabel.frame = CGRect(x: pad + 8, y: gridScrollView.frame.midY - 24,
                                        width: max(80, w - (pad + 8) * 2), height: 48)
         outlineEmptyLabel.frame = CGRect(x: pad + 8, y: localBody.midY - 24,
