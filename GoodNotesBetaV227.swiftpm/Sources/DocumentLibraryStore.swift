@@ -1353,6 +1353,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
                              unloadedPageIDs: Set<UUID> = [],
                              refreshPage0Thumbnail: Bool = false,
                              snapshotIsPlaceholder: Bool = false,
+                             pageOCRIndexAlreadyUpdated: Bool = false,
                              sourceWindowID: UUID) {
         guard !pages.isEmpty else { return }
         // V220 (#1): „Was wäre wohl passiert wenn ich auf der leeren Seite was geändert
@@ -1403,6 +1404,20 @@ final class DocumentLibraryStore: @unchecked Sendable {
             effectiveDirty = Set(pages.map(\.id))
         } else {
             effectiveDirty = dirtyPageIDs
+        }
+        // The editor invalidates immediately when a live edit is scheduled (before its
+        // debounced save). Other persistence callers, such as Trash restore, arrive here
+        // directly, so update their page-scoped OCR sidecars at this common write boundary.
+        if !pageOCRIndexAlreadyUpdated {
+            if let dirtyPageIDs {
+                for pageID in dirtyPageIDs {
+                    PageOCRIndexStore.shared.invalidate(documentID: documentID, pageID: pageID)
+                }
+            } else {
+                PageOCRIndexStore.shared.pruneDeletedPages(
+                    documentID: documentID,
+                    retaining: Set(pages.map(\.id)))
+            }
         }
         let now = Date()
         let firstAspect = max(0.45, min(2.2, pages[0].template.aspectRatio))
@@ -2005,6 +2020,7 @@ final class DocumentLibraryStore: @unchecked Sendable {
         try? fm.removeItem(at: pagesFolderURL(for: id))
         try? fm.removeItem(at: manifestURL(for: id))
         PageTrashStore.shared.purgePages(ofDocument: id)
+        PageOCRIndexStore.shared.deleteDocument(documentID: id)
         if copiedDocumentID == id { copiedDocumentID = nil }
         scheduleSaveIndex()
         postLibraryChanged(sourceWindowID: sourceWindowID, documentID: id)
