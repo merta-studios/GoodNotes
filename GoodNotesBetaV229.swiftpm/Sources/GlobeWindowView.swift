@@ -604,7 +604,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             let pressedBG = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1))
                 .image { ctx in
                     UIColor.white.withAlphaComponent(0.30).setFill()
-                    ctx.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+                    ctx.cgContext.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
                 }
             btn.setBackgroundImage(pressedBG, for: .highlighted)
             if let symbol {
@@ -1983,7 +1983,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             let pressedBG = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1))
                 .image { ctx in
                     UIColor.white.withAlphaComponent(0.30).setFill()
-                    ctx.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+                    ctx.cgContext.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
                 }
             row.setBackgroundImage(pressedBG, for: .highlighted)
             // Aktiver Chat: bereits gewählt — kein erneuter Tap möglich.
