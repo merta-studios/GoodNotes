@@ -345,6 +345,14 @@ final class MetalTextureCache {
     private var totalBytes: Int = 0
     private let maxBytes: Int = 64 * 1024 * 1024
     private var clock: UInt64 = 0
+    // V227 (#6): Asynchrone Bild-Texture-Builds (Ruckel-Fix). Exakte Stufen werden
+    // nie mehr synchron im Render-Frame aus dem (bis 8192 px großen) Original
+    // aufgebaut; stattdessen Fallback auf die nächstniedrigere gecachte Stufe +
+    // Hintergrund-Build. Verhindert Frame-Hitches beim Blättern zwischen Seiten
+    // mit eigenen Bildern (Vorlagen waren schon immer auf 2048 px gekappt).
+    private var imageBuildInFlight: Set<ImageKey> = []
+    private let imageBuildQueue = DispatchQueue(
+        label: "de.mertastudios.goodnotes.metalImageTextureBuild", qos: .utility)
 
     private init() {
         NotificationCenter.default.addObserver(
@@ -418,16 +426,19 @@ final class MetalTextureCache {
         return (tex, h * bytesPerRow)
     }
 
-    func imageTexture(for assetID: UUID, cropRect: CGRect?,
-                      targetPixelEdge: CGFloat, device: MTLDevice) -> MTLTexture? {
-        let bucket: Int
-        if targetPixelEdge <= 512 { bucket = 512 }
-        else if targetPixelEdge <= 1024 { bucket = 1024 }
-        else if targetPixelEdge <= 2048 { bucket = 2048 }
-        else { bucket = 3072 }
+    /// V227 (#6): Bildstufen wie bei den Seitenhintergrund-Vorlagen hart auf
+    /// 2048 px lange Kante gekappt (vorher 3072er Stufe + Original-Fallback bis
+    /// 4096 px in `makeTexture`). Kleinere sichtbare Kanten nutzen die kleineren
+    /// Stufen; die GPU skaliert die 2048er-Textur bei Bedarf sauber herunter.
+    private static func imageBucket(for targetPixelEdge: CGFloat) -> Int {
+        if targetPixelEdge <= 512 { return 512 }
+        if targetPixelEdge <= 1024 { return 1024 }
+        return 2048
+    }
 
+    private static func imageKey(for assetID: UUID, cropRect: CGRect?, bucket: Int) -> ImageKey {
         let cr = cropRect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
-        let key = ImageKey(
+        return ImageKey(
             assetID: assetID,
             cropX: Int((cr.minX * 1000).rounded()),
             cropY: Int((cr.minY * 1000).rounded()),
@@ -435,6 +446,101 @@ final class MetalTextureCache {
             cropH: Int((cr.height * 1000).rounded()),
             bucket: bucket
         )
+    }
+
+    /// Passt ein anderes Bild-Schlüssel-Feld (gleiches Asset + gleicher Crop)?
+    private func sameImageSlot(_ a: ImageKey, _ b: ImageKey) -> Bool {
+        a.assetID == b.assetID && a.cropX == b.cropX && a.cropY == b.cropY
+            && a.cropW == b.cropW && a.cropH == b.cropH
+    }
+
+    /// Baut eine Bild-Textur (blockierend — nur aus dem Hintergrund oder für die
+    /// kleine 512er-Vorschau). Ersetzt niedrigere Stufen desselben Slots, stuft
+    /// eine bereits vorhandene höhere Stufe niemals herab.
+    private func buildImageTexture(key: ImageKey, assetID: UUID, cropRect: CGRect?,
+                                   device: MTLDevice) -> MTLTexture? {
+        lock.lock()
+        if imageEntries[key] != nil {
+            imageBuildInFlight.remove(key)
+            let tex = imageEntries[key]?.texture
+            lock.unlock()
+            return tex
+        }
+        lock.unlock()
+
+        let built: (MTLTexture, Int)?
+        if let cgImg = ImageAssetStore.shared.scaledDisplayCGImage(
+            for: assetID, cropRect: cropRect, targetPixelEdge: CGFloat(key.bucket)) {
+            built = makeTexture(from: cgImg, device: device, mipmapped: true)
+        } else {
+            built = nil
+        }
+
+        lock.lock()
+        defer {
+            imageBuildInFlight.remove(key)
+            lock.unlock()
+        }
+        guard let (tex, bytes) = built else { return nil }
+        if let existing = imageEntries[key] {
+            return existing.texture
+        }
+        // Höhere Stufe desselben Bildes nie durch eine niedrigere ersetzen.
+        let sameSlot = imageEntries.keys.filter { sameImageSlot($0, key) }
+        if let higher = sameSlot.filter({ $0.bucket > key.bucket }).max(by: { $0.bucket < $1.bucket }),
+           let higherEntry = imageEntries[higher] {
+            return higherEntry.texture
+        }
+        // Niedrigere Stufen desselben Bildes sind durch diese Textur ersetzt.
+        for old in sameSlot where old.bucket < key.bucket {
+            if let oldEntry = imageEntries[old] {
+                totalBytes -= oldEntry.byteSize
+                imageEntries.removeValue(forKey: old)
+            }
+        }
+        clock &+= 1
+        imageEntries[key] = TexEntry(texture: tex, strokeSnapshot: nil, byteSize: bytes, lastUse: clock)
+        totalBytes += bytes
+        evictLockedIfNeeded()
+        return tex
+    }
+
+    /// Startet den Hintergrund-Build genau einmal pro Schlüssel.
+    private func scheduleImageTextureBuild(key: ImageKey, assetID: UUID, cropRect: CGRect?,
+                                           device: MTLDevice) {
+        lock.lock()
+        if imageEntries[key] != nil || imageBuildInFlight.contains(key) {
+            lock.unlock()
+            return
+        }
+        imageBuildInFlight.insert(key)
+        lock.unlock()
+        imageBuildQueue.async { [weak self] in
+            _ = self?.buildImageTexture(key: key, assetID: assetID,
+                                        cropRect: cropRect, device: device)
+        }
+    }
+
+    /// V227 (#6): Warmt die Bild-Texturen einer Seite im Hintergrund vor
+    /// (512er-Vorschau sofort nutzbar, 2048er-Endstufe für scharfe Darstellung).
+    /// Wird bei jedem `setCommitted` aufgerufen — Dedup macht es nahezu kostenlos.
+    func prewarmImageTextures(for strokes: [InkStroke]) {
+        guard let device = MetalInkContext.shared?.device else { return }
+        for stroke in strokes where stroke.isImage {
+            guard let assetID = stroke.imageAssetID else { continue }
+            scheduleImageTextureBuild(
+                key: Self.imageKey(for: assetID, cropRect: stroke.imageCropRect, bucket: 512),
+                assetID: assetID, cropRect: stroke.imageCropRect, device: device)
+            scheduleImageTextureBuild(
+                key: Self.imageKey(for: assetID, cropRect: stroke.imageCropRect, bucket: 2048),
+                assetID: assetID, cropRect: stroke.imageCropRect, device: device)
+        }
+    }
+
+    func imageTexture(for assetID: UUID, cropRect: CGRect?,
+                      targetPixelEdge: CGFloat, device: MTLDevice) -> MTLTexture? {
+        let bucket = Self.imageBucket(for: targetPixelEdge)
+        let key = Self.imageKey(for: assetID, cropRect: cropRect, bucket: bucket)
 
         lock.lock()
         if var hit = imageEntries[key] {
@@ -444,21 +550,53 @@ final class MetalTextureCache {
             lock.unlock()
             return hit.texture
         }
-        lock.unlock()
-
-        guard let cgImg = ImageAssetStore.shared.scaledDisplayCGImage(
-            for: assetID, cropRect: cropRect, targetPixelEdge: CGFloat(bucket)
-        ), let (tex, bytes) = makeTexture(from: cgImg, device: device, mipmapped: true) else {
-            return nil
+        // Fallback: nächstniedrigere (oder kleinste höhere) gecachte Stufe desselben
+        // Bildes sofort nutzen, exakte Stufe im Hintergrund bauen — der Render-
+        // Frame wartet nie auf einen Multi-Megapixel-Decode + Upload.
+        let sameSlot = imageEntries.keys.filter { sameImageSlot($0, key) }
+        let fallbackKey: ImageKey? = sameSlot.filter { $0.bucket < bucket }.max(by: { $0.bucket < $1.bucket })
+            ?? sameSlot.min(by: { $0.bucket < $1.bucket })
+        if let fallbackKey, var hit = imageEntries[fallbackKey] {
+            clock &+= 1
+            hit.lastUse = clock
+            imageEntries[fallbackKey] = hit
+            let tex = hit.texture
+            lock.unlock()
+            scheduleImageTextureBuild(key: key, assetID: assetID,
+                                      cropRect: cropRect, device: device)
+            return tex
         }
-
-        lock.lock()
-        clock &+= 1
-        imageEntries[key] = TexEntry(texture: tex, strokeSnapshot: nil, byteSize: bytes, lastUse: clock)
-        totalBytes += bytes
-        evictLockedIfNeeded()
         lock.unlock()
-        return tex
+
+        if bucket == 512 {
+            // Kleinste Stufe: begrenzt (~1 MB) einmal synchron bauen, damit das
+            // Bild nie leer flackert; alles Größere kommt aus dem Hintergrund.
+            lock.lock()
+            imageBuildInFlight.insert(key)
+            lock.unlock()
+            return buildImageTexture(key: key, assetID: assetID,
+                                     cropRect: cropRect, device: device)
+        }
+        // Gar keine Stufe vorhanden: exakte Stufe asynchron bauen und die kleine
+        // 512er-Vorschau synchron (begrenzt) bereitstellen.
+        scheduleImageTextureBuild(key: key, assetID: assetID,
+                                  cropRect: cropRect, device: device)
+        let previewKey = Self.imageKey(for: assetID, cropRect: cropRect, bucket: 512)
+        scheduleImageTextureBuild(key: previewKey, assetID: assetID,
+                                  cropRect: cropRect, device: device)
+        lock.lock()
+        if var hit = imageEntries[previewKey] {
+            clock &+= 1
+            hit.lastUse = clock
+            imageEntries[previewKey] = hit
+            let tex = hit.texture
+            lock.unlock()
+            return tex
+        }
+        imageBuildInFlight.insert(previewKey)
+        lock.unlock()
+        return buildImageTexture(key: previewKey, assetID: assetID,
+                                 cropRect: cropRect, device: device)
     }
 
     /// Renders a text box at crisp retina resolution matched to current zoom bucket.
