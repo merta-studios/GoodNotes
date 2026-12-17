@@ -1091,6 +1091,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V103 (#16) / V105 (#22): Virtualized multi-page document storage with per-page templates.
     private var pages: [NotebookPage] = [NotebookPage()]
     private var pageRevisions: [UInt64] = [0]
+    /// V227 (#4): OCR-Einreihungs-Zustand (genutzt aus der Extension unten).
+    private var ocrEnqueueGeneration = 0
+    private var ocrProgressCallbackInstalled = false
     private var activePageIndex: Int = 0
     /// V103 (#16) / V106 (#5): 85% tighter vertical spacing between stacked pages (24 -> 3.6 pt).
     private let pageGap: CGFloat = 3.6
@@ -39071,8 +39074,8 @@ extension NotebookView: UITextViewDelegate {
 
     /// V227 (#4): OCR-Einreihung fürs aktive Dokument angestoßen (fokussierte Seite
     /// zuerst, dann Nachbarn). Läuft komplett im Hintergrund (PageOCRStore).
-    private var ocrEnqueueGeneration = 0
-    private var ocrProgressCallbackInstalled = false
+    /// (Die beiden Zustands-Flags liegen in der Klassendeklaration — Extensions
+    /// dürfen keine Stored Properties führen.)
     func enqueueOCRForActiveDocument() {
         guard PageOCRStore.isAvailable, let docID = activeDocumentID,
               !pages.isEmpty, pages.indices.contains(activePageIndex) else { return }

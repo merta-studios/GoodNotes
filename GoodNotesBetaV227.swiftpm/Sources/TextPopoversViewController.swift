@@ -8560,23 +8560,23 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
                 row.alpha = 0
                 row.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
             }
-            if let fin = finalGroupFrames[ObjectIdentifier(aiAddKeyButton)] {
-                Self.applyRestingRect(fin, to: aiAddKeyButton)
+            if let fin = finalGroupFrames[ObjectIdentifier(self.aiAddKeyButton)] {
+                Self.applyRestingRect(fin, to: self.aiAddKeyButton)
             }
-            if let fin = finalGroupFrames[ObjectIdentifier(aiAddDeleteDivider)] {
-                aiAddDeleteDivider.frame = fin
+            if let fin = finalGroupFrames[ObjectIdentifier(self.aiAddDeleteDivider)] {
+                self.aiAddDeleteDivider.frame = fin
             }
-            if let fin = finalGroupFrames[ObjectIdentifier(aiDeleteAllKeysButton)] {
-                Self.applyRestingRect(fin, to: aiDeleteAllKeysButton)
+            if let fin = finalGroupFrames[ObjectIdentifier(self.aiDeleteAllKeysButton)] {
+                Self.applyRestingRect(fin, to: self.aiDeleteAllKeysButton)
             }
             if newRows.isEmpty {
-                aiKeyListEmptyLabel.alpha = 1
-                aiKeyListEmptyLabel.transform = .identity
+                self.aiKeyListEmptyLabel.alpha = 1
+                self.aiKeyListEmptyLabel.transform = .identity
             } else if !hadRows {
-                aiKeyListEmptyLabel.alpha = 0
-                aiKeyListEmptyLabel.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+                self.aiKeyListEmptyLabel.alpha = 0
+                self.aiKeyListEmptyLabel.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
             }
-            for (idx, divider) in aiKeyListDividers.enumerated()
+            for (idx, divider) in self.aiKeyListDividers.enumerated()
                 where idx < max(0, newRows.count - 1) {
                 divider.alpha = 1
             }

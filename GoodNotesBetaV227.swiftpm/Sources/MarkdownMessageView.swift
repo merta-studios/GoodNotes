@@ -36,11 +36,16 @@ final class ChatSelectableTextView: UITextView, UITextViewDelegate {
         accessibilityTraits = .staticText
     }
 
-    func textView(_ textView: UITextView, shouldInteractWith URL: URL,
-                  in characterRange: NSRange, interaction: UITextItemInteraction) -> Bool {
-        guard interaction == .link else { return true }
-        onOpenLink?(URL)
-        return false
+    // V227: Moderne UITextItem-API (iOS 17+) statt des deprecated
+    // `shouldInteractWith`-Delegates (dessen `UITextItemInteraction.link`
+    // im aktuellen SDK nicht mehr existiert).
+    func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem,
+                  defaultAction: UIAction) -> UIAction? {
+        if case .link(let url) = textItem.content {
+            onOpenLink?(url)
+            return nil
+        }
+        return defaultAction
     }
 }
 
@@ -667,9 +672,10 @@ final class MarkdownMessageView: UIView {
                 let sizes: [CGFloat] = [19, 16.5, 14.5, 13.5]
                 let l = ChatSelectableTextView()
                 l.numberOfLines = 0
-                l.font = UIFont.boldSystemFont(ofSize: sizes[level - 1])
+                let headingFont = UIFont.boldSystemFont(ofSize: sizes[level - 1])
+                l.font = headingFont
                 l.textColor = baseColor
-                l.attributedText = inline(String(text), font: l.font)
+                l.attributedText = inline(String(text), font: headingFont)
                 blocks.append((wrapPad(l, pad: 2), 8))
                 i += 1
                 continue

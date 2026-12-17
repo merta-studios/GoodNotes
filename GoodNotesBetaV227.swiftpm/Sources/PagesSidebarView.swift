@@ -851,7 +851,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                             let hi = min(line.text.count, nsRange.location + nsRange.length + 42)
                             let loIdx = line.text.index(line.text.startIndex, offsetBy: lo)
                             let hiIdx = line.text.index(line.text.startIndex, offsetBy: hi)
-                            snippet = line.text[loIdx..<hiIdx]
+                            snippet = String(line.text[loIdx..<hiIdx])
                             snippetRange = NSRange(location: nsRange.location - lo, length: nsRange.length)
                             if lo > 0 { snippet = "…" + snippet; snippetRange.location += 1 }
                             if hi < line.text.count { snippet += "…" }
@@ -1079,8 +1079,14 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = 1
                 result = UIGraphicsImageRenderer(size: CGSize(width: outSide, height: outSide),
-                                                 format: format).image { _ in
-                    pageImage.draw(at: .zero, from: cropRect)
+                                                 format: format).image { ctx in
+                    // Ausschnitt: auf die Ausgabegröße clippen und das Bild um
+                    // den Crop-Ursprung versetzen (kein draw(at:from:) in UIKit-Swift).
+                    ctx.saveGState()
+                    ctx.cgContext.clip(to: CGRect(x: 0, y: 0, width: outSide, height: outSide))
+                    ctx.cgContext.translateBy(x: -cropRect.minX, y: -cropRect.minY)
+                    pageImage.draw(at: .zero)
+                    ctx.restoreGState()
                     // Treffer-Grün: Box in den Ausschnitt abbilden (Y gespiegelt).
                     let hx = (hitRect.minX * pageImage.size.width - originX) / cropW * outSide
                     let hw = max(4, hitRect.width * pageImage.size.width / cropW * outSide)
