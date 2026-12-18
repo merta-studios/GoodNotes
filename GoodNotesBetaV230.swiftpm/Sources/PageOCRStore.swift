@@ -358,9 +358,18 @@ final class PageOCRStore: @unchecked Sendable {
     private static func recognize(page: NotebookPage) -> [OCRTextLine]? {
         #if canImport(Vision)
         guard #available(iOS 13.0, *) else { return nil }
-        let pixelW: CGFloat = 1600
+        var pixelW: CGFloat = 1600
         let aspect = max(0.05, page.template.aspectRatio)
-        let pixelH = min(2400, max(320, (pixelW * aspect).rounded()))
+        // V230 (#2): Das Render-Bild MUSS das wahre Seitenverhältnis behalten —
+        // die alte 2400er-Kappe stauchte hohe Seiten (Verhältnis > 1.5) vertikal,
+        // wodurch die normierten Vision-Boxen gegen die echte Seite verrutschten
+        // (Such-Markierungen lagen daneben). Bei Überschreitung wird die Breite
+        // proportional reduziert statt die Höhe zu kappen.
+        var pixelH = max(320, (1600 * aspect).rounded())
+        if pixelH > 2800 {
+            pixelH = 2800
+            pixelW = (pixelH / aspect).rounded()
+        }
         var cgImage: CGImage?
         autoreleasepool {
             let format = UIGraphicsImageRendererFormat()

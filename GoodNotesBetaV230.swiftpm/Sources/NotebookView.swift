@@ -117,6 +117,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // The opener wins the hit test while its window is open. A bubble can
     // overlap the same button (especially in the first layout after launch).
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        // V230 (#9b): Pencil-Down-Zustand VOR diesem Event festhalten — ein eigener
+        // Pencil-Tap zum Wegklicken committed weiterhin (Snapshot, bevor das
+        // aktuelle Event das Tracking setzt), aber Palm-Kontakte WÄHREND aktivem
+        // Schreiben/Scribble (und kurz danach) dürfen die Eingabe nicht beenden
+        // („springt ständig in den normalen Modus"). hitTest läuft für JEDEN
+        // Touch-Begin (auch Scribble an die UITextView) und ist damit der
+        // zuverlässige Tracking-Punkt; `pencilIntentUntil` (Pose-Recognizer)
+        // liefert zusätzlich das Frische-Signal während des Schreibens.
+        let pencilNow0 = CACurrentMediaTime()
+        let pencilWasDown = activePencil != nil
+            || (pencilTouchIsDown && pencilNow0 - pencilDownSeenAt < 1.5)
+        let pencilIntentFresh = pencilNow0 < pencilIntentUntil
+        let pencilRecentlyLifted = pencilNow0 - lastPencilLiftTime < 0.5
+        if let event {
+            for t in event.allTouches where t.type == .pencil {
+                if t.phase == .began || t.phase == .moved || t.phase == .stationary {
+                    pencilTouchIsDown = true
+                    pencilDownSeenAt = pencilNow0
+                } else if t.phase == .ended || t.phase == .cancelled {
+                    pencilTouchIsDown = false
+                    lastPencilLiftTime = pencilNow0
+                }
+            }
+        }
         // V222 (#2): „Wegklick … sollte die Lasso-Auswahl so ändern, dass man nur noch
         // das Textfeld bearbeitet und nicht mehr den Text darin. Doch bearbeite ich
         // gerade den Text darin und klicke dann Sachen an oder ziehe zum Beispiel in
@@ -141,7 +165,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 t.phase == .began && t.type != .pencil
                     && (t.majorRadius > 40 || (pencilWriting && t.majorRadius > 30))
             }
-            if !palmStrike {
+            // V230 (#9b): Zusätzlich unterdrücken, solange der Pencil beim TIPPEN
+            // gerade unten war/ist (Scribble-Pause eingeschlossen, Snapshot oben)
+            // oder ein palm-großer Kontakt kurz nach dem Pencil-Lift landet
+            // (Hand setzt neu auf, Schreiber will weiterschreiben). Normale Finger-
+            // Wegklicks (kleiner Radius, kein Pencil aktiv) committen wie bisher.
+            let palmAfterLift = pencilRecentlyLifted && touches.contains {
+                $0.phase == .began && $0.type != .pencil && $0.majorRadius > 26
+            }
+            // Hover-Frische allein blockiert KEINE normalen Finger-Wegklicks (kleiner
+            // Kontakt) — nur palm-große Kontakte, solange der Pencil schwebt/schreibt.
+            let intentPalmGuard = pencilIntentFresh && touches.contains {
+                $0.phase == .began && $0.type != .pencil && $0.majorRadius > 26
+            }
+            if !palmStrike && !pencilWasDown && !palmAfterLift && !intentPalmGuard {
                 func insideChrome(_ v: UIView) -> Bool {
                     guard !v.isHidden, v.alpha > 0.01 else { return false }
                     return v.convert(v.bounds, to: self).insetBy(dx: -6, dy: -6).contains(point)
@@ -1843,6 +1880,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var activePencil: UITouch? {
         didSet { updateFingerScrollViewTouchPolicy() }
     }
+    /// V230 (#9b): Pencil-Down-Tracking auch für Scribble in der Textbox (dort wird
+    /// `activePencil` NICHT gesetzt, weil die Touches an die UITextView gehen).
+    /// Wird in `hitTest` (Merkmal aller Touch-Begins) + `finishTouches` gepflegt.
+    private var pencilTouchIsDown = false
+    private var pencilDownSeenAt: CFTimeInterval = 0
+    private var lastPencilLiftTime: CFTimeInterval = -1
     private var strokeStart: TimeInterval = 0
     /// V197 (#33): Pencil roll captured at the stroke's first sample. Tools that use Pencil
     /// rotation but had no (or a disabled) hover preview never learned their orientation, so
@@ -3734,6 +3777,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.animatingFloatingVisibility = false
                 self.setNeedsLayout()
             }
+            // V230 (#3/#8/#10): Clip-Maske aufs Dock-Ziel synchronisieren (Modell-
+            // Frame ist bereits das Ziel) — sonst rutscht Bar 3 unterwegs/danach
+            // ungeclippt über Bar 2 oder bleibt unsichtbar geclippt stehen.
+            updateBar3CornerClips()
         }
         if let prev = oldPreparedForHover, prev.isTransientPanel,
            let prevBtn = preparedButtons.first(where: { $0.0 == prev })?.1 {
@@ -4524,6 +4571,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.animatingFloatingVisibility = false
                 self.setNeedsLayout()
             }
+            // V230 (#3/#8/#10): Clip-Maske aufs Dock-Ziel synchronisieren (siehe
+            // selectPrepared) — gegen "Bar 3 rutscht über Bar 2" nach Tool-Wechseln.
+            updateBar3CornerClips()
         } else if !draggingFloating && penToPen && !floatingHidden && !isTopBarsHidden && !isSwitchingBar1Tab {
             // V185 (#3): Smoothly animate Bar 3 width when switching between added and removed (temp) pen tools.
             animatePenDockWidth(from: oldFloatingBounds)
@@ -5277,6 +5327,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.updateEraserFilterLockState()
             self.configureFloating(square: false, edge: .top)
             self.floatingBar.center = self.floatingHidden ? self.offscreenCenter(for: .top) : self.dockCenter(.top)
+            // V230 (#3/#8/#10): Center nach configureFloating gesetzt → Maske nachziehen.
+            self.updateBar3CornerClips()
             self.updateHoverCursor()
             self.closePopover()
         }
@@ -8480,16 +8532,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // V92 Red Pin: clearing a `.textBoxEdit` selection that originated from
                 // the pinned Text tool returns immediately to `.text` (keeping Pin active).
                 if !selectionContains(end) {
-                    // V221 (#4): „Klick aufs Blatt entfernt aktuell die ganze Auswahl (falsch) …
-                    // ALLE Fälle in den normalen Textfeld-Modus" — ein Papier-Tap lässt eine
-                    // Textbox-Auswahl NICHT verschwinden, sondern stellt den normalen
-                    // Textfeld-Bearbeiten-Modus (.textBoxEdit) her.
-                    if textSelectionMode == .textBoxEdit || textSelectionMode == .textEdit,
-                       selectedIDs.count == 1,
-                       let bid = selectedIDs.first, indexedStroke(withID: bid)?.isText == true {
-                        enterTextBoxEdit(for: bid)
-                        return
-                    }
+                    // V230 (#9a): Papier-Tap ENTFERNT die Textbox-Auswahl (ersetzt die
+                    // V221-Sonderregel — siehe Finger-Pfad in handleFingerCanvasTap).
+                    // Gilt nur im .textBoxEdit-Zustand; aktiver Schreibfluss läuft
+                    // über den editingTextStrokeID-Zweig oben (Commit → .textBoxEdit).
                     let returnToText = textSelectionMode == .textBoxEdit &&
                         returnToTextToolWhenCleared && isTextToolPinned
                     clearSelection()
@@ -14935,6 +14981,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             floatingBar.layer.borderWidth = 0
             floatingBar.layer.shadowOpacity = 0
             floatingBar.layer.cornerRadius = 0
+            // V230 (#3/#8/#10): Die Top-Clip-Maske gilt nur fürs Top-Dock auf der
+            // Zeichenfläche — im Sticky-Streifen wäre sie falsch (anderes Bezugs-
+            // system) und schnitte Bar 3 oben ab.
+            floatingBar.layer.mask = nil
             compactStickyScroll.contentOffset = .zero
             updateCompactStickyScrollMask()
         } else {
@@ -15140,13 +15190,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         floatingVisibilityEpoch += 1
         let epoch = floatingVisibilityEpoch
         UIView.animate(withDuration: 0.24, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+                       options: [.beginFromCurrentState, .allowUserInteraction],
+                       animations: {
             self.floatingBar.center = hidden ? self.offscreenCenter(for: self.floatingDock) :
                 self.dockCenter(self.floatingDock)
             // V203 (#4): fade in lockstep with the slide — a show must never reveal an
             // invisible bar that a previous reconcile left at `alpha = 0`.
             self.floatingBar.alpha = hidden ? 0 : 1
-        } completion: { _ in
+        }, completion: { _ in
             guard self.floatingVisibilityEpoch == epoch else { return }
             self.animatingFloatingVisibility = false
             // Only the most recent tap owns visibility and destination.
@@ -15160,7 +15211,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // stranded `alpha = 0` made Bar 3 invisible forever ("weg und nicht mehr
             // öffnbar"). One reconcile after the slide keeps the three flags in lockstep.
             self.reconcileBar3Visibility()
-        }
+        })
+        // V230 (#3/#8/#10): Maske sofort aufs (Modell-)Ziel synchronisieren — vorher
+        // blieb sie bis zum nächsten Layout auf der vorherigen Position stehen.
+        updateBar3CornerClips()
     }
 
     private func dockAngle(_ edge: DockEdge) -> CGFloat {
@@ -15291,11 +15345,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V212 (#2): kein `!floatingHidden`-Early-Return mehr (der ließ die Ecken in
         // Slide-Zuständen ungestylt zurück).
         guard !compactStickyActive else { return }
-        if floatingBar.superview === self, floatingBar.bounds.width <= 40 {
-            // V229 (#8/P5): Keine veraltete Maske an degenerierter Geometrie
-            // hängen lassen (Zwischenzustände beim Tool-Wechsel).
-            floatingBar.layer.mask = nil
-        }
+        // V230 (#3/#8/#10): NIEMALS die Maske auf `nil` setzen, nur weil die Bounds
+        // gerade klein/degeneriert sind — eine fehlende Maske bei überlappender
+        // Bar 3 ließ sie sichtbar ÜBER Bar 2 rutschen (Zwischenzustände beim
+        // Tool-Wechsel). Die Maske wird jetzt bei JEDER Center-/Bounds-Änderung
+        // neu synchronisiert (layoutSubviews-Ende + alle Slide-in-/Reconcile-Pfade);
+        // bei width ≤ 40 bleibt die letzte gültige Maske einfach stehen.
         if floatingBar.superview === self, floatingBar.bounds.width > 40 {
             // V228 (#9a): „Bar 3 rutscht über Bar 2 und wird nicht daran
             // geclippt" — die Z-Order stimmt (Bar 3 liegt UNTER barContainer),
@@ -16627,6 +16682,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         addSubview(overlay)
         bringSubviewToFront(hoverOverlay)
         settingsModalOverlay = overlay
+        // V230 (#1): Auswahl + Lasso-Bar SOFORT über das Fenster legen — bisher
+        // lief `enforceCanvasOverlayZOrder` beim Öffnen der Einstellungen nicht
+        // (nur bedingt im Layout), sodass die Auswahl unter dem Dim/Panels des
+        // Fensters verschwand bzw. vom Fensterrand „nach innen gedrückt" wirkte.
+        enforceCanvasOverlayZOrder()
         overlay.presentAnimated()
         updateFingerScrollViewTouchPolicy()
     }
@@ -16638,6 +16698,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if self.settingsModalOverlay === overlay {
                 self.settingsModalOverlay = nil
             }
+            // V230 (#1): kanonische Z-Ordnung nach dem Schließen wiederherstellen.
+            self.enforceCanvasOverlayZOrder()
             self.updateFingerScrollViewTouchPolicy()
         }
     }
@@ -17951,6 +18013,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let currentlyVisible = !floatingBar.isHidden && floatingBar.alpha > 0.5
         guard show != currentlyVisible else {
             if show { floatingBar.center = dockCenter(floatingDock) }
+            // V230 (#3/#8/#10): Center geändert → Clip-Maske MUSS synchron zur neuen
+            // (Modell-)Position neu berechnet werden, sonst bleibt Bar 3 mit der
+            // Maske der alten Position stehen (unsichtbar ODER ungeclippt über Bar 2).
+            if show { updateBar3CornerClips() }
             return
         }
         floatingBar.isUserInteractionEnabled = show
@@ -17962,6 +18028,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.floatingBar.alpha = 1
                 self.floatingBar.center = self.dockCenter(self.floatingDock)
             }
+            // V230 (#3/#8/#10): Modell-Frame ist jetzt das Dock-Ziel — Maske sofort
+            // auf die Zielposition synchronisieren (die Maske reist lokal mit der
+            // Bar; am Ziel stimmt sie exakt, unterwegs verdeckt Bar 2 die Mitte).
+            updateBar3CornerClips()
         } else {
             UIView.animate(withDuration: 0.16, delay: 0,
                            options: [.beginFromCurrentState]) {
@@ -19206,6 +19276,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         ? offscreenCenter(for: floatingDock) : dockCenter(floatingDock)
                 }
             }
+            // V230 (#3/#8/#10): Z-Order + Clip-Maske in JEDEM Layout-Pass garantieren —
+            // Bar 3 immer UNTER barContainer und immer mit zur aktuellen (Modell-)
+            // Position passender Maske. Verhindert "Bar 3 rutscht über Bar 2" in allen
+            // Ruhezuständen, unabhängig davon, welcher Pfad Center/Bounds geändert hat
+            // (Formen-Commit, Textfeld-Build, Tool-Wechsel, Reconcile).
+            if floatingBar.superview === self, barContainer.superview === self,
+               let fi = subviews.firstIndex(of: floatingBar),
+               let bi = subviews.firstIndex(of: barContainer), fi > bi {
+                insertSubview(floatingBar, belowSubview: barContainer)
+            }
+            updateBar3CornerClips()
             historyBar.layer.shadowPath = UIBezierPath(roundedRect: historyBar.bounds,
                 cornerRadius: 12).cgPath
             // V107 (#2): Never snap `historyBar.isHidden` / `alpha` while Read-Only or Top-Bars
@@ -19807,14 +19888,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 return
             }
             if !selectionContains(point) {
-                // V221 (#4): siehe Pencil-Pfad — Papier-Tap: Textbox bleibt im normalen
-                // Textfeld-Bearbeiten-Modus (.textBoxEdit), KEINE Voll-Deselektierung.
-                if textSelectionMode == .textBoxEdit || textSelectionMode == .textEdit,
-                   selectedIDs.count == 1,
-                   let bid = selectedIDs.first, indexedStroke(withID: bid)?.isText == true {
-                    enterTextBoxEdit(for: bid)
-                    return
-                }
+                // V230 (#9a): Wegklick mit dem Finger ENTFERNT die Textbox-Auswahl
+                // (ersetzt die V221-Sonderregel, die die Auswahl beim Papier-Tap
+                // immer wieder in .textBoxEdit zurücksetzte — Deselektieren war
+                // damit unmöglich). Gilt nur im .textBoxEdit-Zustand (Box gewählt,
+                // kein Tippen); während aktiver Eingabe greift weiterhin der
+                // Commit-Pfad oben (→ .textBoxEdit).
                 let returnToText = textSelectionMode == .textBoxEdit &&
                     returnToTextToolWhenCleared && isTextToolPinned
                 clearSelection()
@@ -20417,12 +20496,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.searchHitPulseBox.alpha = 0.5
             self.searchHitPulseBox.layer.borderWidth = 4
         }
+        // V230 (#2): KEIN automatisches Ausblenden mehr nach 3,4 s — die
+        // Markierung bleibt stehen (atmend), bis ein neuer Treffer, ein
+        // Seitenwechsel oder `clearSearchHitPulse()` sie ersetzt. Vorher
+        // war die Markierung beim Zoomen/Verschieben oft schon verschwunden.
         searchHitPulseHideWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.fadeOutSearchHitPulse(generation: generation)
-        }
-        searchHitPulseHideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.4, execute: work)
+        searchHitPulseHideWork = nil
+        _ = generation
     }
 
     private func fadeOutSearchHitPulse(generation: Int) {
@@ -20468,7 +20548,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if !searchHitPulseView.isHidden { searchHitPulseView.isHidden = true }
             return
         }
-        let page = screenFrame(forPage: pageIndex)
+        // V230 (#2): Lage aus der PRÄSENTATIONSWISSEN Seitenlage (CA-Follower /
+        // Live-Scroll-Zustand) statt aus dem reinen `pan`/`zoom`-Modell — sonst
+        // hängt die Markierung beim Zoomen/Verschieben hinterher oder springt.
+        // Der Guard oben stellt sicher, dass `pageIndex == activePageIndex`.
+        let page = presentationAwarePageFrame()
         // Vision-Norm (unten-links) → Bildschirm (oben-links), mit etwas Luft.
         let rect = CGRect(x: page.minX + norm.minX * page.width,
                           y: page.minY + (1 - norm.maxY) * page.height,
@@ -22981,7 +23065,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        if scrollView === fingerScrollView && ownedApplyingFrame { return }
+        if scrollView === fingerScrollView && ownedApplyingFrame {
+            // V230 (#2): Suchtreffer-Markierung folgt JEDEM eigenen Frame.
+            syncSearchHitPulseFrame()
+            return
+        }
         let userActivelyScrolling = scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
         if scrollView === compactStickyScroll {
             if userActivelyScrolling {
@@ -23035,6 +23123,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V210 (#1): Custom-Thumb — Position JEDS Tick nachführen (auch beim Ausfaden).
         layoutCustomScrollIndicator()
         flashDocumentScrollIndicators()
+        // V230 (#2): Markierung folgt jedem Scroll-Tick (Pan/Zoom).
+        syncSearchHitPulseFrame()
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
@@ -29851,6 +29941,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func finishTouches(_ touches: Set<UITouch>, event: UIEvent?, cancelled: Bool) {
         let releasedFinger = touches.contains { fingers[$0] != nil }
         let releasedPencil = touches.contains { $0 === activePencil }
+        // V230 (#9b): Pencil-Lift hier ebenfalls ins Tracking übernehmen (Scribble-
+        // Touches enden ggf. nur in der UITextView — `hitTest` sieht ihr Ende nicht).
+        if touches.contains(where: { $0.type == .pencil }) {
+            pencilTouchIsDown = false
+            lastPencilLiftTime = CACurrentMediaTime()
+        }
         defer {
             for touch in touches where touch === activeCapacitiveStylusTouch {
                 activeCapacitiveStylusTouch = nil
@@ -36209,9 +36305,19 @@ extension NotebookView: UITextViewDelegate {
         let docW = max(1, layout.contentSize.width)
         let docH = max(1, layout.contentSize.height)
 
-        func visibleNormRect() -> CGRect {
+        // V230 (#6): Geprüft wird der Sichtbereich ÜBER dem unteren Bereich
+        // (dem Zoom-Panel) — also nur der obere, tatsächlich freie Teil der
+        // Canvas. Das Panel steht beim Aktivieren bereits in seiner
+        // Endlage (die Slide-in-Animation startet erst danach).
+        let panelTopY = (!zoomViewPanel.isHidden && zoomViewPanel.bounds.height > 1)
+            ? zoomViewPanel.frame.minY : canvasRect.maxY
+        let upperRect = CGRect(x: canvasRect.minX, y: canvasRect.minY,
+                               width: canvasRect.width,
+                               height: max(1, min(panelTopY, canvasRect.maxY) - canvasRect.minY))
+
+        func visibleNormRect(in screenRect: CGRect) -> CGRect {
             let doc = documentFrame
-            let vis = canvasRect.intersection(doc)
+            let vis = screenRect.intersection(doc)
             guard !vis.isNull, vis.width > 1, vis.height > 1 else { return .zero }
             let invZ = 1 / max(0.01, zoom)
             return CGRect(x: (vis.minX - doc.minX) * invZ / docW,
@@ -36220,32 +36326,35 @@ extension NotebookView: UITextViewDelegate {
                           height: vis.height * invZ / docW)
         }
 
-        let vis = visibleNormRect()
+        let vis = visibleNormRect(in: upperRect)
         guard vis.width > 1e-4, vis.height > 1e-4 else { return }
         let boxArea = box.width * box.height
         let visArea = vis.width * vis.height
         let intersection = vis.intersection(box)
         let coverage = intersection.isNull ? 0 : (intersection.width * intersection.height) / visArea
 
-        // Ziel-Pan: Box-Zentrum exakt in der Canvas-Mitte (Layout-Koordinaten).
-        func centeredPan(forZoom z: CGFloat) -> CGPoint {
-            CGPoint(x: (docW * 0.5 - box.midX * docW) * z,
-                    y: (docH * 0.5 - box.midY * docW) * z)
+        if coverage <= 0.5 {
+            // Box bedeckt ≤ 50 % des oberen Sichtbereichs — Ansicht in Ruhe lassen.
+            return
         }
 
-        if coverage <= 0.5 {
-            // V229 (#6): Box bedeckt ≤ 50 % — Ansicht komplett in Ruhe lassen.
-            return
-        } else {
-            // Herauszoomen, bis die sichtbare Fläche doppelt so groß ist wie
-            // die Box (dann deckt sie — voll sichtbar & zentriert — genau
-            // 50 % ab). Sichtbare Fläche skaliert mit 1/Zoom².
-            let k = sqrt(visArea / (2 * boxArea))
-            let newZoom = max(effectiveMinimumZoom, zoom * min(1, k))
-            zoom = newZoom
-            pan = constrained(centeredPan(forZoom: newZoom))
-            gesturePan = pan
-        }
+        // V230 (#6): Über der Hälfte bedeckt — so weit herauszoomen, dass die
+        // Box (voll sichtbar & zentriert) im oberen Sichtbereich deutlich
+        // UNTER 50 % bleibt (Ziel 45 % als Sicherheitspuffer), und die Box in
+        // die Mitte des oberen Sichtbereichs verschieben. Sichtbare Fläche
+        // skaliert mit 1/Zoom².
+        let targetCoverage: CGFloat = 0.45
+        let k = sqrt(visArea * targetCoverage / boxArea)
+        let newZoom = max(effectiveMinimumZoom, zoom * min(1, k))
+        zoom = newZoom
+
+        let targetCenter = CGPoint(x: upperRect.midX, y: upperRect.midY)
+        let offsetX = targetCenter.x - canvasRect.midX
+        let offsetY = targetCenter.y - canvasRect.midY
+        let centeredPan = CGPoint(x: offsetX + (docW * 0.5 - box.midX * docW) * newZoom,
+                                  y: offsetY + (docH * 0.5 - box.midY * docW) * newZoom)
+        pan = constrained(centeredPan)
+        gesturePan = pan
         // Wie in `snapToFullyZoomedOutPage`: Zielzustand in der ScrollView erzwingen.
         lastFingerContentSize = .zero
         syncFingerScrollViewGeometry()

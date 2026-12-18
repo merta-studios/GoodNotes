@@ -343,6 +343,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
 
     // Long-Press Drag-and-Drop State (PenPaletteViewController-style live empty gap)
     private var longPressRecognizer: UILongPressGestureRecognizer!
+    /// V230 (#7): Zweiter Finger scrollt während eines Karten-Drags — ein Finger
+    /// hält die Karte gedrückt, der andere Finger scrollt die Liste (Seite
+    /// schnell an die Zielposition bringen). Nur während des Drags aktiviert.
+    private var dragScrollPanRecognizer: UIPanGestureRecognizer!
     private var dragOriginIndex: Int?
     private var dragCurrentIndex: Int?
     private var draggingCard: SidebarPageCardView?
@@ -441,6 +445,11 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         // V218 (#17): eigene Trefferliste + Hinweiszeile (deutlich unterscheidbar).
         searchResultsScroll.backgroundColor = .clear
         searchResultsScroll.alwaysBounceVertical = true
+        // V230 (#2): Zeilen sind UIControls (Tap-Ziele) — ohne diese Option
+        // verweigert touchesShouldCancel das Scrollen, sobald ein Drag auf
+        // einer Zeile beginnt (Liste wirkte bei ~444 Treffern unscrollbar).
+        // Ziehen scrollt jetzt überall, Tippen löst weiterhin aus.
+        searchResultsScroll.alwaysCancelsControlTracking = true
         searchResultsScroll.isHidden = true
         pagesBodyContainer.addSubview(searchResultsScroll)
         searchHintLabel.font = AppTheme.futuraMedium(12.5)
@@ -630,6 +639,13 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         longPressRecognizer.minimumPressDuration = 0.28
         longPressRecognizer.delegate = self
         gridScrollView.addGestureRecognizer(longPressRecognizer)
+        // V230 (#7): Scroll-Pan für den zweiten Finger während des Drags.
+        dragScrollPanRecognizer = UIPanGestureRecognizer(
+            target: self, action: #selector(handleDragScrollPan(_:)))
+        dragScrollPanRecognizer.maximumNumberOfTouches = 1
+        dragScrollPanRecognizer.delegate = self
+        dragScrollPanRecognizer.isEnabled = false
+        gridScrollView.addGestureRecognizer(dragScrollPanRecognizer)
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.headerDivider.backgroundColor = AppTheme.border
@@ -976,7 +992,17 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         searchPrevButton.alpha = searchPrevButton.isEnabled ? 1 : 0.35
         searchNextButton.alpha = searchNextButton.isEnabled ? 1 : 0.35
         // V228 (#2): Positionsanzeige „x von y".
-        searchPositionLabel.text = selected.map { "\($0 + 1) von \(searchHits.count)" } ?? ""
+        // V230 (#2): „Ganz unten: wenn noch kein Suchergebnis ausgewählt ist,
+        // einfach Gesamtanzahl anzeigen, z. B. ‚5 Suchergebnisse‘, statt ‚x von y‘."
+        if let selected {
+            searchPositionLabel.text = "\(selected + 1) von \(searchHits.count)"
+        } else if searchHits.count == 1 {
+            searchPositionLabel.text = "1 Suchergebnis"
+        } else if !searchHits.isEmpty {
+            searchPositionLabel.text = "\(searchHits.count) Suchergebnisse"
+        } else {
+            searchPositionLabel.text = ""
+        }
     }
 
     /// V227 (#4): Trefferfelder OHNE Hintergrund, getrennt durch Haarlinien.
@@ -1036,27 +1062,24 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                     line.isUserInteractionEnabled = false
                     header.addSubview(line)
                 }
-                // Aktive-Seite-Marker (grüner Punkt, tag 996) — ersetzt das
-                // V228-Grau (wirkt deaktiviert/nicht anklickbar).
-                let dot = UIView()
-                dot.tag = 996
-                dot.backgroundColor = AppTheme.penSelection
-                dot.layer.cornerRadius = 4
-                dot.isUserInteractionEnabled = false
-                dot.isHidden = true
-                header.addSubview(dot)
+                // V230 (#2): KEIN grüner Punkt mehr auf der aktiven Seite
+                // („Seite soll keinen grünen Punkt haben, wenn man darauf
+                // ist") — der Punkt (tag 996) ist entfernt. Titel links groß,
+                // Trefferanzahl rechts (tag 992).
                 let headLabel = UILabel()
                 headLabel.tag = 993
-                let headAttr = NSMutableAttributedString(
-                    string: "Seite \(hit.pageIndex + 1)",
-                    attributes: [.font: AppTheme.futuraDemi(16),
-                                 .foregroundColor: AppTheme.ink])
-                headAttr.append(NSAttributedString(
-                    string: "  ·  \(pageCounts[hit.pageIndex] ?? 0) Treffer",
-                    attributes: [.font: AppTheme.futuraMedium(12.5),
-                                 .foregroundColor: UIColor.secondaryLabel]))
-                headLabel.attributedText = headAttr
+                headLabel.font = AppTheme.futuraDemi(20)
+                headLabel.textColor = AppTheme.ink
+                headLabel.text = "Seite \(hit.pageIndex + 1)"
                 header.addSubview(headLabel)
+                let countLabel = UILabel()
+                countLabel.tag = 992
+                countLabel.font = AppTheme.futuraMedium(14)
+                countLabel.textColor = .secondaryLabel
+                countLabel.textAlignment = .right
+                let hitCount = pageCounts[hit.pageIndex] ?? 0
+                countLabel.text = hitCount == 1 ? "1 Treffer" : "\(hitCount) Treffer"
+                header.addSubview(countLabel)
                 header.accessibilityIdentifier = "page-\(hit.pageIndex)"
                 searchResultsScroll.addSubview(header)
                 searchHeaderRows.append(header)
@@ -1068,23 +1091,23 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
 
             let snippet = UILabel()
             snippet.tag = 997
-            snippet.numberOfLines = 2
-            snippet.font = AppTheme.futuraMedium(12)
+            snippet.numberOfLines = 3
+            snippet.font = AppTheme.futuraMedium(13.5)
             snippet.textColor = .secondaryLabel
             snippet.isUserInteractionEnabled = false
             let attr = NSMutableAttributedString(string: hit.snippet, attributes: [
-                .font: AppTheme.futuraMedium(12),
+                .font: AppTheme.futuraMedium(13.5),
                 .foregroundColor: UIColor.secondaryLabel
             ])
             if hit.matchRange.location != NSNotFound,
                hit.matchRange.location + hit.matchRange.length <= (hit.snippet as NSString).length {
-                // V229 (#2): Textmarker statt Abdeckung — gelber, halbtransparenter
-                // Hintergrund, der Text selbst bleibt dunkel und voll lesbar
-                // (vorher grüner Text auf Grün — kaum lesbar).
+                // V230 (#2): Treffer GRÜN markieren statt gelb — halbtransparenter
+                // grüner Marker-Hintergrund, der Text selbst bleibt dunkel und
+                // voll lesbar (scheint durch den Marker hindurch).
                 attr.addAttribute(.foregroundColor, value: AppTheme.ink,
                                   range: hit.matchRange)
                 attr.addAttribute(.backgroundColor,
-                                  value: UIColor.systemYellow.withAlphaComponent(0.45),
+                                  value: AppTheme.penSelection.withAlphaComponent(0.38),
                                   range: hit.matchRange)
             }
             snippet.attributedText = attr
@@ -1128,8 +1151,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     /// Zeilen). Wird von `renderSearchHits` UND `layoutSubviews` gerufen,
     /// damit Breitenänderungen dieselbe Geometrie erzeugen.
     private func layoutSearchRows(width: CGFloat) {
-        let headerH: CGFloat = 34
-        let rowH: CGFloat = 76
+        // V230 (#2): Felder deutlich größer (Kopf 34→48, Zeilen 76→118),
+        // Titel und Trefferanzahl entsprechend größer.
+        let headerH: CGFloat = 48
+        let rowH: CGFloat = 118
         let pad: CGFloat = 16
         var y: CGFloat = 4
         var headerIdx = 0
@@ -1146,12 +1171,12 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                             sub.frame = CGRect(x: pad, y: 0, width: max(40, width - pad * 2), height: 0.6)
                         case 995: // untere Linie
                             sub.frame = CGRect(x: pad, y: headerH - 0.6, width: max(40, width - pad * 2), height: 0.6)
-                        case 996: // Aktive-Seite-Punkt (links vor dem Titel)
-                            sub.frame = CGRect(x: pad, y: (headerH - 8) / 2, width: 8, height: 8)
-                        case 993: // Titel
-                            let dotShown = !(sub.superview?.viewWithTag(996)?.isHidden ?? true)
-                            sub.frame = CGRect(x: pad + (dotShown ? 14 : 0), y: (headerH - 22) / 2,
-                                               width: max(60, width - pad * 2 - 14), height: 22)
+                        case 992: // Trefferanzahl rechts
+                            sub.frame = CGRect(x: width - pad - 120, y: (headerH - 22) / 2,
+                                               width: 120, height: 22)
+                        case 993: // Titel links (V230: ohne Punkt davor)
+                            sub.frame = CGRect(x: pad, y: (headerH - 26) / 2,
+                                               width: max(60, width - pad * 2 - 130), height: 26)
                         default:
                             break
                         }
@@ -1170,28 +1195,17 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         searchResultsScroll.contentSize = CGSize(width: width, height: searchHits.isEmpty ? 1 : y + 8)
     }
 
-    /// V229 (#2): KEIN Ausgrauen mehr — die V228-Alpha-Dimmung wirkte
-    /// deaktiviert/nicht anklickbar. Stattdessen markiert nur ein grüner
-    /// Punkt im Gruppenkopf die aktuell angezeigte Seite; alle Zeilen
-    /// bleiben voll sichtbar und anklickbar.
+    /// V229 (#2): KEIN Ausgrauen — alle Zeilen bleiben voll sichtbar und
+    /// anklickbar. V230 (#2): auch kein grüner Punkt mehr auf der aktiven
+    /// Seite („Seite soll keinen grünen Punkt haben, wenn man darauf ist")
+    /// — die Kopf-Auswahl lebt allein in `layoutSearchRows` (Titel links,
+    /// Trefferanzahl rechts). Diese Funktion stellt nur noch die volle
+    /// Deckkraft aller Zeilen-Elemente sicher.
     private func applySearchSamePageGraying() {
         guard showingSearchPlaceholder, !searchHits.isEmpty else { return }
         for row in searchResultRows {
             for sub in row.subviews where sub.tag == 997 || sub.tag == 998 {
                 sub.alpha = 1
-            }
-        }
-        for header in searchHeaderRows {
-            guard let id = header.accessibilityIdentifier, id.hasPrefix("page-"),
-                  let page = Int(id.dropFirst(5)) else { continue }
-            header.viewWithTag(996)?.isHidden = page != activePageIndex
-        }
-        // Titel-Position an den Punkt anpassen (liegt der Punkt im Header,
-        // rückt der Titel 14 pt nach rechts).
-        for header in searchHeaderRows {
-            let dotShown = !(header.viewWithTag(996)?.isHidden ?? true)
-            if let label = header.viewWithTag(993) {
-                label.frame.origin.x = 16 + (dotShown ? 14 : 0)
             }
         }
     }
@@ -1201,7 +1215,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         _ = index
         let w = row.bounds.width
         let pad: CGFloat = 16
-        let shotSide: CGFloat = 60
+        let shotSide: CGFloat = 88
         let textW = max(60, w - pad * 2 - shotSide - 12)
         for sub in row.subviews {
             switch sub.tag {
@@ -1235,7 +1249,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let strokes = summary.strokes
         let template = summary.template
         let hitRect = hit.rect
-        let renderSide: CGFloat = 360
+        // V230 (#2): höhere Render-Auflösung, damit der stärker gezoomte
+        // Ausschnitt scharf bleibt (vorher 360 px → weicher Matsch).
+        let renderSide: CGFloat = 640
         renderQueue.async { [weak self] in
             let pageImage = PassivePageRenderer.render(
                 strokes: strokes, template: template,
@@ -1245,17 +1261,22 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 // Treffer-Mitte in Bildkoordinaten (Vision-Y ist unten→oben).
                 let cx = hitRect.midX
                 let cyTop = 1 - hitRect.midY
-                // V229 (#2): Deutlich näher am Treffer gezoomt (vorher 0.58 =
-                // zu weit raus) — der Ausschnitt zeigt den Trefferbereich groß.
-                let sideFrac: CGFloat = 0.30
-                let cropW = pageImage.size.width * sideFrac
-                let cropH = pageImage.size.height * sideFrac
-                var originX = cx * pageImage.size.width - cropW / 2
-                var originY = cyTop * pageImage.size.height - cropH / 2
-                originX = max(0, min(pageImage.size.width - cropW, originX))
-                originY = max(0, min(pageImage.size.height - cropH, originY))
-                let cropRect = CGRect(x: originX / pageImage.scale, y: originY / pageImage.scale,
-                                      width: cropW / pageImage.scale, height: cropH / pageImage.scale)
+                // V230 (#2): QUADRATISCHER Pixel-Crop statt Rechteck — der alte
+                // Crop (0.30·Breite × 0.30·Höhe) war bei Hochformat-Seiten ein
+                // hohes Rechteck, das in die quadratische Ausgabe geclippt wurde
+                // und die grüne Box gegen den sichtbaren Ausschnitt verrutschen
+                // ließ. Jetzt: quadratischer Ausschnitt in Pixeln, stärker
+                // gezoomt (0.24 statt 0.30 Breitenanteil), Box exakt über dieselbe
+                // Abbildung gerechnet — was hinter der Markierung steht, ist
+                // sichtbar (Marker nur noch 0.28 deckend statt 0.42).
+                let pw = pageImage.size.width
+                let ph = pageImage.size.height
+                let sideFrac: CGFloat = 0.24
+                let cropSide = pw * sideFrac
+                var originX = cx * pw - cropSide / 2
+                var originY = cyTop * ph - cropSide / 2
+                originX = max(0, min(max(0, pw - cropSide), originX))
+                originY = max(0, min(max(0, ph - cropSide), originY))
                 let outSide: CGFloat = 272
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = 1
@@ -1263,23 +1284,28 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                                                  format: format).image { ctx in
                     // Ausschnitt: auf die Ausgabegröße clippen und das Bild um
                     // den Crop-Ursprung versetzen (kein draw(at:from:) in UIKit-Swift).
+                    // Der quadratische Crop wird 1:1 auf die Ausgabe skaliert.
                     ctx.cgContext.saveGState()
                     ctx.cgContext.clip(to: CGRect(x: 0, y: 0, width: outSide, height: outSide))
-                    ctx.cgContext.translateBy(x: -cropRect.minX, y: -cropRect.minY)
+                    let s = outSide / cropSide
+                    // Reihenfolge: scaleBy ZUERST (äußerste Transformation),
+                    // dann translate — ergibt exakt s·(p − origin) wie die Box.
+                    ctx.cgContext.scaleBy(x: s, y: s)
+                    ctx.cgContext.translateBy(x: -originX, y: -originY)
                     pageImage.draw(at: .zero)
                     ctx.cgContext.restoreGState()
-                    // Treffer-Grün: Box in den Ausschnitt abbilden (Y gespiegelt).
-                    let hx = (hitRect.minX * pageImage.size.width - originX) / cropW * outSide
-                    let hw = max(4, hitRect.width * pageImage.size.width / cropW * outSide)
-                    let topY = 1 - hitRect.maxY
-                    let hy = (topY * pageImage.size.height - originY) / cropH * outSide
-                    let hh = max(4, hitRect.height * pageImage.size.height / cropH * outSide)
+                    // Treffer-Grün: Box exakt in denselben Ausschnitt abbilden
+                    // (Vision-Y gespiegelt: (1 − maxY) ist die Oberkante).
+                    let hx = (hitRect.minX * pw - originX) / cropSide * outSide
+                    let hw = max(6, hitRect.width * pw / cropSide * outSide)
+                    let hy = ((1 - hitRect.maxY) * ph - originY) / cropSide * outSide
+                    let hh = max(6, hitRect.height * ph / cropSide * outSide)
                     let box = CGRect(x: hx, y: hy, width: hw, height: hh)
-                    AppTheme.penSelection.withAlphaComponent(0.42).setFill()
+                    AppTheme.penSelection.withAlphaComponent(0.28).setFill()
                     UIRectFill(box)
                     AppTheme.penSelection.setStroke()
                     let path = UIBezierPath(roundedRect: box.insetBy(dx: 1, dy: 1), cornerRadius: 3)
-                    path.lineWidth = 2.5
+                    path.lineWidth = 3
                     path.stroke()
                 }
             }
@@ -2202,6 +2228,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             dragCurrentIndex = hitIdx
             draggingCard = card
             gridScrollView.isScrollEnabled = false
+            // V230 (#7): Jetzt darf der zweite Finger scrollen, während dieser
+            // Finger die Karte hält.
+            dragScrollPanRecognizer?.isEnabled = true
             UISelectionFeedbackGenerator().selectionChanged()
 
             if let snap = card.snapshotView(afterScreenUpdates: false) {
@@ -2249,6 +2278,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                     self.draggingCard = nil
                     self.dragOriginIndex = nil
                     self.dragCurrentIndex = nil
+                    self.dragScrollPanRecognizer?.isEnabled = false
                     self.gridScrollView.isScrollEnabled = true
                     if let o = origin, let f = finalIdx, o != f {
                         // V116 (#9): Firm haptic confirmation once the page drop settles.
@@ -2269,6 +2299,38 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         default:
             break
         }
+    }
+
+    /// V230 (#7): Zweiter Finger scrollt die Liste, während der erste Finger die
+    /// Karte gedrückt hält — die Karte bleibt unter dem ersten Finger, die
+    /// Slots wandern darunter hindurch (Reorder-Ziel wird sofort neu bestimmt).
+    @objc private func handleDragScrollPan(_ recognizer: UIPanGestureRecognizer) {
+        guard draggingCard != nil, let ghost = dragGhostView else { return }
+        let dy = recognizer.translation(in: gridScrollView).y
+        recognizer.setTranslation(.zero, in: gridScrollView)
+        guard abs(dy) > 0.1 else { return }
+        let maxY = max(0, gridScrollView.contentSize.height - gridScrollView.bounds.height)
+        let nextY = min(maxY, max(0, gridScrollView.contentOffset.y - dy))
+        if abs(nextY - gridScrollView.contentOffset.y) > 0.1 {
+            gridScrollView.contentOffset.y = nextY
+            updateDragReorderTarget(forGhostCenterInSelf: ghost.center)
+        }
+        if recognizer.state == .ended || recognizer.state == .cancelled {
+            recognizer.setTranslation(.zero, in: gridScrollView)
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        // V230 (#7): Scroll-Pan (2. Finger) gleichzeitig mit dem Long-Press-Drag
+        // (1. Finger) erlauben.
+        if gestureRecognizer === dragScrollPanRecognizer && otherGestureRecognizer === longPressRecognizer {
+            return true
+        }
+        if gestureRecognizer === longPressRecognizer && otherGestureRecognizer === dragScrollPanRecognizer {
+            return true
+        }
+        return false
     }
 
     private func updateDragReorderTarget(forGhostCenterInSelf centerInSelf: CGPoint) {
@@ -2351,6 +2413,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
 
     private func finishCancelledDrag() {
         stopDragAutoScroll()
+        dragScrollPanRecognizer?.isEnabled = false
         draggingCard?.alpha = 1
         dragGhostView?.removeFromSuperview()
         dragGhostView = nil
