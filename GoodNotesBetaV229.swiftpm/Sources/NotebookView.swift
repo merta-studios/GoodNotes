@@ -1000,6 +1000,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var zoomOutFloorRatchet: CGFloat = 1.0
     private var isMetalEngineActive: Bool { MetalInkContext.shared != nil }
     private let selectionOverlay = SelectionOverlay(frame: .zero)
+    /// V229 Build-Fix (Crash-Log 2026-12-18): Re-Entrancy-Schutz für
+    /// `updateSelectionOverlay()` — siehe dort.
+    private var selectionOverlaySyncInProgress = false
     private let selectionBar = SelectionActionBar(frame: .zero)
     /// V228 (#2): Pulsierende Suchtreffer-Markierung auf der Zeichenfläche.
     private let searchHitPulseView = UIView()
@@ -7793,6 +7796,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private func updateSelectionOverlay() {
+        // V229 Build-Fix (Crash-Log 2026-12-18, „Thread stack size exceeded"):
+        // Endlos-Rekursion `updateSelectionOverlay ↔ updateFingerScrollViewTouchPolicy`.
+        // Die erste Zeile ruft die Touch-Policy, deren V229-Block (Overlay versteckt +
+        // Lasso-Punkte/Auswahl vorhanden) DIESE Funktion erneut aufruft — bevor der
+        // äußere Aufruf je `selectionOverlay.isHidden = !visible` erreicht. Folge:
+        // Stack-Overflow bei JEDER Auswahl-Erzeugung (Lasso-Strich, Text antippen,
+        // Formen-/Notiz-/Tabellen-Commit, Objekt-/Bild-Einfügen). Der verschachtelte
+        // Aufruf darf sofort zurückkehren — der äußere Aufruf erledigt den kompletten
+        // Sync danach ohnehin (inkl. `isHidden`-Setzen).
+        guard !selectionOverlaySyncInProgress else { return }
+        selectionOverlaySyncInProgress = true
+        defer { selectionOverlaySyncInProgress = false }
         updateFingerScrollViewTouchPolicy()
         selectionOverlay.paper = presentationAwarePageFrame()
         // V105 (#13) / V106 (#7): Provide unobstructed visible canvas rect so slid green table
