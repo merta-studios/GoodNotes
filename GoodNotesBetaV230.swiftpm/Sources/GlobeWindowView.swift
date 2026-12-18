@@ -2039,9 +2039,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func chatSidebarRowTapped(_ sender: UIButton) {
-        // V230 (#5): Tippen direkt nach dem Schließen des Kontextmenüs ignorieren
+        // V230 (#5): Tippen direkt nach der Anzeige des Kontextmenüs ignorieren
         // (Loslassen des langen Drucks darf den Chat nicht versehentlich öffnen).
-        if CACurrentMediaTime() - chatContextMenuEndedAt < 0.6 { return }
+        if CACurrentMediaTime() - chatContextMenuEndedAt < 1.2 { return }
         guard let idStr = sender.accessibilityIdentifier,
               let id = UUID(uuidString: idStr),
               let stored = AIChatStore.shared.chat(withID: id) else { return }
@@ -2160,8 +2160,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         refreshChatChrome()
     }
 
-    /// Zeitpunkt des letzten Kontextmenü-Schließens — schützt davor, dass das
-    /// Loslassen nach dem Menü die Zeile versehentlich antippt (V230 #5).
+    /// Zeitpunkt der letzten Kontextmenü-Anzeige — schützt davor, dass das
+    /// Loslassen des langen Drucks die Zeile versehentlich antippt (V230 #5).
     private var chatContextMenuEndedAt: CFTimeInterval = -1
 
     // V230 (#5): Gedrückthalten öffnet ein Kontextmenü an der Zeile (Vorschau =
@@ -2173,7 +2173,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
               let idStr = row.accessibilityIdentifier,
               let id = UUID(uuidString: idStr),
               let stored = AIChatStore.shared.chat(withID: id) else { return nil }
-        return UIContextMenuConfiguration(identifier: idStr, previewProvider: nil) { [weak self] _ in
+        return UIContextMenuConfiguration(identifier: idStr as NSString, previewProvider: nil) { [weak self] _ in
             guard let self else { return UIMenu() }
             let rename = UIAction(title: "Umbenennen", image: UIImage(systemName: "pencil")) { _ in
                 guard let host = self.owningViewController() else { return }
@@ -2189,8 +2189,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
-                                willEndDisplayingMenuFor configuration: UIContextMenuConfiguration,
-                                animator: UIContextMenuInteractionAnimating?) {
+                                willDisplayMenuFor configuration: UIContextMenuConfiguration,
+                                animator: (any UIContextMenuInteractionAnimating)?) {
         chatContextMenuEndedAt = CACurrentMediaTime()
     }
 

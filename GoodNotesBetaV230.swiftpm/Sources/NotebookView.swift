@@ -130,8 +130,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             || (pencilTouchIsDown && pencilNow0 - pencilDownSeenAt < 1.5)
         let pencilIntentFresh = pencilNow0 < pencilIntentUntil
         let pencilRecentlyLifted = pencilNow0 - lastPencilLiftTime < 0.5
-        if let event {
-            for t in event.allTouches where t.type == .pencil {
+        if let event, let allTouches = event.allTouches {
+            for t in allTouches where t.type == .pencil {
                 if t.phase == .began || t.phase == .moved || t.phase == .stationary {
                     pencilTouchIsDown = true
                     pencilDownSeenAt = pencilNow0
