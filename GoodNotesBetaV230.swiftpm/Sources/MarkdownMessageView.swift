@@ -663,6 +663,12 @@ final class MarkdownMessageView: UIView {
 
             // Code-Block (fenced)
             if trimmed.hasPrefix("```") {
+                // V230 (#5): Info-String auswerten — ```math / ```latex / ```tex
+                // ist MATHE, kein Code (Modelle liefern Formeln häufig so; vorher
+                // landete Mathe als Monospace-Code-Block = „nur Code angezeigt").
+                let fenceInfo = String(trimmed.dropFirst(3))
+                    .trimmingCharacters(in: .whitespaces).lowercased()
+                let isMathFence = ["math", "latex", "tex"].contains(fenceInfo)
                 i += 1
                 var code: [String] = []
                 while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
@@ -670,6 +676,15 @@ final class MarkdownMessageView: UIView {
                     i += 1
                 }
                 i += 1
+                if isMathFence {
+                    let l = ChatSelectableTextView()
+                    l.numberOfLines = 0
+                    l.textAlignment = .center
+                    l.attributedText = MathTypesetter.render(
+                        code.joined(separator: " "), size: 16, color: baseColor)
+                    blocks.append((wrapPad(l, pad: 10), 12))
+                    continue
+                }
                 let l = ChatSelectableTextView()
                 l.numberOfLines = 0
                 l.font = UIFont(name: "Menlo", size: 12) ?? UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -682,23 +697,82 @@ final class MarkdownMessageView: UIView {
                 continue
             }
 
-            // Mathe-Block
+            // Mathe-Block $$…$$ (ein- oder mehrzeilig; Text dahinter bleibt Text)
             if trimmed.hasPrefix("$$") {
-                var tex = String(trimmed.dropFirst(2))
-                if tex.hasSuffix("$$") { tex = String(tex.dropLast(2)) }
+                // V230 (#5): Die alte Logik verschluckte bei einzeiligem $$…$$
+                // die FOLGENDEN Zeilen (Schleife lief weiter, bis eine Zeile auf
+                // $$ endete) — Formeln erschienen gar nicht/nur als Code-Matsch.
+                var rest = String(trimmed.dropFirst(2))
+                var trailing = ""
                 i += 1
-                while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasSuffix("$$") {
-                    tex += " " + lines[i].trimmingCharacters(in: .whitespaces)
-                    i += 1
+                if let close = rest.range(of: "$$") {
+                    trailing = String(rest[close.upperBound...])
+                    rest = String(rest[..<close.lowerBound])
+                } else {
+                    while i < lines.count {
+                        let t = lines[i].trimmingCharacters(in: .whitespaces)
+                        i += 1
+                        if let close = t.range(of: "$$") {
+                            rest += " " + t[..<close.lowerBound]
+                            trailing = String(t[close.upperBound...])
+                            break
+                        }
+                        rest += " " + t
+                    }
                 }
-                if i < lines.count { i += 1 }
                 let l = ChatSelectableTextView()
                 l.numberOfLines = 0
                 l.textAlignment = .center
-                l.attributedText = MathTypesetter.render(tex, size: 16, color: baseColor)
+                l.attributedText = MathTypesetter.render(rest, size: 16, color: baseColor)
                 // V228 (#5g): Etwas mehr Luft um den Mathe-Block, damit hohe
                 // Brüche/Wurzeln nie an den Blockrändern beschnitten werden.
                 blocks.append((wrapPad(l, pad: 10), 12))
+                let trail = trailing.trimmingCharacters(in: .whitespaces)
+                if !trail.isEmpty {
+                    let p = ChatSelectableTextView()
+                    p.numberOfLines = 0
+                    p.font = bodyFont
+                    p.textColor = baseColor
+                    p.attributedText = inline(trail, font: bodyFont)
+                    blocks.append((wrapPad(p, pad: 2), 8))
+                }
+                continue
+            }
+
+            // Mathe-Block \[…\] (Display-Schreibweise vieler Modelle)
+            if trimmed.hasPrefix("\\[") {
+                var rest = String(trimmed.dropFirst(2))
+                var trailing = ""
+                i += 1
+                if let close = rest.range(of: "\\]") {
+                    trailing = String(rest[close.upperBound...])
+                    rest = String(rest[..<close.lowerBound])
+                } else {
+                    while i < lines.count {
+                        let t = lines[i].trimmingCharacters(in: .whitespaces)
+                        i += 1
+                        if let close = t.range(of: "\\]") {
+                            rest += " " + t[..<close.lowerBound]
+                            trailing = String(t[close.upperBound...])
+                            break
+                        }
+                        rest += " " + t
+                    }
+                }
+                let l = ChatSelectableTextView()
+                l.numberOfLines = 0
+                l.textAlignment = .center
+                l.attributedText = MathTypesetter.render(rest, size: 16, color: baseColor)
+                blocks.append((wrapPad(l, pad: 10), 12))
+                let trail = trailing.trimmingCharacters(in: .whitespaces)
+                if !trail.isEmpty {
+                    let p = ChatSelectableTextView()
+                    p.numberOfLines = 0
+                    p.font = bodyFont
+                    p.textColor = baseColor
+                    p.attributedText = inline(trail, font: bodyFont)
+                    blocks.append((wrapPad(p, pad: 2), 8))
+                }
                 continue
             }
 
@@ -943,6 +1017,23 @@ final class MarkdownMessageView: UIView {
                 out.append(m)
                 i = uclose.upperBound
                 continue
+            }
+            // Inline-Mathe \(…\) und \[…\] (V230 #5: die Abgrenzungen liefern
+            // Modelle oft statt $…$ — vorher standen sie roh wie Code da).
+            if c == "\\", s.index(after: i) < s.endIndex {
+                let n = s[s.index(after: i)]
+                if n == "(", let close = s.range(of: "\\)", range: s.index(after: s.index(after: i))..<s.endIndex) {
+                    let tex = slice(s.index(i, offsetBy: 2), close.lowerBound)
+                    out.append(MathTypesetter.render(tex, size: font.pointSize + 1, color: color))
+                    i = close.upperBound
+                    continue
+                }
+                if n == "[", let close = s.range(of: "\\]", range: s.index(after: s.index(after: i))..<s.endIndex) {
+                    let tex = slice(s.index(i, offsetBy: 2), close.lowerBound)
+                    out.append(MathTypesetter.render(tex, size: font.pointSize + 1, color: color))
+                    i = close.upperBound
+                    continue
+                }
             }
             // Inline-Mathe (`$…$` und `$$…$$` im Fließtext — sonst bleiben
             // sichtbare Dollar-Reste um die Formel stehen).
