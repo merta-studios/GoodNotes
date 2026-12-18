@@ -2190,7 +2190,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                 willEndDisplayingMenuFor configuration: UIContextMenuConfiguration,
-                                animator: (any UIContextMenuInteractionAnimating)?) {
+                                animator: UIContextMenuInteractionAnimating?) {
         chatContextMenuEndedAt = CACurrentMediaTime()
     }
 
