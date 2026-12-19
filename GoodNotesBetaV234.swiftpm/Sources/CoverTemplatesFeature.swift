@@ -228,16 +228,31 @@ final class CoverTemplateStore {
         load()
     }
 
+    /// V234 (#6): Themen-Gruppe eines Umschlag-Kinds für die drei Built-in-
+    /// Kategorien: 0 = Natur & Botanik, 1 = Geometrie & Muster,
+    /// 2 = Klassik & Schulheft. (`.customImported` fällt in die letzte Gruppe.)
+    private static func builtInCategoryIndex(for kind: CoverTemplateKind) -> Int {
+        switch kind {
+        case .noCover, .botanicalLeaves, .botanicalHills, .botanicalGinkgo, .botanicalSunArc:
+            return 0
+        case .bauhausArch, .bauhausDiagonal, .bauhausGrid, .bauhausTerrazzo,
+             .patternDots, .patternStars, .patternWaves, .patternChecks, .patternRings, .patternConfetti:
+            return 1
+        case .editorialLinen, .editorialFrame, .editorialBand, .editorialMinimal,
+             .schoolLabel, .schoolMargin, .schoolSubject, .schoolGrid, .schoolSpiral, .schoolStripe,
+             .customImported:
+            return 2
+        }
+    }
+
     static func builtInCategories() -> [CoverTemplateCategory] {
-        [
-            // V233 (#5): Alle Built-in-Umschläge in EINER Standard-Kategorie
-            // (vorher 5 Kategorien à Themen-Sektion — im Picker zu viele
-            // Sektionen). Reihenfolge/IDs der Umschläge bleiben identisch;
-            // Nutzer-Kategorien sind davon unberührt (Migration in `load()`).
-            CoverTemplateCategory(
-                id: "cover_cat_standard",
-                title: "Standard",
-                items: [
+        // V234 (#6): Drei Built-in-Kategorien (V233: eine „Standard“-Kategorie,
+        // davor fünf Themen-Sektionen). Reihenfolge/IDs der Umschläge bleiben
+        // identisch — die flache Factory-Liste wird per `builtInCategoryIndex`
+        // auf die Kategorien verteilt; „Kein Umschlag“ bleibt vorderster
+        // Eintrag der ersten Kategorie. Nutzer-Kategorien sind davon unberührt
+        // (Migration in `load()`).
+        let allItems: [CoverTemplateDescriptor] = [
                     .noCoverItem,
                     .defaultCover,
                     CoverTemplateDescriptor(
@@ -428,9 +443,23 @@ final class CoverTemplateStore {
                         colorHex2: "E78B42",
                         colorHex3: "66B6CF"
                     )
-                ],
-                isBuiltIn: true
-            )
+        ]
+        return [
+            CoverTemplateCategory(
+                id: "cover_cat_nature",
+                title: "Natur & Botanik",
+                items: allItems.filter { builtInCategoryIndex(for: $0.kind) == 0 },
+                isBuiltIn: true),
+            CoverTemplateCategory(
+                id: "cover_cat_geometry",
+                title: "Geometrie & Muster",
+                items: allItems.filter { builtInCategoryIndex(for: $0.kind) == 1 },
+                isBuiltIn: true),
+            CoverTemplateCategory(
+                id: "cover_cat_classic",
+                title: "Klassik & Schulheft",
+                items: allItems.filter { builtInCategoryIndex(for: $0.kind) == 2 },
+                isBuiltIn: true)
         ]
     }
 
@@ -446,13 +475,14 @@ final class CoverTemplateStore {
             // (Schulheft-Klassiker/Muster mit 12 weiteren Umschlägen) in den
             // Bestand einhängen. Nur beim Versionswechsel (1 → 2), damit
             // spätere Nutzer-Löschungen nicht wieder auferstehen.
-            // V233 (#5): Payload v3 — alle Built-in-Kategorien zu EINER
-            // Standard-Kategorie zusammenführen (weniger Sektionen im
-            // Picker). Nutzer-Edits an Built-ins (gleiche ID) bleiben
-            // erhalten, in eigene Kategorien verschobene Built-ins werden
-            // nicht dupliziert, fehlende Factory-Umschläge werden ergänzt.
-            if payload.version < 3 {
-                migrateBuiltInCategoriesToStandard()
+            // V234 (#6): Payload v4 — die Built-in-Kategorien in die drei
+            // Factory-Kategorien (Natur & Botanik / Geometrie & Muster /
+            // Klassik & Schulheft) aufteilen. Nutzer-Edits an Built-ins
+            // (gleiche ID) bleiben erhalten, in eigene Kategorien verschobene
+            // Built-ins werden nicht dupliziert, fehlende Factory-Umschläge
+            // werden ergänzt. Greift auch für Altbestände aus v1/v2.
+            if payload.version < 4 {
+                migrateBuiltInCategoriesToThree()
                 save()
             }
         } else {
@@ -462,14 +492,17 @@ final class CoverTemplateStore {
         }
     }
 
-    /// V233 (#5): Führt alle Built-in-Kategorien in die eine Factory-Kategorie
-    /// „Standard" zusammen. Nutzer-Versionen (Edits per gleicher ID) gewinnen
-    /// gegen Factory-Defaults; Built-ins, die der Nutzer in eigene
-    /// Kategorien verschoben hat, bleiben dort (kein Duplikat); Altbestände
-    /// ohne Factory-Gegenstück werden angehängt. Nutzer-Kategorien und ihre
-    /// Reihenfolge bleiben unverändert.
-    private func migrateBuiltInCategoriesToStandard() {
-        guard let factoryStandard = Self.builtInCategories().first else { return }
+    /// V234 (#6): Verteilt alle Built-in-Umschläge auf die drei Factory-
+    /// Kategorien. Nutzer-Versionen (Edits per gleicher ID) gewinnen gegen
+    /// Factory-Defaults; Built-ins, die der Nutzer in eigene Kategorien
+    /// verschoben hat, bleiben dort (kein Duplikat); Altbestände ohne
+    /// Factory-Gegenstück werden der Kategorie ihres Kinds angehängt.
+    /// Nutzer-Kategorien und ihre Reihenfolge bleiben unverändert; die drei
+    /// Factory-Kategorien nehmen den Platz der ersten alten Built-in-Kategorie
+    /// ein.
+    private func migrateBuiltInCategoriesToThree() {
+        let factory = Self.builtInCategories()
+        guard !factory.isEmpty else { return }
         var idsInUserCategories = Set<UUID>()
         for cat in categories where !cat.isBuiltIn {
             for item in cat.items { idsInUserCategories.insert(item.id) }
@@ -482,40 +515,43 @@ final class CoverTemplateStore {
                 storedOrder.append(item)
             }
         }
-        var merged: [CoverTemplateDescriptor] = []
+        var mergedByCategory: [[CoverTemplateDescriptor]] = factory.map { _ in [] }
         var seen = Set<UUID>()
-        for factoryItem in factoryStandard.items {
-            guard seen.insert(factoryItem.id).inserted else { continue }
-            if idsInUserCategories.contains(factoryItem.id) { continue }
-            merged.append(storedByID[factoryItem.id] ?? factoryItem)
+        for (index, factoryCategory) in factory.enumerated() {
+            for factoryItem in factoryCategory.items {
+                guard seen.insert(factoryItem.id).inserted else { continue }
+                if idsInUserCategories.contains(factoryItem.id) { continue }
+                mergedByCategory[index].append(storedByID[factoryItem.id] ?? factoryItem)
+            }
         }
         for item in storedOrder
         where !seen.contains(item.id) && !idsInUserCategories.contains(item.id) {
             seen.insert(item.id)
-            merged.append(item)
+            mergedByCategory[Self.builtInCategoryIndex(for: item.kind)].append(item)
         }
-        let standard = CoverTemplateCategory(
-            id: factoryStandard.id, title: factoryStandard.title,
-            items: merged, isBuiltIn: true)
+        let builtIns = zip(factory, mergedByCategory).map {
+            CoverTemplateCategory(
+                id: $0.0.id, title: $0.0.title, items: $0.1, isBuiltIn: true)
+        }
         var rebuilt: [CoverTemplateCategory] = []
-        var insertedStandard = false
+        var insertedBuiltIns = false
         for cat in categories {
             if cat.isBuiltIn {
-                if !insertedStandard {
-                    rebuilt.append(standard)
-                    insertedStandard = true
+                if !insertedBuiltIns {
+                    rebuilt.append(contentsOf: builtIns)
+                    insertedBuiltIns = true
                 }
             } else {
                 rebuilt.append(cat)
             }
         }
-        if !insertedStandard { rebuilt.insert(standard, at: 0) }
+        if !insertedBuiltIns { rebuilt.insert(contentsOf: builtIns, at: 0) }
         categories = rebuilt
     }
 
     private func save() {
-        // V233 (#5): Payload-Version 3 (Standard-Kategorie).
-        let payload = PersistedPayload(version: 3, categories: categories,
+        // V234 (#6): Payload-Version 4 (drei Built-in-Kategorien).
+        let payload = PersistedPayload(version: 4, categories: categories,
                                        lastUsed: lastUsedCover,
                                        recentCovers: recentCovers)
         let enc = JSONEncoder()
@@ -2756,7 +2792,7 @@ final class CoverTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicke
     }
 
     private func beginImportDraft(image: UIImage, suggestedTitle: String) {
-        let catID = pendingImportCategoryID ?? CoverTemplateStore.shared.categories.first?.id ?? "cover_cat_standard"
+        let catID = pendingImportCategoryID ?? CoverTemplateStore.shared.categories.first?.id ?? "cover_cat_nature"
         let isWide = image.size.width > image.size.height * 1.05
         importDraft = ImportDraft(
             image: image,

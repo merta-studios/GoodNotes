@@ -70,12 +70,13 @@ struct ZoomViewState {
 
     /// V220 (#4): gemeinsam mit `effectiveMaximumZoom` (0.14 = ≙7×) — „8× zu stark,
     /// aber nicht wieder zu klein".
-    /// V233 (#3): Entkoppelt — die Standard-Zwei-Zeilen-Box liegt nahe am
-    /// 0.14-Floor, logarithmisch blieb damit fast kein Reinzoomen in der Lupe.
-    /// 0.08 (≈12,5×) gibt der Box deutlich mehr Weg nach innen; der
-    /// Haupt-Canvas-Maximalzoom (`effectiveMaximumZoom`, 0.14) bleibt wie in
-    /// V220 festgelegt.
-    static let minBoxWidthNorm: CGFloat = 0.08
+    /// V233 (#3) hatte den Floor auf 0.08 gelockert (Zwei-Zeilen-Box). V234 (#4):
+    /// Die Limits im Zoom-Bereich müssen EXAKT den Limits des normalen
+    /// Sichtbereichs entsprechen — `NotebookView.zoomAreaWidthLimits()` leitet
+    /// min/max jetzt live aus `effectiveMaximumZoom`/`effectiveMinimumZoom` ab
+    /// und übergibt sie an die Gesture-/Settle-Pfade. Diese Konstante bleibt als
+    /// Fallback/Default (0.14 ≙ Haupt-Canvas-Konstante, für A5 exakt).
+    static let minBoxWidthNorm: CGFloat = 0.14
     static let maxBoxWidthNorm: CGFloat = 0.92
     /// V105 (#10g) allowed 50%; V151 (#2) raised it so the green box can reach
     /// further past the page edge and the user can write beyond the paper edge.
@@ -105,13 +106,16 @@ struct ZoomViewState {
 
     mutating func clamp(aspect: CGFloat, docHeightNorm: CGFloat,
                         docMinX: CGFloat = 0.0, docMaxX: CGFloat = 1.0,
-                        maxWidthNorm: CGFloat? = nil) {
+                        maxWidthNorm: CGFloat? = nil,
+                        minWidthNorm: CGFloat = ZoomViewState.minBoxWidthNorm) {
         let safeAspect = max(0.25, aspect)
         let docSpanX = max(0.2, docMaxX - docMinX)
-        let maxWByHeight = max(Self.minBoxWidthNorm, docHeightNorm * safeAspect)
-        let pageCap = maxWidthNorm.map { max(Self.minBoxWidthNorm, $0) } ?? .greatestFiniteMagnitude
+        // V234 (#4): Floor aus dem abgeleiteten Limit des Hosts (Default = Konstante).
+        let minW = max(0.001, minWidthNorm)
+        let maxWByHeight = max(minW, docHeightNorm * safeAspect)
+        let pageCap = maxWidthNorm.map { max(minW, $0) } ?? .greatestFiniteMagnitude
         let maxW = min(Self.maxBoxWidthNorm * docSpanX, docSpanX, maxWByHeight, pageCap)
-        let w = max(Self.minBoxWidthNorm, min(maxW, zoomRectDoc.width))
+        let w = max(minW, min(maxW, zoomRectDoc.width))
         let h = min(docHeightNorm * 1.5, w / safeAspect)
         let finalW = min(docSpanX, h * safeAspect)
         let overX = finalW * Self.edgeOverhangFraction

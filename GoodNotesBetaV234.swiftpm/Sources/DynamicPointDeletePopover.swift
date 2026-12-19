@@ -524,17 +524,22 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
 
     private let initialTitle: String
     private let closeOthersEnabled: Bool
+    /// V234 (#7d): Handschrift-Tabs zeigen das normale Tab-Menü — aber ohne
+    /// „In neuem Fenster öffnen“ (kein Store-Dokument vorhanden).
+    private let showsOpenInNewWindow: Bool
     private let titleField = UITextField()
     private let newWindowButton = RoundedActionButton(frame: .zero)
     private let closeOthersButton = RoundedActionButton(frame: .zero)
 
-    init(tabTitle: String, closeOthersEnabled: Bool = true) {
+    init(tabTitle: String, closeOthersEnabled: Bool = true, showsOpenInNewWindow: Bool = true) {
         self.initialTitle = tabTitle
         self.closeOthersEnabled = closeOthersEnabled
+        self.showsOpenInNewWindow = showsOpenInNewWindow
         super.init(nibName: nil, bundle: nil)
         // V197 (#6): one row shorter (the title is edited inline in the text field above —
         // "Dokument bearbeiten" was removed from the tab menu).
-        preferredContentSize = CGSize(width: 274, height: 178)
+        // V234 (#7d): ohne Fenster-Zeile eine Zeile kürzer.
+        preferredContentSize = CGSize(width: 274, height: showsOpenInNewWindow ? 178 : 124)
     }
     required init?(coder: NSCoder) { fatalError("Use init(tabTitle:)") }
 
@@ -568,6 +573,7 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
         newWindowButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner,
                                                .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         newWindowButton.showsArrow = false
+        newWindowButton.isHidden = !showsOpenInNewWindow
         newWindowButton.addTarget(self, action: #selector(tappedNewWindow), for: .touchUpInside)
         view.addSubview(newWindowButton)
 
@@ -613,7 +619,7 @@ final class Bar1TabMenuPopoverViewController: UIViewController, BubbleHostedPane
         titleField.frame = CGRect(x: pad, y: 12, width: listW, height: 38)
         let g1Y: CGFloat = 60
         newWindowButton.setRestingFrame(CGRect(x: pad, y: g1Y, width: listW, height: rowH))
-        closeOthersButton.setRestingFrame(CGRect(x: pad, y: g1Y + rowH + 10, width: listW, height: rowH))
+        closeOthersButton.setRestingFrame(CGRect(x: pad, y: showsOpenInNewWindow ? g1Y + rowH + 10 : g1Y, width: listW, height: rowH))
     }
 
     @objc private func titleEditingChanged() {

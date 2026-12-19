@@ -2676,6 +2676,149 @@ enum PageRotationDirection {
     case rotate180
 }
 
+/// V234 (#7e): „Mehr“-Fenster für Handschrift-Tabs — gleicher Stil wie das
+/// normale Dokument-„Mehr“ (Titel + gruppierte Aktions-Zeilen), aber nur mit
+/// den vier Handschrift-Aktionen. Öffnet wie andere Dokumente nach unten aus
+/// dem „...“-Knopf (keine Standard-Apple-Auswahl).
+final class HandwritingMorePopoverViewController: UIViewController, BubbleHostedPanel {
+    var onBubbleDismiss: (() -> Void)?
+    var onBubbleSizeChange: (() -> Void)?
+    var onInteraction: ((UIView, Bool) -> Void)?
+    /// Extrahiert die Glyphen, persistiert die Handschrift und schließt den Tab.
+    var onFinish: (() -> Void)?
+    var onRename: (() -> Void)?
+    /// Prompts confirmation and clears the practice page (undoable).
+    var onClearPage: (() -> Void)?
+    /// Shows the discard confirmation for the active handwriting tab.
+    var onDiscard: (() -> Void)?
+
+    private let titleLabel = UILabel()
+    private let finishButton = RoundedActionButton(frame: .zero)
+    private let renameButton = RoundedActionButton(frame: .zero)
+    private let clearPageButton = RoundedActionButton(frame: .zero)
+    private let discardButton = RoundedActionButton(frame: .zero)
+    private let divider1 = UIView()
+    private let divider2 = UIView()
+    private let divider3 = UIView()
+
+    init() {
+        super.init(nibName: nil, bundle: nil)
+        // Titel (24) + 4 Zeilen à 44 + 3 Trenner + Abstände.
+        preferredContentSize = CGSize(width: 300, height: 48 + 4 * 44 + 3 + 14)
+    }
+    required init?(coder: NSCoder) { fatalError("Use init()") }
+
+    private func makeRowIcon(assetName: String, fallbackSymbol: String, size: CGFloat = 22) -> UIImage? {
+        if let raw = UIImage(named: assetName, in: .module, compatibleWith: nil) {
+            return UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { _ in
+                raw.draw(in: CGRect(x: 0, y: 0, width: size, height: size))
+            }.withRenderingMode(.alwaysOriginal)
+        }
+        return UIImage(systemName: fallbackSymbol,
+                       withConfiguration: UIImage.SymbolConfiguration(pointSize: size * 0.72, weight: .medium))?
+            .withTintColor(AppTheme.penSelection, renderingMode: .alwaysOriginal)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        titleLabel.text = "Mehr"
+        titleLabel.font = AppTheme.futuraDemi(20)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.textAlignment = .center
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.68
+        view.addSubview(titleLabel)
+
+        finishButton.setLabel("Handschrift fertig stellen")
+        finishButton.setLeadingIcon(makeRowIcon(assetName: "B01FinishHandwritingGreen", fallbackSymbol: "checkmark.circle"))
+        finishButton.usesFullPillCorners = false
+        finishButton.customCornerRadius = 18
+        finishButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        finishButton.showsArrow = false
+        finishButton.addTarget(self, action: #selector(finishTapped), for: .touchUpInside)
+        view.addSubview(finishButton)
+
+        renameButton.setLabel("Handschrift umbenennen")
+        renameButton.setLeadingIcon(makeRowIcon(assetName: "B01RenameHandwritingGreen", fallbackSymbol: "pencil"))
+        renameButton.usesFullPillCorners = false
+        renameButton.customCornerRadius = 18
+        renameButton.layer.maskedCorners = []
+        renameButton.showsArrow = false
+        renameButton.addTarget(self, action: #selector(renameTapped), for: .touchUpInside)
+        view.addSubview(renameButton)
+
+        clearPageButton.setLabel("Seite leeren", destructive: true)
+        clearPageButton.setLeadingIcon(makeRowIcon(assetName: "B01ClearPageRed", fallbackSymbol: "xmark.bin"))
+        clearPageButton.usesFullPillCorners = false
+        clearPageButton.customCornerRadius = 18
+        clearPageButton.layer.maskedCorners = []
+        clearPageButton.showsArrow = false
+        clearPageButton.addTarget(self, action: #selector(clearPageTapped), for: .touchUpInside)
+        view.addSubview(clearPageButton)
+
+        discardButton.setLabel("Handschrift verwerfen")
+        discardButton.setLeadingIcon(makeRowIcon(assetName: "B01Delete", fallbackSymbol: "trash"))
+        discardButton.usesFullPillCorners = false
+        discardButton.customCornerRadius = 18
+        discardButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        discardButton.showsArrow = false
+        discardButton.addTarget(self, action: #selector(discardTapped), for: .touchUpInside)
+        view.addSubview(discardButton)
+
+        for divider in [divider1, divider2, divider3] {
+            divider.backgroundColor = AppTheme.border
+            view.addSubview(divider)
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = view.bounds.width
+        let pad: CGFloat = 12
+        let listW = max(60, w - pad * 2)
+        let rowH: CGFloat = 44
+        titleLabel.frame = CGRect(x: pad, y: 12, width: listW, height: 24)
+        let firstY: CGFloat = 48
+        finishButton.setRestingFrame(CGRect(x: pad, y: firstY, width: listW, height: rowH))
+        divider1.frame = CGRect(x: pad + 16, y: firstY + rowH, width: max(0, listW - 32), height: 1)
+        renameButton.setRestingFrame(CGRect(x: pad, y: firstY + rowH + 1, width: listW, height: rowH))
+        divider2.frame = CGRect(x: pad + 16, y: firstY + rowH * 2 + 1, width: max(0, listW - 32), height: 1)
+        clearPageButton.setRestingFrame(CGRect(x: pad, y: firstY + rowH * 2 + 2, width: listW, height: rowH))
+        divider3.frame = CGRect(x: pad + 16, y: firstY + rowH * 3 + 2, width: max(0, listW - 32), height: 1)
+        discardButton.setRestingFrame(CGRect(x: pad, y: firstY + rowH * 3 + 3, width: listW, height: rowH))
+    }
+
+    @objc private func finishTapped() {
+        onInteraction?(finishButton, finishButton.wasPressedByPencil)
+        let cb = onFinish
+        onBubbleDismiss?()
+        cb?()
+    }
+
+    @objc private func renameTapped() {
+        onInteraction?(renameButton, renameButton.wasPressedByPencil)
+        let cb = onRename
+        onBubbleDismiss?()
+        cb?()
+    }
+
+    @objc private func clearPageTapped() {
+        onInteraction?(clearPageButton, clearPageButton.wasPressedByPencil)
+        let cb = onClearPage
+        onBubbleDismiss?()
+        cb?()
+    }
+
+    @objc private func discardTapped() {
+        onInteraction?(discardButton, discardButton.wasPressedByPencil)
+        let cb = onDiscard
+        onBubbleDismiss?()
+        cb?()
+    }
+}
+
 final class MorePopoverViewController: UIViewController, BubbleHostedPanel, UITextFieldDelegate {
     var onBubbleDismiss: (() -> Void)?
     var onBubbleSizeChange: (() -> Void)?

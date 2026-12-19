@@ -933,9 +933,10 @@ enum MetalStrokeTessellator {
             addArc(CGPoint(x: xMin + r, y: yMax - r), r, .pi / 2, .pi)
             addSeg(CGPoint(x: xMin, y: yMax - r), CGPoint(x: xMin, y: headY1 + r))
             addArc(CGPoint(x: xMin + r, y: headY1 + r), r, .pi, 1.5 * .pi)
-            addSeg(CGPoint(x: xMin + r, y: headY1), CGPoint(x: headX1 - r, y: headY1))
-            addArc(CGPoint(x: headX1 - r, y: headY1 - r), r, .pi / 2, 0)
-            addSeg(CGPoint(x: headX1, y: headY1 - r), CGPoint(x: headX1, y: yMin + r))
+            // V234 (#1): Innere Ecke (headX1, headY1) unten rechts des früheren
+            // Kopf-Feldes ECKIG (wie `gridPath`) — keine Arc-Rundung.
+            addSeg(CGPoint(x: xMin + r, y: headY1), CGPoint(x: headX1, y: headY1))
+            addSeg(CGPoint(x: headX1, y: headY1), CGPoint(x: headX1, y: yMin + r))
             addArc(CGPoint(x: headX1 + r, y: yMin + r), r, .pi, 1.5 * .pi)
             // V232 (#2): Wiederherstellen-Vorschau — die zurückkehrenden
             // Kopf-Linien (oben/links inkl. Ecke) gedimmt einblenden.
