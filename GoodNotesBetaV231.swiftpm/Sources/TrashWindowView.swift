@@ -51,6 +51,10 @@ final class TrashWindowView: UIView, UIScrollViewDelegate {
     private var trashActionPanel: TrashActionBubblePanel?
     private var trashActionCatcher: UIView?
     private weak var trashActionSource: UIView?
+    /// V231 (#1): Host der Auswahl-Blase — das (ungeclippte) Fenster selbst,
+    /// damit die Blase über dem Einstellungen-Fenster liegt statt darin
+    /// vom 24-pt-Rand der Settings-Panel geclippt zu werden.
+    private var trashActionHost: UIView?
     private var trashLoadingWork: DispatchWorkItem?
     private var trashLoadingWindow: LoadingStatusWindowView?
 
@@ -146,19 +150,11 @@ final class TrashWindowView: UIView, UIScrollViewDelegate {
         selectionBar.backgroundColor = .clear
         selectionBar.isHidden = true
         panelClip.addSubview(selectionBar)
-        for (btn, title, icon) in [
-            (restoreButton, "Wiederherstellen", "B03ArrowLeftBlack"),
-            (moveButton, "Bewegen", "B04MoveBookGreen"),
-            (purgeButton, "Endgültig löschen", "G08DeleteRed"),
-        ] as [(UIButton, String, String)] {
-            // V213 (#5a): Icons 22 pt aspektgetreu; V214 (#4) in Liquid Glass.
-            btn.imageView?.contentMode = .scaleAspectFit
-            // V214 (#4): „Nichts sind Liquid Glass Buttons" — die Options-Zeile ist Glas.
-            Self.applyLiquidGlass(to: btn, title: title, imageName: icon,
-                                  foreground: icon == "G08DeleteRed" ? .systemRed : AppTheme.ink)
+        for btn in [restoreButton, moveButton, purgeButton] {
             btn.addTarget(self, action: #selector(selectionActionTapped(_:)), for: .touchUpInside)
             selectionBar.addSubview(btn)
         }
+        applySelectionBarIcons()
 
         reloadItems()
 
@@ -169,9 +165,47 @@ final class TrashWindowView: UIView, UIScrollViewDelegate {
 
     required init?(coder: NSCoder) { return nil }
 
+    /// V231 (#1): Auswahl-Icons frisch aufbauen — der Wiederherstellen-Pfeil
+    /// ist im Dark Mode WEISS (vorher wurde das schwarze Icon im Dark Mode auf
+    /// dunklem Grund falsch gefärbt dargestellt).
+    private func applySelectionBarIcons() {
+        let arrow = traitCollection.userInterfaceStyle == .dark
+            ? "B03ArrowLeftWhite" : "B03ArrowLeftBlack"
+        for (btn, title, icon) in [
+            (restoreButton, "Wiederherstellen", arrow),
+            (moveButton, "Bewegen", "B04MoveBookGreen"),
+            (purgeButton, "Endgültig löschen", "G08DeleteRed"),
+        ] as [(UIButton, String, String)] {
+            // V213 (#5a): Icons 22 pt aspektgetreu; V214 (#4) in Liquid Glass.
+            btn.imageView?.contentMode = .scaleAspectFit
+            // V214 (#4): „Nichts sind Liquid Glass Buttons" — die Options-Zeile ist Glas.
+            Self.applyLiquidGlass(to: btn, title: title, imageName: icon,
+                                  foreground: icon == "G08DeleteRed" ? .systemRed : AppTheme.ink)
+        }
+    }
+
     deinit {
+        closeActionBubble(animated: false)
         Self.rememberedScrollOffsetY = max(0, gridScroll.contentOffset.y)
         Self.hasRememberedScrollOffset = true
+    }
+
+    // V231 (#1): Verliert die View ihr Fenster (Settings geschlossen), darf
+    // die im Fenster gehostete Auswahl-Blase nicht als Waisenkind zurückbleiben.
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            closeActionBubble(animated: false)
+        }
+    }
+
+    // V231 (#1): Dark-Mode-Wechsel — Wiederherstellen-Pfeil schwarz↔weiß tauschen.
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.userInterfaceStyle != previousTraitCollection?.userInterfaceStyle {
+            applySelectionBarIcons()
+            refreshSelectionChrome()
+        }
     }
 
     /// V227 (#2): Scroll-Position fürs Wiederöffnen festhalten (s. o.).
@@ -514,13 +548,19 @@ final class TrashWindowView: UIView, UIScrollViewDelegate {
         bubble.contentView.contentOffset = .zero
         bubble.contentView.addSubview(panel)
 
-        let catcher = UIView(frame: bounds)
+        // V231 (#1): „Auswahl soll über das Einstellungen-Fenster gehen; der
+        // Rand drückt die Auswahl nach innen" — Blase + Catcher hängen jetzt
+        // im Fenster-Host (über der Settings-Panel), nicht mehr in dieser
+        // View innerhalb der geclippten Panel (Radius 24).
+        let host = window ?? self
+        trashActionHost = host
+        let catcher = UIView(frame: host.bounds)
         catcher.backgroundColor = .clear
         catcher.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         catcher.addGestureRecognizer(
             UITapGestureRecognizer(target: self, action: #selector(actionBubbleCatcherTapped)))
-        addSubview(catcher)
-        addSubview(bubble)
+        host.addSubview(catcher)
+        host.addSubview(bubble)
 
         trashActionBubble = bubble
         trashActionPanel = panel
@@ -550,16 +590,20 @@ final class TrashWindowView: UIView, UIScrollViewDelegate {
 
     private func layoutActionBubble(from source: UIView, animated: Bool) {
         guard let bubble = trashActionBubble, let panel = trashActionPanel else { return }
+        // V231 (#1): Geometrie im Host (Fenster) statt in dieser View — die
+        // Blase darf bis an den Fensterrand statt an den Panel-Rand.
+        let hostBounds = trashActionHost?.bounds ?? bounds
+        let hostSafe = trashActionHost?.safeAreaInsets ?? safeAreaInsets
         // V226 (#1): Ohne gültige, finite Bounds niemals anpinnen/layouen —
         // NaN-Bounds führen in der Anchor-Logik zum CALayerInvalidGeometry-Crash.
-        guard bounds.width > 40, bounds.height > 40,
-              bounds.width.isFinite, bounds.height.isFinite,
+        guard hostBounds.width > 40, hostBounds.height > 40,
+              hostBounds.width.isFinite, hostBounds.height.isFinite,
               source.bounds.width > 0 else { return }
-        let anchor = source.convert(source.bounds, to: self)
-        let width = min(panel.panelPreferredSize.width + 8, bounds.width - 24)
+        let anchor = source.convert(source.bounds, to: trashActionHost ?? self)
+        let width = min(panel.panelPreferredSize.width + 8, hostBounds.width - 24)
         let desiredHeight = panel.panelPreferredSize.height + 12 + 4
-        let minY = max(12, safeAreaInsets.top + 5)
-        let bottomLimit = bounds.height - safeAreaInsets.bottom - 12
+        let minY = max(12, hostSafe.top + 5)
+        let bottomLimit = hostBounds.height - hostSafe.bottom - 12
         let spaceBelow = max(0, bottomLimit - (anchor.maxY + 9))
         let spaceAbove = max(0, (anchor.minY - 9) - minY)
         let below: Bool
@@ -573,7 +617,7 @@ final class TrashWindowView: UIView, UIScrollViewDelegate {
         let available = max(120, below ? spaceBelow : spaceAbove)
         let height = min(desiredHeight, available)
         let maxY = max(minY, bottomLimit - height)
-        let x = min(bounds.width - width - 12, max(12, anchor.midX - width / 2))
+        let x = min(hostBounds.width - width - 12, max(12, anchor.midX - width / 2))
         let y = min(maxY, max(minY, below ? anchor.maxY + 9 : anchor.minY - height - 9))
         let target = CGRect(x: x, y: y, width: width, height: height)
         bubble.pointerEdge = below ? .top : .bottom
@@ -619,6 +663,7 @@ final class TrashWindowView: UIView, UIScrollViewDelegate {
         let panel = trashActionPanel
         trashActionBubble = nil
         trashActionPanel = nil
+        trashActionHost = nil
         trashActionCatcher?.removeFromSuperview()
         trashActionCatcher = nil
         guard let bubble else { return }
@@ -1055,6 +1100,12 @@ final class TrashWindowView: UIView, UIScrollViewDelegate {
         }
         let rows = ceil(CGFloat(entryOrder.count) / CGFloat(cols))
         gridScroll.contentSize = CGSize(width: panelW, height: pad * 2 + rows * (cellH + spacing))
+
+        // V231 (#1): Blase im Fenster-Host bei Layout-Änderungen (Rotation/
+        // Fenstergröße) neu zur Karte ausrichten.
+        if trashActionBubble != nil {
+            layoutActionBubble(animated: false)
+        }
     }
 }
 
@@ -1298,8 +1349,11 @@ final class TrashActionBubblePanel: UIView, BubbleHostedPanel {
 
         let groups: [[RowSpec]] = [
             {
+                // V231 (#1): Wiederherstellen-Pfeil je nach Modus (weiß im Dark Mode).
+                let arrowAsset = UITraitCollection.current.userInterfaceStyle == .dark
+                    ? "B03ArrowLeftWhite" : "B03ArrowLeftBlack"
                 var g = [RowSpec(title: "Wiederherstellen",
-                                 icon: makeRowIcon(assetName: "B03ArrowLeftBlack",
+                                 icon: makeRowIcon(assetName: arrowAsset,
                                                    fallbackSymbol: "arrow.uturn.backward"),
                                  destructive: false,
                                  action: { [weak self] in self?.onRestore?() })]
