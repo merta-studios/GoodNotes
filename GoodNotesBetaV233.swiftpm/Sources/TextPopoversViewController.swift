@@ -5606,6 +5606,9 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     var onManageTemplates: (() -> Void)?
     /// V191 (#19): Closes Settings immediately and opens "Umschlag-Vorlagen" directly in Edit mode.
     var onManageCoverTemplates: (() -> Void)?
+    /// V233 (#6): „Handschrift hinzufügen“ liefert den bestätigten Namen an den Host
+    /// (der Editor erzeugt daraus einen nicht gespeicherten Sondertabs).
+    var onAddHandwriting: ((String) -> Void)?
 
     private enum Route: Equatable {
         case root
@@ -8381,7 +8384,10 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
             field.autocapitalizationType = .sentences
         }
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Bestätigen", style: .default))
+        // V233 (#6): Bestätigen übergibt jetzt den eingegebenen Namen an den Host.
+        alert.addAction(UIAlertAction(title: "Bestätigen", style: .default) { [weak self, weak alert] _ in
+            self?.onAddHandwriting?(alert?.textFields?.first?.text ?? "")
+        })
         var r: UIResponder? = self
         while let cur = r {
             if let vc = cur as? UIViewController {

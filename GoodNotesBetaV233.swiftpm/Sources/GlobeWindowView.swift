@@ -135,6 +135,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private var chatSelectionSwapInProgress = false
     private var chatTranscriptEntryRanges: [NSRange] = []
     private var chatTranscriptBlockRanges: [[NSRange]] = []
+    /// V233 (#2): Zeichen-Offset des echten Textes innerhalb jedes Transkript-
+    /// Eintrags (Bild-Anhänge davor) — für das korrekte Auswahl-Mapping.
+    private var chatTranscriptEntryTextOffsets: [Int] = []
     private var chatTranscriptLength = 0
     private var chatTypingWasHiddenBySelection = true
     /// V231 (#5c): Höhen-Cache für `layoutChatMessages` (Resize-Ruckeln):
@@ -624,7 +627,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             btn.setTitleColor(UIColor.white, for: .highlighted)
             // V231 (#5b): Hover rosa / Gedrückt grau — animiert über
             // `decorateSidebarButton` statt statischem Highlight-Bild.
-            decorateSidebarButton(btn, baseWhite: 0.16)
+            // V233 (#2): Basis ist Weiß mit Alpha 0.16 (wie oben gesetzt) —
+            // `baseWhite: 0.16` ergab deckendes Dunkelgrau 0.16 (zu dunkel).
+            decorateSidebarButton(btn, baseWhite: 1, baseAlpha: 0.16)
             if let symbol {
                 btn.setImage(UIImage(systemName: symbol,
                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)),
@@ -661,7 +666,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // Sidebar-Knöpfe bleiben im ruhigen Normalzustand.
         // V231 (#5b): Fokussierte Basis-Helligkeit jetzt über die animierte
         // Schattierung (0.30 statt 0.16) — Hover/Gedrückt bleiben aktiv.
-        decorateSidebarButton(chatSidebarSettingsButton, baseWhite: 0.30)
+        // V233 (#2): Weiß mit Alpha 0.30 statt deckendem Grau 0.30 (s. o.).
+        decorateSidebarButton(chatSidebarSettingsButton, baseWhite: 1, baseAlpha: 0.30)
         chatSidebarSettingsButton.addTarget(self, action: #selector(chatSidebarSettingsTapped), for: .touchUpInside)
         chatSidebarView.addSubview(chatSidebarSettingsButton)
 
@@ -797,7 +803,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         let animation = CABasicAnimation(keyPath: "opacity")
         animation.fromValue = 0
         animation.toValue = 1
-        animation.duration = 0.3
+        // V233 (#2): 0.3 s wirkte beim Öffnen träge — 0.2 s bleibt weich,
+        // fühlt sich aber sofort da an.
+        animation.duration = 0.2
         animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
         layer.add(animation, forKey: "goodnotes.globeFadeIn")
     }
@@ -1686,6 +1694,20 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// Transkript-TextView umschalten (gleiche Startgeometrie wie die
     /// Container), Auswahl positionieren. Der blaue Auswahl-Cursor kann
     /// danach den ganzen Chat auf einmal markieren.
+    /// V233 (#2): minY des ersten Auswahl-Rechtecks einer TextView. Baut den
+    /// `UITextRange` aus `selectedRange` (Offsets in UTF-16-Einheiten, passend
+    /// zur `beginningOfDocument`-Positionierung des UITextInput-Protokolls).
+    private func firstSelectionRectMinY(in tv: UITextView) -> CGFloat? {
+        let sel = tv.selectedRange
+        guard sel.length > 0, sel.location != NSNotFound,
+              sel.location + sel.length <= tv.textStorage.length,
+              let start = tv.position(from: tv.beginningOfDocument, offset: sel.location),
+              let end = tv.position(from: tv.beginningOfDocument, offset: sel.location + sel.length),
+              let range = tv.textRange(from: start, to: end),
+              let firstRect = tv.selectionRects(for: range).first else { return nil }
+        return firstRect.rect.minY
+    }
+
     private func enterChatSelectionMode(sourceView: UITextView) {
         guard !chatSelectionActive, !chatMessageViews.isEmpty,
               let first = chatMessageViews.first, let last = chatMessageViews.last,
@@ -1693,6 +1715,16 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatSelectionSwapInProgress = true
         defer { chatSelectionSwapInProgress = false }
         let transcript = buildChatTranscript()
+        // V233 (#2): Auswahlbereich + Scroll-Anker VOR dem Swap festhalten —
+        // die Transkript-TextView umbrechungsbedingt minimal anders läuft,
+        // soll die Markierung aber an exakt derselben Bildschirmstelle
+        // sitzen bleiben (kein Verrutschen beim ersten Markieren).
+        let mappedRange = mappedChatTranscriptRange(for: sourceView)
+        var anchorContentY: CGFloat?
+        if let minY = firstSelectionRectMinY(in: sourceView) {
+            anchorContentY = sourceView.convert(
+                CGPoint(x: 0, y: minY), to: chatHistoryScroll).y
+        }
         let tv = ensureChatTranscriptView()
         tv.attributedText = transcript
         let w = max(40, chatHistoryScroll.bounds.width - 16)
@@ -1706,8 +1738,20 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         tv.isHidden = false
         chatSelectionActive = true
         _ = tv.becomeFirstResponder()
-        if let mapped = mappedChatTranscriptRange(for: sourceView), mapped.length > 0 {
+        if let mapped = mappedRange, mapped.length > 0 {
             tv.selectedRange = mapped
+            // V233 (#2): Scroll-Offset um die Anker-Differenz korrigieren,
+            // damit die Markierung bildschirmgleich zur Ursprungs-Ansicht steht.
+            if let anchorContentY, let minY = firstSelectionRectMinY(in: tv) {
+                let newContentY = tv.convert(
+                    CGPoint(x: 0, y: minY), to: chatHistoryScroll).y
+                let delta = newContentY - anchorContentY
+                if abs(delta) > 0.5 {
+                    var off = chatHistoryScroll.contentOffset
+                    off.y = max(0, off.y + delta)
+                    chatHistoryScroll.contentOffset = off
+                }
+            }
         }
         let bottomPad = max(8, chatHistoryScroll.bounds.height * 0.5)
         let needed = tv.frame.maxY + bottomPad
@@ -1750,9 +1794,15 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         for (idx, entry) in chatMessageViews.enumerated() {
             let entryRange = chatTranscriptEntryRanges[idx]
             if entry.label === sourceView {
-                let loc = entryRange.location + min(sel.location, max(0, entryRange.length - 1))
+                // V233 (#2): Bild-Anhänge vor dem Text (Offset) mitzählen —
+                // sonst sitzt die Auswahl bei Nachrichten mit Bildern daneben.
+                let textOffset = idx < chatTranscriptEntryTextOffsets.count
+                    ? chatTranscriptEntryTextOffsets[idx] : 0
+                let textBase = entryRange.location + textOffset
+                let textLen = max(0, entryRange.length - textOffset)
+                let loc = textBase + min(sel.location, max(0, textLen - 1))
                 return NSRange(location: loc,
-                               length: min(sel.length, max(0, entryRange.location + entryRange.length - loc)))
+                               length: min(sel.length, max(0, textBase + textLen - loc)))
             }
             if let md = entry.markdown, md.containsTextView(sourceView),
                let bIdx = md.blockIndex(containing: sourceView),
@@ -1771,9 +1821,11 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         let result = NSMutableAttributedString()
         chatTranscriptEntryRanges = []
         chatTranscriptBlockRanges = []
+        chatTranscriptEntryTextOffsets = []
         for entry in chatMessageViews {
             let start = result.length
             var blockRanges: [NSRange] = []
+            var textOffset = 0
             if let md = entry.markdown {
                 let built = md.transcriptAttributedString()
                 let base = result.length
@@ -1782,11 +1834,14 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 }
                 result.append(built.text)
             } else if let label = entry.label {
-                result.append(transcriptEntryParagraph(role: entry.role,
-                                                       images: entry.images, label: label))
+                let built = transcriptEntryParagraph(role: entry.role,
+                                                     images: entry.images, label: label)
+                textOffset = built.textStart
+                result.append(built.text)
             }
             chatTranscriptEntryRanges.append(NSRange(location: start, length: result.length - start))
             chatTranscriptBlockRanges.append(blockRanges)
+            chatTranscriptEntryTextOffsets.append(textOffset)
         }
         chatTranscriptLength = result.length
         return result
@@ -1794,8 +1849,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     /// Nutzer-/Fehler-Beitrag fürs Transkript: Anhang-Bilder (Nutzer-Thumbs /
     /// Fehler-Icon) vor dem Text, Absatzstil wie die Container-Anordnung.
+    /// V233 (#2): Liefert zusätzlich `textStart` (Offset des echten Textes),
+    /// damit das Auswahl-Mapping Bild-Anhänge davor korrekt überspringt.
     private func transcriptEntryParagraph(role: String, images: [UIImageView],
-                                          label: UITextView) -> NSAttributedString {
+                                          label: UITextView) -> (text: NSAttributedString, textStart: Int) {
         let result = NSMutableAttributedString()
         let isUser = role == "user"
         func appendAttachment(_ img: UIImage, side: CGFloat) {
@@ -1836,7 +1893,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         if result.length == 0 {
             result.append(NSAttributedString(string: "\n"))
         }
-        return result
+        return (result, textStart)
     }
 
     private static func snapshotViewImage(_ view: UIView) -> UIImage? {
@@ -1930,7 +1987,12 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // Fensters bleibt die Layout-Breite dann pro Schritt stabil und die
         // Höhen-Caches (Text-Messung + Markdown) treffen, statt pro Frame
         // jede Nachricht neu zu vermessen (Resize-Ruckeln).
-        let w = floor(max(1, scrollW - 16))
+        // V233 (#2): Zusätzlich in 4-pt-Schritten quantisieren — beim Ziehen
+        // wird dadurch nur bei jedem Bucket-Wechsel neu vermessen (vorher:
+        // pro Punkt/Frame der GANZE Verlauf inkl. `layoutBlocks` je Block).
+        // Der Quer-Versatz ≤3 pt ist unsichtbar; die Nutzer-Blasen hängen
+        // weiterhin an der echten Scroll-Breite.
+        let w = max(4, floor(floor(max(1, scrollW - 16)) / 4) * 4)
         var y: CGFloat = 8
         for entry in chatMessageViews {
             // V226 (#7e): gerenderte Markdown-Antworten (Blöcke + Tabellen + Mathe).
@@ -2238,7 +2300,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             // aktiven Chat schließt nur die Sidebar (s. chatSidebarRowTapped).
             row.isEnabled = true
             // V231 (#5b): Hover rosa / Gedrückt grau (nur aktive Zeilen animieren).
-            decorateSidebarButton(row, baseWhite: isActive ? 0.30 : 0.16)
+            // V233 (#2): Weiß mit Alpha (0.30 aktiv / 0.16 inaktiv) wie die
+            // Zeilen-Grundfarbe oben — `baseWhite: 0.16/0.30` machte die
+            // Zeilen deckend dunkelgrau statt transluzent hell.
+            decorateSidebarButton(row, baseWhite: 1, baseAlpha: isActive ? 0.30 : 0.16)
             row.addTarget(self, action: #selector(chatSidebarRowTapped(_:)), for: .touchUpInside)
             // V230 (#5): Kontextmenü statt Aktionsblatt — die Vorschau ist die
             // Zeile selbst (nur der Chatname, wie in der Liste gekürzt), nicht

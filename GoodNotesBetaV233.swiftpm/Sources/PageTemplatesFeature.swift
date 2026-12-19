@@ -143,6 +143,10 @@ enum PageTemplatePattern: String, Codable, CaseIterable, Hashable {
     case storyboard
     // Custom / Imported
     case importedImage
+    // V233 (#6): Handschrift-Übungsseite (Karoraster + Zeichenfelder) — NUR für den
+    // nicht gespeicherten Sondertabs aus „Handschrift hinzufügen“, daher bewusst
+    // NICHT in `selectableTemplates` (keine wählbare Vorlage für echte Dokumente).
+    case handwritingPractice
 
     static var selectableTemplates: [PageTemplatePattern] {
         [
@@ -177,7 +181,7 @@ enum PageTemplatePattern: String, Codable, CaseIterable, Hashable {
         case .dotted, .squared, .squaredLarge, .lined, .linedWide, .cornell,
              .twoColumn, .threeColumn, .todo, .meetingNotes, .millimeter, .storyboard:
             return true
-        case .blank, .importedImage, .isometric, .hexagonal, .music:
+        case .blank, .importedImage, .isometric, .hexagonal, .music, .handwritingPractice:
             return false
         }
     }
@@ -205,7 +209,7 @@ enum PageTemplatePattern: String, Codable, CaseIterable, Hashable {
         case .isometric: return 7.0
         case .hexagonal: return 4.5 * sqrt(3.0)
         case .music: return 2.1 * 9.5
-        case .blank, .importedImage: return nil
+        case .blank, .importedImage, .handwritingPractice: return nil
         }
     }
 
@@ -228,6 +232,7 @@ enum PageTemplatePattern: String, Codable, CaseIterable, Hashable {
         case .music: return "Notenblatt"
         case .storyboard: return "Storyboard"
         case .importedImage: return "Importiert"
+        case .handwritingPractice: return "Handschrift"
         }
     }
 }
@@ -1908,6 +1913,54 @@ enum PageTemplateRenderer {
                 ctx.move(to: CGPoint(x: frame.maxX - sidePad, y: baseY))
                 ctx.addLine(to: CGPoint(x: frame.maxX - sidePad, y: baseY + lineGap * 4))
                 baseY += staveGap
+            }
+            ctx.strokePath()
+
+        case .handwritingPractice:
+            // V233 (#6): 5-mm-Karoraster randlos über die ganze Seite (wie .squared
+            // „Ohne Rand“), darüber Zeichen-/Schreibfelder mit Schreibzeilen.
+            let gridStepMM: CGFloat = 5.0
+            ctx.setStrokeColor(lineColor)
+            ctx.setLineWidth(hair)
+            var gxMM: CGFloat = 0
+            while gxMM <= CGFloat(widthMM) + 0.01 {
+                let px = frame.minX + gxMM * ptsPerMMX
+                ctx.move(to: CGPoint(x: px, y: frame.minY))
+                ctx.addLine(to: CGPoint(x: px, y: frame.maxY))
+                gxMM += gridStepMM
+            }
+            var gyMM: CGFloat = 0
+            while gyMM <= CGFloat(heightMM) + 0.01 {
+                let py = frame.minY + gyMM * ptsPerMMY
+                ctx.move(to: CGPoint(x: frame.minX, y: py))
+                ctx.addLine(to: CGPoint(x: frame.maxX, y: py))
+                gyMM += gridStepMM
+            }
+            ctx.strokePath()
+            // Zeichenfelder (Kästen wie im Storyboard) mit zwei Schreibzeilen im Feld.
+            let padX = frame.width * 0.07
+            let padY = frame.height * 0.055
+            let practiceCols = template.orientation == .landscape ? 3 : 2
+            let practiceRows = template.orientation == .landscape ? 2 : 4
+            let practiceGapX = frame.width * 0.04
+            let practiceGapY = frame.height * 0.03
+            let practiceCellW = (frame.width - padX * 2 - practiceGapX * CGFloat(practiceCols - 1)) / CGFloat(practiceCols)
+            let practiceCellH = (frame.height - padY * 2 - practiceGapY * CGFloat(practiceRows - 1)) / CGFloat(practiceRows)
+            let practiceCornerR = max(1.5, 1.8 * ptsPerMM)
+            ctx.setLineWidth(max(0.16, hair * 1.3))
+            for r in 0..<practiceRows {
+                for c in 0..<practiceCols {
+                    let cx = frame.minX + padX + CGFloat(c) * (practiceCellW + practiceGapX)
+                    let cy = frame.minY + padY + CGFloat(r) * (practiceCellH + practiceGapY)
+                    let box = CGRect(x: cx, y: cy, width: practiceCellW, height: practiceCellH)
+                    ctx.addPath(UIBezierPath(roundedRect: box, cornerRadius: practiceCornerR).cgPath)
+                    let lineInset = practiceCornerR * 1.6
+                    for lineIdx in 0...1 {
+                        let ly = cy + practiceCellH * (0.74 + 0.12 * CGFloat(lineIdx))
+                        ctx.move(to: CGPoint(x: cx + lineInset, y: ly))
+                        ctx.addLine(to: CGPoint(x: cx + practiceCellW - lineInset, y: ly))
+                    }
+                }
             }
             ctx.strokePath()
 
