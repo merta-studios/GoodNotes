@@ -187,6 +187,22 @@ struct TableData: Codable, Equatable {
             guard r >= 1 && r < rowCount && c >= 0 && c < columnCount else { return false }
             targetCell = TableCellGroup.CellCoord(row: r, col: c)
         }
+        // V231 (#4): „Nach Entfernen des Tabellenkopfs … keine Felder mehr an
+        // Randlinien kombinieren (auch nicht vom Tabellenkopf)" — sobald der
+        // Kopf entfernt ist, darf kein Divider kombiniert werden, dessen
+        // Nachbarfelder die erste Zeile/Spalte berühren (die Abrundungen an
+        // der Aussparung wären sonst unzuverlässig). Wiederherstellen bereits
+        // entfernter Linien bleibt über den isRemoved-Pfad erlaubt.
+        if isHeaderRemoved {
+            let touchesHeaderBand: Bool
+            switch divider.axis {
+            case .vertical:
+                touchesHeaderBand = targetCell.row == 0 || targetCell.col <= 1
+            case .horizontal:
+                touchesHeaderBand = targetCell.col == 0 || targetCell.row <= 1
+            }
+            if touchesHeaderBand { return false }
+        }
         var simulated = self
         simulated.removedDividers.append(divider)
         let groups = simulated.effectiveCellGroups()
@@ -770,8 +786,14 @@ enum TableGeometry {
 
         // 1. Rounded outer border rectangle (only when not drawing a single isolated divider)
         if divider == nil {
-            if (table.isHeaderRemoved || table.dimmedHeaderLines) &&
-               table.rowCount >= 2 && table.columnCount >= 2 {
+            // V231 (#4): Die Aussparungs-Schleife gilt NUR für den wirklich
+            // entfernten Kopf. Die Vorschau (dimmedHeaderLines) zeigt die
+            // normale abgerundete Border + die gedimmten Kopf-Linien darüber —
+            // vorher wurde die Border schon in der Vorschau um die Aussparung
+            // geroutet, was die Abrundung oben links beim Anklicken sichtbar
+            // „verrutschte" und je nach Renderer (CG/Metal/Fineliner-Konverter
+            // waren hier uneinig) flackerte.
+            if table.isHeaderRemoved {
                 // Tabellenkopf entfernt (oder Vorschau darauf): Die obere und
                 // linke Linie des ERSTEN Feldes fehlen; die Ecken rechts neben
                 // der oberen Linie und unter der linken Linie sind abgerundet.
@@ -943,6 +965,36 @@ enum TableGeometry {
         return nil
     }
 
+    /// V231 (#4): „Wiederherstellen des Tabellenkopfs per erneutem Klick geht
+    /// nicht" — Trefferzone für die Wiederherstellung: die beiden sichtbaren
+    /// Innenkanten der Aussparung (rechts neben der fehlenden oberen Linie und
+    /// unter der fehlenden linken Linie des ersten Feldes). Greift nur, wenn
+    /// der Kopf entfernt ist. Liefert einen Popover-Ankerpunkt.
+    static func hitTestHeaderRestoreZone(screenPoint: CGPoint,
+                                         table: TableData,
+                                         pageFrame: CGRect,
+                                         tolerancePt: CGFloat = 16.0) -> CGPoint? {
+        guard table.isHeaderRemoved,
+              let xMinN = table.columnPositions.first, let yMinN = table.rowPositions.first else {
+            return nil
+        }
+        let xMin = pageFrame.minX + xMinN * pageFrame.width
+        let yMin = pageFrame.minY + yMinN * pageFrame.height
+        let x1 = pageFrame.minX + table.columnPositions[1] * pageFrame.width
+        let y1 = pageFrame.minY + table.rowPositions[1] * pageFrame.height
+        // Vertikale Innenkante der Aussparung (x = x1, yMin...y1).
+        if abs(screenPoint.x - x1) <= tolerancePt,
+           screenPoint.y >= yMin - tolerancePt, screenPoint.y <= y1 + tolerancePt {
+            return CGPoint(x: x1, y: min(y1, max(yMin, screenPoint.y)))
+        }
+        // Horizontale Innenkante der Aussparung (y = y1, xMin...x1).
+        if abs(screenPoint.y - y1) <= tolerancePt,
+           screenPoint.x >= xMin - tolerancePt, screenPoint.x <= x1 + tolerancePt {
+            return CGPoint(x: min(x1, max(xMin, screenPoint.x)), y: y1)
+        }
+        return nil
+    }
+
     /// Hit-tests whether a screen point lies directly on any outer or visible interior line of `table`.
     static func hitTestLine(screenPoint: CGPoint,
                             table: TableData,
@@ -1080,7 +1132,8 @@ enum TableGeometry {
     /// Determines if `stroke` belongs inside a specific effective cell group `(rowRange, colRange)` of `table`
     /// using a strict majority-inside rule (other tables are NEVER owned as cell contents —
     /// tables always act as solid outside obstacles to one another).
-    static func ownedCellGroup(of stroke: InkStroke, in table: TableData) -> (rowRange: Range<Int>, colRange: Range<Int>)? {
+    static func ownedCellGroup(of stroke: InkStroke, in table: TableData,
+                               excludingRemovedHeaderCell: Bool = true) -> (rowRange: Range<Int>, colRange: Range<Int>)? {
         if stroke.isTable { return nil }
         let tBounds = table.bounds
         guard tBounds.width > 1e-6, tBounds.height > 1e-6 else { return nil }
@@ -1102,6 +1155,13 @@ enum TableGeometry {
                 }
             }
             if insideArea >= totalArea * 0.50, let best = bestGroup {
+                // V231 (#4): Entfernter Tabellenkopf — Inhalte des Kopf-Feldes
+                // (0,0) sind KEINE Zell-Inhalte mehr: Sie dürfen beim
+                // Verschieben der Tabelle nicht mitwandern.
+                if excludingRemovedHeaderCell, table.isHeaderRemoved,
+                   best.rowRange == 0..<1, best.colRange == 0..<1 {
+                    return nil
+                }
                 return (best.rowRange, best.colRange)
             }
             return nil
@@ -1136,6 +1196,12 @@ enum TableGeometry {
             return nil
         }
         let g = groups[best.key]
+        // V231 (#4): s. o. — Kopf-Feld-Inhalte nach entferntem Kopf nicht mehr
+        // als Zell-Inhalte führen (kein Mitverschieben beim Tabellen-Move).
+        if excludingRemovedHeaderCell, table.isHeaderRemoved,
+           g.rowRange == 0..<1, g.colRange == 0..<1 {
+            return nil
+        }
         return (g.rowRange, g.colRange)
     }
 
@@ -1155,7 +1221,17 @@ enum TableGeometry {
         var obstacles: [CGRect] = []
         for s in strokes where isTableCompatible(s, excludingTableID: tableID) {
             guard let b = strokeBounds(s) else { continue }
-            if let group = ownedCellGroup(of: s, in: table) {
+            // V231 (#4): Roh-Ownership (ohne Kopf-Ausschluss) — Inhalte des
+            // entfernten Kopf-Feldes (0,0) fallen aus BEIDEN Eimern heraus:
+            // Sie wandern nicht mit der Tabelle UND blockieren ihre Bewegung
+            // nicht als Hindernis (sie bleiben einfach als freie Seiten-
+            // Inhalte an Ort und Stelle liegen).
+            let rawGroup = ownedCellGroup(of: s, in: table, excludingRemovedHeaderCell: false)
+            if table.isHeaderRemoved, let rawGroup,
+               rawGroup.rowRange == 0..<1, rawGroup.colRange == 0..<1 {
+                continue
+            }
+            if let group = rawGroup {
                 cellContents[s.id] = (group.rowRange, group.colRange, b)
             } else {
                 obstacles.append(b)
@@ -1698,6 +1774,22 @@ enum TableGeometry {
                 }
             }
         }
+        // V231 (#4): Extra-Abstand — der Abstand von der Kante des letzten
+        // Feldes bis zu den störenden Inhalten wird als zusätzlicher Freiraum
+        // ans Streifen-Ende gelegt (Maximum über alle Feld-Zeilen), damit
+        // übernommene Inhalte nie direkt am neuen Außenrand kleben.
+        var extraGap: CGFloat = 0
+        for r in 0..<table.rowCount {
+            let y0 = table.rowPositions[r]
+            let y1 = table.rowPositions[r + 1]
+            var nearest: CGFloat = .greatestFiniteMagnitude
+            for ob in obstacles where ob.maxY > y0 && ob.minY < y1
+                                    && ob.minX >= curB.maxX && ob.minX < curB.maxX + addW {
+                nearest = min(nearest, ob.minX - curB.maxX)
+            }
+            if nearest < .greatestFiniteMagnitude { extraGap = max(extraGap, nearest) }
+        }
+        addW += extraGap
         // Tabelle bleibt verankert (kein Rutsch): Passt der gewachsene Streifen
         // nicht ins Blatt, ist die Erweiterung unmöglich („Kein Platz"-Meldung).
         guard curB.maxX + addW <= 1 - pageMarginNorm + 1e-6 else { return nil }
@@ -1709,6 +1801,16 @@ enum TableGeometry {
         let captureStrip = CGRect(x: curB.maxX, y: curB.minY, width: addW, height: curB.height)
         for ob in obstacles where ob.intersects(captureStrip) {
             guard ob.maxX <= captureStrip.maxX + 1e-9 else { return nil }
+        }
+        // V231 (#4): „wenn Inhalte dabei andere Linien kreuzen würden (bei
+        // Spalte die Querlinien), ,kein Platz' melden" — ein Inhalt, der
+        // vollständig im neuen Streifen läge, dabei aber eine horizontale
+        // Rasterlinie der Tabelle kreuzt, wird nicht (halb) übernommen.
+        for ob in obstacles where captureStrip.contains(ob) {
+            for r in 1..<table.rowCount {
+                let lineY = table.rowPositions[r]
+                if ob.minY < lineY && ob.maxY > lineY { return nil }
+            }
         }
 
         var grownCols = table.columnPositions
@@ -1750,10 +1852,32 @@ enum TableGeometry {
                 }
             }
         }
+        // V231 (#4): Extra-Abstand wie bei der Spalte (Maximum über alle
+        // Feld-Spalten, vom letzten Feld-Ende bis zu den störenden Inhalten).
+        var extraGap: CGFloat = 0
+        for c in 0..<table.columnCount {
+            let x0 = table.columnPositions[c]
+            let x1 = table.columnPositions[c + 1]
+            var nearest: CGFloat = .greatestFiniteMagnitude
+            for ob in obstacles where ob.maxX > x0 && ob.minX < x1
+                                    && ob.minY >= curB.maxY && ob.minY < curB.maxY + addH {
+                nearest = min(nearest, ob.minY - curB.maxY)
+            }
+            if nearest < .greatestFiniteMagnitude { extraGap = max(extraGap, nearest) }
+        }
+        addH += extraGap
         guard curB.maxY + addH <= 1 - pageMarginNorm + 1e-6 else { return nil }
         let captureStrip = CGRect(x: curB.minX, y: curB.maxY, width: curB.width, height: addH)
         for ob in obstacles where ob.intersects(captureStrip) {
             guard ob.maxY <= captureStrip.maxY + 1e-9 else { return nil }
+        }
+        // V231 (#4): Inhalte, die beim Übernehmen eine vertikale Rasterlinie
+        // kreuzen würden → „Kein Platz" (statt halb übernommener Inhalte).
+        for ob in obstacles where captureStrip.contains(ob) {
+            for c in 1..<table.columnCount {
+                let lineX = table.columnPositions[c]
+                if ob.minX < lineX && ob.maxX > lineX { return nil }
+            }
         }
 
         var grownRows = table.rowPositions

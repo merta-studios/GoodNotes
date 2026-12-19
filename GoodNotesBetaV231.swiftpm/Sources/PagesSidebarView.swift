@@ -236,7 +236,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let revision: UInt64
         let rect: CGRect // Vision-normalisiert (0...1, unten-links)
         let snippet: String
-        let matchRange: NSRange
+        // V231 (#2): ALLE Vorkommen des Suchbegriffs in dieser Zeile — ein
+        // Treffer-Feld pro Zeile mit mehreren markierten Stellen (statt ein
+        // Feld pro Vorkommen). Bereiche in Snippet-Koordinaten.
+        let matchRanges: [NSRange]
     }
     private var searchHits: [SearchHit] = []
     private var selectedHitIndex: Int?
@@ -244,8 +247,37 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     private var searchDebounce: DispatchWorkItem?
     private var searchScreenshotCache: [String: UIImage] = [:]
     private var searchScreenshotInFlight: Set<String> = []
+    private var suppressSearchQueryDidSet = false
     var searchQuery: String = "" {
-        didSet { if searchQuery != oldValue { applySearchFilter() } }
+        didSet { if !suppressSearchQueryDidSet, searchQuery != oldValue { applySearchFilter() } }
+    }
+
+    /// V231 (#2): „Beim Öffnen erscheinen Treffer ohne Sucheingabe / der
+    /// Suchstand bleibt vom anderen Dokument" — die Suche ist strikt pro
+    /// offenem Tab/Dokument getrennt. Jeder Restore (Tab-Wechsel, Dokument-
+    /// Öffnen) läuft über diese Funktion: Sie setzt Feld-Text + Query des
+    /// ZIEL-Dokuments, invalidiert laufende Suchen des alten Dokuments,
+    /// leert Treffer + Auswahl SOFORT (kein stale „48 Treffer" beim Öffnen)
+    /// und rechnet dann nur für das neue Dokument neu.
+    func restoreSearchState(query: String) {
+        searchGeneration &+= 1
+        searchDebounce?.cancel()
+        searchDebounce = nil
+        searchInputField.text = query
+        suppressSearchQueryDidSet = true
+        searchQuery = query
+        suppressSearchQueryDidSet = false
+        searchHits = []
+        selectedHitIndex = nil
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            renderSearchHits(searching: false)
+            refreshSearchFooter()
+        } else {
+            renderSearchHits(searching: true)
+            scheduleSearch()
+        }
+        setNeedsLayout()
     }
     var onSearchQueryChange: ((String) -> Void)?
     private var unbookmarkedWhileFiltered: Set<UUID> = []
@@ -884,28 +916,33 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
             for summary in ordered {
                 guard let record = provider?(summary.id) else { continue }
                 for line in record.lines {
+                    // V231 (#2): ALLE Vorkommen in der Zeile sammeln — EIN
+                    // Treffer-Feld pro Zeile mit mehreren markierten Stellen
+                    // (vorher wurde jedes Vorkommen ein eigenes Feld).
+                    var lineRanges: [NSRange] = []
                     var searchStart = line.text.startIndex
                     while let range = line.text.range(of: q, options: [.caseInsensitive],
                                                        range: searchStart..<line.text.endIndex) {
-                        let nsRange = NSRange(range, in: line.text)
-                        // Snippet: Zeile um den Treffer herum (max ~90 Zeichen mit Ellipsen).
-                        var snippet = line.text
-                        var snippetRange = nsRange
-                        if line.text.count > 90 {
-                            let lo = max(0, nsRange.location - 32)
-                            let hi = min(line.text.count, nsRange.location + nsRange.length + 42)
-                            let loIdx = line.text.index(line.text.startIndex, offsetBy: lo)
-                            let hiIdx = line.text.index(line.text.startIndex, offsetBy: hi)
-                            snippet = String(line.text[loIdx..<hiIdx])
-                            snippetRange = NSRange(location: nsRange.location - lo, length: nsRange.length)
-                            if lo > 0 { snippet = "…" + snippet; snippetRange.location += 1 }
-                            if hi < line.text.count { snippet += "…" }
-                        }
-                        hits.append(SearchHit(pageIndex: summary.index, pageID: summary.id,
-                                              revision: summary.revision, rect: line.bounds,
-                                              snippet: snippet, matchRange: snippetRange))
+                        lineRanges.append(NSRange(range, in: line.text))
                         searchStart = range.upperBound
                     }
+                    guard let first = lineRanges.first, let last = lineRanges.last else { continue }
+                    // Snippet: Zeile um ALLE Treffer herum (Fenster mit Ellipsen).
+                    var snippet = line.text
+                    var snippetRanges = lineRanges
+                    if line.text.count > 90 {
+                        let lo = max(0, first.location - 32)
+                        let hi = min(line.text.count, last.location + last.length + 42)
+                        let loIdx = line.text.index(line.text.startIndex, offsetBy: lo)
+                        let hiIdx = line.text.index(line.text.startIndex, offsetBy: hi)
+                        snippet = String(line.text[loIdx..<hiIdx])
+                        snippetRanges = lineRanges.map { NSRange(location: $0.location - lo + (lo > 0 ? 1 : 0), length: $0.length) }
+                        if lo > 0 { snippet = "…" + snippet }
+                        if hi < line.text.count { snippet += "…" }
+                    }
+                    hits.append(SearchHit(pageIndex: summary.index, pageID: summary.id,
+                                          revision: summary.revision, rect: line.bounds,
+                                          snippet: snippet, matchRanges: snippetRanges))
                 }
             }
             DispatchQueue.main.async {
@@ -1068,7 +1105,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 // Trefferanzahl rechts (tag 992).
                 let headLabel = UILabel()
                 headLabel.tag = 993
-                headLabel.font = AppTheme.futuraDemi(20)
+                // V231 (#2): „Seiten-Titel mit Seitenzahl ruhig etwas größer".
+                headLabel.font = AppTheme.futuraDemi(22)
                 headLabel.textColor = AppTheme.ink
                 headLabel.text = "Seite \(hit.pageIndex + 1)"
                 header.addSubview(headLabel)
@@ -1099,16 +1137,20 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                 .font: AppTheme.futuraMedium(13.5),
                 .foregroundColor: UIColor.secondaryLabel
             ])
-            if hit.matchRange.location != NSNotFound,
-               hit.matchRange.location + hit.matchRange.length <= (hit.snippet as NSString).length {
+            // V231 (#2): ALLE Vorkommen dieser Zeile grün markieren (ein Feld,
+            // mehrere markierte Stellen).
+            let snippetLen = (hit.snippet as NSString).length
+            for range in hit.matchRanges
+            where range.location != NSNotFound
+               && range.location + range.length <= snippetLen {
                 // V230 (#2): Treffer GRÜN markieren statt gelb — halbtransparenter
                 // grüner Marker-Hintergrund, der Text selbst bleibt dunkel und
                 // voll lesbar (scheint durch den Marker hindurch).
                 attr.addAttribute(.foregroundColor, value: AppTheme.ink,
-                                  range: hit.matchRange)
+                                  range: range)
                 attr.addAttribute(.backgroundColor,
                                   value: AppTheme.penSelection.withAlphaComponent(0.38),
-                                  range: hit.matchRange)
+                                  range: range)
             }
             snippet.attributedText = attr
             row.addSubview(snippet)
@@ -1175,8 +1217,8 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                             sub.frame = CGRect(x: width - pad - 120, y: (headerH - 22) / 2,
                                                width: 120, height: 22)
                         case 993: // Titel links (V230: ohne Punkt davor)
-                            sub.frame = CGRect(x: pad, y: (headerH - 26) / 2,
-                                               width: max(60, width - pad * 2 - 130), height: 26)
+                            sub.frame = CGRect(x: pad, y: (headerH - 30) / 2,
+                                               width: max(60, width - pad * 2 - 130), height: 30)
                         default:
                             break
                         }

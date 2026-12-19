@@ -150,6 +150,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // den Textfeld-Bearbeiten-Modus (.textBoxEdit = nur die Box, nicht der Text).
         // HitTest ist der zentrale Chokepoint für ALLE Button-Taps, Bar-Züge usw.;
         // der Guard macht Wiederholungen unschädlich (nach dem Commit ist die ID nil).
+        // V231 (#7): Jeder neue Touch-Down startet eine neue Sequenz — ein
+        // älteres Commit-Pending gehört nicht zu dieser Berührung und wird
+        // gelöscht (der auslösende Touch dieses Aufrufs setzt es unten ggf.
+        // frisch). So kann z. B. ein Bar-Button-Tap (Commit beim Down, Aktion
+        // beim Up) keinen späteren Canvas-Tap verschlucken.
+        if pendingTextCommitTap != nil,
+           event?.allTouches?.contains(where: { $0.phase == .began }) ?? false {
+            pendingTextCommitTap = nil
+        }
         if event != nil, editingTextStrokeID != nil {
             // V223 (#5): „beim Schreiben mit Apple Pencil im Textfeld springt es
             // ständig in den normalen Textfeld-Modus" — Palm-Rejection: der Hook feuert
@@ -195,6 +204,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let inOpenPanel = penPanel.map { insideChrome($0.view) } ?? false
                 if !insideChrome(textEditorContainer) && !insideChrome(textDock)
                     && !insideChrome(selectionBar) && !inOpenPanel {
+                    // V231 (#7): Diesen EINEN Tap als verbraucht vormerken — sein
+                    // Touch-Up (finishLasso/handleFingerCanvasTap) darf ihn nicht
+                    // noch einmal als „öffnen" oder „deselektieren" verarbeiten.
+                    if let committingID = editingTextStrokeID {
+                        pendingTextCommitTap = (id: committingID, at: CACurrentMediaTime())
+                    }
                     commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
                 }
             }
@@ -525,6 +540,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// dass ein unmittelbar folgender Tap die gerade beendete Textbearbeitung wieder
     /// in den „Text bearbeiten"-Modus zwingt (Race Keyboard-Hide → Tap).
     private var textEditingLastCommitAt = Date.distantPast
+    /// V231 (#7): Der Touch-Down-Commit in `hitTest` hat genau diesen Tap bereits
+    /// verarbeitet (Eingabe beendet → `.textBoxEdit`). Der zugehörige Touch-Up-Tap
+    /// (`finishLasso`/`handleFingerCanvasTap`) darf dieselbe Berührung nicht noch
+    /// einmal als „Box wieder öffnen\" (innen) oder „Auswahl löschen / neue Box\"
+    /// (außen) verarbeiten. Wird beim nächsten Touch-Down (neue Sequenz) gelöscht
+    /// und in den Tap-Handlern verbraucht — siehe `consumePendingTextCommitTap`.
+    private var pendingTextCommitTap: (id: UUID, at: CFTimeInterval)? = nil
     /// V221 (#10): 90°-Pan-Snap (V220 #14) RÜCKGÄNIG (aus Zoom-Bereich UND Zoom-Ansicht).
     /// Neu NUR im Zoombereich: solange die breiteste Seite rausgezoomt zwischen den
     /// iPad-Rändern passt, gibt es AUSSCHLIESSLICH vertikales Verschieben; sobald die
@@ -1035,6 +1057,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lastMultiTouchZoomScale: CGFloat?
     private var sidebarAnimToken: UInt64 = 0
     private var zoomOutFloorRatchet: CGFloat = 1.0
+    /// V231 (#6): Eingefrorener Zoom-out-Floor für die Dauer einer Pinch-
+    /// Geste inkl. Settle-Motion (Wert bei Gestenbeginn, s. `handleOwnedPinch`).
+    private var frozenZoomOutFloor: CGFloat? = nil
     private var isMetalEngineActive: Bool { MetalInkContext.shared != nil }
     private let selectionOverlay = SelectionOverlay(frame: .zero)
     /// V229 Build-Fix (Crash-Log 2026-12-18): Re-Entrancy-Schutz für
@@ -1800,7 +1825,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// in the viewport, while never auto-zooming in when scrolling onto smaller pages;
     /// ratchets back up to 1.0 only as the user manually zooms back in.
     private var effectiveMinimumZoom: CGFloat {
-        min(visibleFitMinimumZoom(), zoomOutFloorRatchet)
+        // V231 (#6): Während Pinch + Settle-Motion liefert der EINGEFRORENE
+        // Floor (Wert bei Gestenbeginn). Vorher wurde `visibleFitMinimumZoom`
+        // pro Frame live neu berechnet — das Sichtband ändert sich beim
+        // Zoomen selbst (andere Seiten → anderes maxW/maxH → unstetiger
+        // Floor), und der Ratchet lief mitten in der Geste hinterher: Zoom,
+        // RubberBand und Settle-Ziel widersprachen sich → sichtbare Sprünge.
+        if let frozenZoomOutFloor { return frozenZoomOutFloor }
+        return min(visibleFitMinimumZoom(), zoomOutFloorRatchet)
     }
 
     private func updateZoomOutFloorRatchet(forSettledOrRisingZoom z: CGFloat) {
@@ -1964,6 +1996,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var dockPreviewHoldPoint: CGPoint = .zero
     private var dockPreviewWaitingForMotion = false
     private var dockSettleAnimation = false
+    /// V231 (#8): Während der Drag-Settle-Fahrt morpht der Bar-2-Maskenpfad
+    /// explizit zur Ziel-Lage — `updateBar3CornerClips` darf ihn in dieser
+    /// Phase nicht durch einen frischen (Ziel-)Pfad ersetzen.
+    private var bar2MaskMorphActive = false
     private var outgoingBar: UIView?
     private let eraserSizesClip = UIView()
     private let floatingIcon = UIImageView()
@@ -4943,6 +4979,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.syncZoomOverviewOverlay()
                 self.syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
             }
+        }
+        // V231 (#2): Neue Sucheingabe → alte Treffer-Markierung verwerfen
+        // (sie gehörte zur vorherigen Query).
+        pagesSidebar.onSearchQueryChange = { [weak self] _ in
+            self?.clearSearchHitPulse()
         }
         pagesSidebar.onBeginDrag = { [weak self] in
             self?.dismissAllOpenPopovers(animated: true, restorePreparedTool: false)
@@ -8499,6 +8540,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // must NEVER be misclassified as a tap!
             isTapGesture = maxDistFromFirst < 10
         }
+        // V231 (#7): Kein Tap (Lasso-Zug) — ein älteres Commit-Pending gehört
+        // nicht zu dieser Berührung; die Zug-Auswahl läuft normal weiter.
+        if !isTapGesture { pendingTextCommitTap = nil }
         if isTapGesture {
             // V98 (#3): Always clear any live tap/micro-jitter `lassoPoints` immediately so an
             // accidental click in Lasso mode NEVER leaves a tiny ghost mini-selection on screen.
@@ -8519,6 +8563,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
                 return
             }
+            // V231 (#7): Derselbe Tap hat beim Touch-Down schon committet —
+            // weder die Box sofort wieder öffnen noch die Auswahl löschen.
+            if consumePendingTextCommitTap() { return }
             if !selectedIDs.isEmpty {
                 // V89: Second tap on an already-selected Text Box in Textfeld bearbeiten
                 // immediately switches to Text bearbeiten with cursor at the tap point!
@@ -13999,6 +14046,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V215 (#10): Inhalts-Wechsel bei offener Leiste = Überblendung.
     private func transitionSidebarContent(to mode: SidebarContentMode) {
         sidebarContentMode = mode
+        // V231 (#2): Suche verlassen → Treffer-Markierung auf dem Blatt entfernen.
+        if mode != .search { clearSearchHitPulse() }
         UIView.transition(with: pagesSidebar, duration: 0.22,
                           options: [.transitionCrossDissolve, .beginFromCurrentState,
                                     .allowUserInteraction]) {
@@ -14261,6 +14310,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func setSidebarOpen(_ open: Bool, animated: Bool) {
         guard isSidebarOpen != open else { return }
+        // V231 (#2): „Beim Schließen der Suche bleibt das grüne Feld stehen" —
+        // die Treffer-Markierung endet mit der geschlossenen Suche.
+        if !open { clearSearchHitPulse() }
         // V220 (#13): „NIE Lupe und Seitenübersicht gleichzeitig" — beim Öffnen der
         // Seitenleiste (egal welcher Modus) schaltet die Zoomansicht ab (keine Rekursion:
         // setZoomViewActive(false) triggert den Sidebar-Aufruf nur beim Aktivieren).
@@ -15270,6 +15322,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// Gibt `nil` zurück, wenn kein Clip nötig ist (Seiten-/Unter-Dock,
     /// Bars versteckt, Bar 3 komplett unterhalb von Bar 2).
     private func bar2ClippedMaskForFloatingBar() -> CALayer? {
+        guard let path = bar2ClippedMaskPathForFloatingBar(frame: floatingBar.frame,
+                                                           bounds: floatingBar.bounds) else { return nil }
+        let mask = CAShapeLayer()
+        mask.path = path
+        mask.fillRule = .evenOdd
+        mask.frame = floatingBar.bounds
+        return mask
+    }
+
+    /// V231 (#8): Pfad-Builder parametrisiert nach Frame/Bounds — der Drag-
+    /// Settle-Pfad morpht damit den Masken-Pfad zur Ziel-Lage, statt während
+    /// der Fahrt mit dem alten Clip über Bar 2 zu rutschen.
+    private func bar2ClippedMaskPathForFloatingBar(frame: CGRect, bounds b: CGRect) -> CGPath? {
         // V229 (#8): Rein GEOMETRISCH statt an den Dock-State gekoppelt —
         // die Maske greift, sobald Bar 3 die Bar-2-Unterkante schneidet,
         // egal ob sie gerade angedockt, gezogen oder per Textfeld-Build
@@ -15277,8 +15342,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // ließ Bar 3 im Textfeld-Fall ungeclippt über Bar 2 rutschen).
         guard floatingBar.superview === self,
               !isTopBarsHidden, !compactStickyActive else { return nil }
-        let frame = floatingBar.frame
-        let b = floatingBar.bounds
         guard frame.width.isFinite, frame.height.isFinite,
               frame.minX.isFinite, frame.minY.isFinite,
               b.width > 40, b.height > 10, frame.width > 40, frame.height > 10 else { return nil }
@@ -15323,11 +15386,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         region.addLine(to: CGPoint(x: 0, y: 0))
         region.closeSubpath()
         path.addPath(region)
-        let mask = CAShapeLayer()
-        mask.path = path
-        mask.fillRule = .evenOdd
-        mask.frame = b
-        return mask
+        return path
     }
 
     /// V208 (#3): SAUBERE Bar-3-Ecken ohne Biss-Clip. Der V207-Biss (evenOdd: Kasten +
@@ -15362,7 +15421,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // Viertelkreise an den Rändern). In der Ruheposition (3 pt unter
             // Bar 2) ist die Maske deckungsgleich mit der r12-Rundung — der
             // Rahmen bleibt vollständig erhalten.
-            floatingBar.layer.mask = bar2ClippedMaskForFloatingBar()
+            // V231 (#8): Während der Settle-Morph (s. dragFloating .ended) den
+            // morphen­den Pfad nicht durch einen statischen ersetzen.
+            if !bar2MaskMorphActive {
+                floatingBar.layer.mask = bar2ClippedMaskForFloatingBar()
+            }
             floatingBar.layer.cornerRadius = 12
             floatingBar.layer.borderWidth = 1
             floatingBar.layer.borderColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
@@ -15644,6 +15707,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         configureFloating(square: false, edge: floatingDock)
         if animated && !draggingFloating && !compactStickyActive && !isSwitchingBar1Tab {
             animatePenDockWidth(from: oldBounds)
+        } else {
+            // V231 (#8): Ohne Breiten-Animation die Maske sofort exakt setzen.
+            updateBar3CornerClips()
         }
     }
 
@@ -15687,16 +15753,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         penDock.layer.removeAllAnimations()
         floatingBar.bounds = oldBounds
         penDock.frame = oldBounds
+        // V231 (#8): Bar-2-Clip für den Startzustand frisch setzen und die
+        // Maske im Animationsblock mitwachsen lassen — vorher blieb die alte
+        // Maske während der Breiten-Animation stehen/fehlte und Bar 3 rutschte
+        // beim Ausrüsten/Entausrüsten sichtbar über Bar 2.
+        updateBar3CornerClips()
         UIView.animate(withDuration: 0.28, delay: 0,
                        usingSpringWithDamping: 0.90, initialSpringVelocity: 0.0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.floatingBar.bounds = targetBounds
             self.penDock.frame = targetBounds
+            self.floatingBar.layer.mask?.frame = targetBounds
             self.floatingBar.layoutIfNeeded()
             self.penDock.layoutIfNeeded()
         } completion: { _ in
             guard self.penDockWidthAnimEpoch == epoch else { return }
             self.animatingPenDockWidth = false
+            self.updateBar3CornerClips()
         }
     }
 
@@ -18460,8 +18533,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func recolorSelection(_ hex: String) {
         guard !selectedIDs.isEmpty else { return }
         let before = page.strokes
+        // V231 (#3b): „Formen werden mit verfärbt" — eine gemischte Auswahl
+        // (Handschrift + Form) darf beim Umfärben der Handschrift die Geometrie
+        // NICHT mitziehen: Formen behalten ihre Farbe. Eine reine Form-Auswahl
+        // färbt weiterhin gezielt um (dedizierter Weg bleibt erhalten).
+        let selectedStrokesNow = page.strokes.filter { selectedIDs.contains($0.id) }
+        let shapeOnlySelection = !selectedStrokesNow.isEmpty
+            && selectedStrokesNow.allSatisfy { $0.shape != nil }
         for index in page.strokes.indices where selectedIDs.contains(page.strokes[index].id) {
             if page.strokes[index].isNote { continue }
+            if page.strokes[index].shape != nil && !shapeOnlySelection { continue }
             page.strokes[index].appearance.color = hex
             if page.strokes[index].isText {
                 page.strokes[index].textData?.formatting.colorHex = hex
@@ -18678,6 +18759,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             dockFollowLink = nil
             dockPreviewWaitingForMotion = false
             draggingFloating = false
+            // V231 (#8): Eine neue Berührung beendet jede laufende Settle-Morph —
+            // der Masken-Sync am Ende dieser Funktion übernimmt wieder.
+            bar2MaskMorphActive = false
+            floatingBar.layer.mask?.removeAllAnimations()
             floatingBar.layer.shadowOpacity = 0.31 // Armed, not moving yet.
         case .changed:
             let dx = point.x - dockHoldOrigin.x, dy = point.y - dockHoldOrigin.y
@@ -18752,6 +18837,48 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             floatingBar.layer.removeAllAnimations()
             dockSettleAnimation = true
             configureFloating(square: false, edge: floatingDock)
+            // V231 (#8): Masken-Pfad zur Ziel-Lage morphen statt den Clip der
+            // Drag-Position während der Fahrt stehen zu lassen (Bar 3 rutschte
+            // sonst sichtbar falsch geclippt über Bar 2, bis das Layout am
+            // Ende korrigierte). Gleicher Bauplan → gleiche Elemente → Morph.
+            let settleMask = floatingBar.layer.mask as? CAShapeLayer
+            let settleStartPath = settleMask?.path
+            let settleBounds = floatingBar.bounds
+            let settleTargetFrame = CGRect(
+                x: destination.x - settleBounds.width / 2,
+                y: destination.y - settleBounds.height / 2,
+                width: settleBounds.width, height: settleBounds.height)
+            let settleTargetPath = bar2ClippedMaskPathForFloatingBar(
+                frame: settleTargetFrame, bounds: settleBounds)
+            if let settleMask, let settleStartPath, let settleTargetPath {
+                bar2MaskMorphActive = true
+                settleMask.removeAllAnimations()
+                let morph = CABasicAnimation(keyPath: "path")
+                morph.duration = 0.32
+                morph.fromValue = settleStartPath
+                morph.toValue = settleTargetPath
+                morph.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                settleMask.add(morph, forKey: "bar2ClipMorph")
+                settleMask.path = settleTargetPath
+            } else if let settleTargetPath {
+                // Kein Start-Clip (Bar 3 lag frei) → Ziel-Clip sofort setzen.
+                bar2MaskMorphActive = true
+                if let settleMask {
+                    settleMask.removeAllAnimations()
+                    settleMask.path = settleTargetPath
+                } else {
+                    let fresh = CAShapeLayer()
+                    fresh.path = settleTargetPath
+                    fresh.fillRule = .evenOdd
+                    fresh.frame = settleBounds
+                    floatingBar.layer.mask = fresh
+                }
+            } else {
+                // Ziel-Lage clippt nicht → sofort ent-clippen.
+                bar2MaskMorphActive = true
+                floatingBar.layer.mask?.removeAllAnimations()
+                floatingBar.layer.mask = nil
+            }
             UIView.animate(withDuration: 0.32, delay: 0,
                            usingSpringWithDamping: 0.83, initialSpringVelocity: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -18759,6 +18886,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if self.isTimerBarVisible { self.layoutTimerBar(animated: false) }
             } completion: { _ in
                 self.dockSettleAnimation = false
+                self.bar2MaskMorphActive = false
+                self.updateBar3CornerClips()
                 self.setNeedsLayout()
             }
         default: break
@@ -19766,6 +19895,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard gesture.state == .ended, activePencil == nil, scrubOriginal == nil,
               !ownedNavigationActive && !fingerScrollView.isDragging, !fingerScrollView.isZooming,
               !pasteMenuVisible else { return }
+        // V231 (#7): Touch-Down hat die Eingabe schon committet (hitTest) —
+        // dieser Touch-Up ist derselbe Tap und darf nichts weiter auslösen
+        // (kein Wieder-Öffnen innen, kein Deselect/Create außen).
+        if consumePendingTextCommitTap() { return }
         let location = gesture.location(in: self)
         if !timerBar.isHidden && timerBar.frame.contains(location) { return }
         if isZoomViewActive {
@@ -22637,6 +22770,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // applied with actions disabled), so the decode-quality hook from V202 (#1a) never
         // fired during pinch zoom ("die Qualität ist nicht wirklich besser geworden").
         syncZoomPixelDemand()
+        // V231 (#2): Die grüne Treffer-Box folgt der Papierlage auch WÄHREND
+        // eigener Navigation (Pinch/Pan umgehen `scrollViewDidZoom` — die Box
+        // hing sonst am alten Fleck und sprang erst beim Loslassen nach).
+        if searchHitPulsePageIndex != nil {
+            syncSearchHitPulseFrame()
+        }
         // V197 (#5): fill in stub pages that just scrolled into view.
         ensureVisiblePagesLoaded()
         CATransaction.commit()
@@ -22755,6 +22894,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             hidePullToAddOverlay(animated: false)
             beginOwnedNavigation()
+            // V231 (#6): Zoom-out-Floor für diese Geste einfrieren (live-Wert
+            // VOR dem Rebase — `unRubberBandZoom` im Rebase liest denselben
+            // gefrorenen Wert; Freigabe in `stopOwnedMotion`).
+            frozenZoomOutFloor = effectiveMinimumZoom
             rebaseOwnedPinch(gesture)
         case .changed:
             hidePullToAddOverlay(animated: false)
@@ -22774,14 +22917,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // Recompressing this offset on every zoom frame shifts the page even
             // when the fingers stay still; settle excess only after release.
             applyOwnedFrame(offset: raw, zoom: z)
-            if z >= minZ - 0.0005 {
-                updateZoomOutFloorRatchet(forSettledOrRisingZoom: z)
-            }
+            // V231 (#6): KEIN Ratchet-Update mitten in der Geste mehr — der
+            // Floor ist für die ganze Geste eingefroren; der Ratchet folgt
+            // erst am Gestenende mit dem finalen Zoom (s. .ended).
             if z < minZ - 0.0005 || z > effectiveMaximumZoom + 0.0005 {
                 fingerGestureExceededLimits = true
             }
         case .ended, .cancelled, .failed:
-            guard ownedNavigationActive, !isPencilCanvasLocked, zoomAreaGestureRect == nil else { return }
+            guard ownedNavigationActive, !isPencilCanvasLocked, zoomAreaGestureRect == nil else {
+                // V231 (#6): Notausgang — gefrorenen Floor sofort freigeben,
+                // damit kein stale Wert in Nicht-Gesten-Pfade leckt.
+                frozenZoomOutFloor = nil
+                return
+            }
             if let pan = ownedPan,
                (pan.state == .began || pan.state == .changed),
                pan.numberOfTouches > 0 {
@@ -22805,6 +22953,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             } else {
                 ownedZoomVelocity = 0
             }
+            // V231 (#6): Ratchet erst JETZT mit dem finalen (settled) Zoom
+            // nachführen — nicht mehr pro Pinch-Frame. Der eingefrorene Floor
+            // bleibt für die folgende Settle-Motion gültig (Freigabe in
+            // `stopOwnedMotion`), `startOwnedMotion` zielt damit exakt auf
+            // dieselbe Grenze, gegen die die Geste elastisch war.
+            if actualZoom >= minZ - 0.0005 {
+                updateZoomOutFloorRatchet(forSettledOrRisingZoom: actualZoom)
+            }
             startOwnedMotion()
         default: break
         }
@@ -22814,6 +22970,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ownedMotionLink?.invalidate()
         ownedMotionLink = nil
         ownedMotionLastTime = 0
+        // V231 (#6): Settle beendet → Zoom-out-Floor wieder live berechnen.
+        frozenZoomOutFloor = nil
         ownedNavigationActive = false
         ownedElasticPencilReturn = false
         fingerGestureExceededLimits = false
@@ -33107,6 +33265,20 @@ extension NotebookView: UITextViewDelegate {
         updateSelectionOverlay()
     }
 
+    /// V231 (#7): Ist dieser Touch-Up genau der Tap, dessen Touch-Down die
+    /// Eingabe schon committet hat (`hitTest`)? Dann gehört er dem Commit —
+    /// weder wieder öffnen (innen) noch Auswahl löschen/neue Box (außen).
+    /// Gilt nur, wenn dieselbe Box noch einzig als `.textBoxEdit` gewählt ist;
+    /// verbraucht das Pending in jedem Fall (kein Nachhall auf spätere Taps).
+    private func consumePendingTextCommitTap() -> Bool {
+        guard let pending = pendingTextCommitTap else { return false }
+        pendingTextCommitTap = nil
+        guard CACurrentMediaTime() - pending.at < 1.0,
+              textSelectionMode == .textBoxEdit,
+              selectedIDs.count == 1, selectedIDs.first == pending.id else { return false }
+        return true
+    }
+
     /// Applies a box-wide formatting mutation to ALL currently selected text boxes
     /// (preserving each box's rotation angle and anchoring the edge nearest the
     /// Selection Bar so the bar does not jump while resizing font/family!).
@@ -34862,11 +35034,26 @@ extension NotebookView: UITextViewDelegate {
         updateSelectionOverlay()
         selectionOverlay.setNeedsDisplay()
 
+        // V231 (#4): Entfernter Tabellenkopf — ein Tap auf eine Innenkante der
+        // Aussparung (rechte Kante unter der oberen Linie / untere Kante rechts
+        // der linken Linie des ersten Feldes) bietet das Wiederherstellen an.
+        // Vorher war der Kopf über `hitTestHeaderLines` per Guard unerreichbar.
+        if !cancelled && !wasMoved, selectionResize, let session, session.target == .moveLine,
+           let tableStroke = indexedStroke(withID: session.tableID),
+           let td = tableStroke.tableData, td.isHeaderRemoved,
+           let restoreAnchor = TableGeometry.hitTestHeaderRestoreZone(
+                screenPoint: tableTouchDownScreen,
+                table: td,
+                pageFrame: pageFrame,
+                tolerancePt: isStylusTouch(touch) ? 14.0 : 18.0) {
+            interactionFeedback(selectionOverlay, pencil: isStylusTouch(touch))
+            promptTableHeaderRestore(tableID: session.tableID, anchorPoint: restoreAnchor)
+        }
         // Tabellenkopf entfernen: Ein Tap auf die obere oder linke Linie des
         // ersten Feldes (oben links) öffnet — wie bei den Innenlinien — ein
         // Bestätigungsfenster; die beiden Linien sind dabei gedimmt markiert.
         // Greift nur bei ausgewählter Tabelle mit ≥2 Zeilen und ≥2 Spalten.
-        if !cancelled && !wasMoved, selectionResize, let session, session.target == .moveLine,
+        else if !cancelled && !wasMoved, selectionResize, let session, session.target == .moveLine,
            let tableStroke = indexedStroke(withID: session.tableID),
            let td = tableStroke.tableData,
            let headerAnchor = TableGeometry.hitTestHeaderLines(
@@ -34946,6 +35133,50 @@ extension NotebookView: UITextViewDelegate {
                   td.rowCount >= 2, td.columnCount >= 2 else { return }
             let before = self.page.strokes
             td.headerRemoved = true
+            td.dimmedHeaderLines = false
+            self.page.strokes[idx].tableData = td
+            self.commitSelectionMutation(before)
+            self.pencilKitProjection.setCommitted(self.page.strokes, revision: self.pencilKitModelRevision,
+                                                  force: true, allowsHighResolutionRefresh: true)
+            self.pencilKitProjectionRevision = self.pencilKitModelRevision
+            self.updateSelectionOverlay()
+            self.selectionOverlay.setNeedsDisplay()
+        }
+        showPenPanel(panel, from: selectionOverlay, forSelection: true,
+                     anchorPointInSelf: anchorPoint)
+    }
+
+    /// V231 (#4): „Möchtest du den Tabellenkopf wiederherstellen?" — die
+    /// wiederkehrenden Linien oben/links sind dabei gedimmt markiert (wie bei
+    /// der Vorschau zum Entfernen, nur umgekehrt).
+    private func promptTableHeaderRestore(tableID: UUID, anchorPoint: CGPoint) {
+        if penPanel != nil { closePenPanel(animated: false) }
+        closePopover(animated: false)
+        closeArrowheadBar(animated: false)
+
+        if let idx = indexOfStroke(withID: tableID) {
+            page.strokes[idx].tableData?.dimmedHeaderLines = true
+            pencilKitModelRevision &+= 1
+            pencilKitProjection.updateTablesOnly(page.strokes, revision: pencilKitModelRevision)
+            pencilKitProjectionRevision = pencilKitModelRevision
+        }
+
+        let panel = TableDividerActionPopoverViewController(
+            promptText: "Möchtest du den Tabellenkopf wiederherstellen?")
+        panel.onFeedback = { [weak self] view, wasPencil in
+            self?.selectionActionFeedback(view, pencil: wasPencil)
+        }
+        panel.onCancel = { [weak self] in
+            self?.clearActiveTableDimmedDividerIfNeeded()
+        }
+        panel.onConfirm = { [weak self] in
+            guard let self else { return }
+            self.clearActiveTableDimmedDividerIfNeeded()
+            guard let idx = self.indexOfStroke(withID: tableID),
+                  var td = self.page.strokes[idx].tableData,
+                  td.isHeaderRemoved else { return }
+            let before = self.page.strokes
+            td.headerRemoved = false
             td.dimmedHeaderLines = false
             self.page.strokes[idx].tableData = td
             self.commitSelectionMutation(before)
@@ -38952,7 +39183,7 @@ extension NotebookView: UITextViewDelegate {
                 UIView.performWithoutAnimation {
                     self.isApplyingTabRestore = true
                     self.rebuildBar1TabViews()
-                    self.pagesSidebar.searchQuery = snapshot.searchSidebarQuery
+                    self.pagesSidebar.restoreSearchState(query: snapshot.searchSidebarQuery)
                     self.restoreBar1TabSidebarState(snapshot.sidebarVisible, search: snapshot.searchSidebarVisible)
                     self.applyBar1TabState(snapshot)
                     self.scheduleStubFillRetries()
@@ -39300,7 +39531,7 @@ extension NotebookView: UITextViewDelegate {
                 UIView.performWithoutAnimation {
                     self.isApplyingTabRestore = true
                     self.rebuildBar1TabViews()
-                    self.pagesSidebar.searchQuery = snap.searchSidebarQuery
+                    self.pagesSidebar.restoreSearchState(query: snap.searchSidebarQuery)
                                 self.restoreBar1TabSidebarState(snap.sidebarVisible, search: snap.searchSidebarVisible)
                     self.applyBar1TabState(snap)
                     self.restoreBar1TabToolOverlays(from: snap)
@@ -39409,6 +39640,8 @@ extension NotebookView: UITextViewDelegate {
             UIView.performWithoutAnimation {
                 self.isApplyingTabRestore = true
                 self.rebuildBar1TabViews()
+                // V231 (#2): Such-Stand pro Dokument getrennt wiederherstellen.
+                self.pagesSidebar.restoreSearchState(query: snap.searchSidebarQuery)
                 self.restoreBar1TabSidebarState(false)
                 self.applyBar1TabState(snap)
                 self.restoreBar1TabToolOverlays(from: snap)
@@ -40305,6 +40538,10 @@ extension NotebookView: UITextViewDelegate {
         if !selectedIDs.isEmpty { clearSelection() }
         dismissAllOpenPopovers(animated: false, restorePreparedTool: true)
         cancelActiveScrollAnimationsForDocumentMutation()
+        // V231 (#2): Die Suchtreffer-Markierung gehört zum alten Dokument —
+        // bei jedem Tab-/Dokumentwechsel verwerfen (sie zeigte sonst mit
+        // altem Rechteck ins neue Dokument: „grüne Box aktualisiert falsch").
+        clearSearchHitPulse()
 
         activeBar1TabID = item.id
         // V193 (#15): A tab that was restored lazily (`hasLoadedPages == false`) carries NO pages.
@@ -40486,6 +40723,10 @@ extension NotebookView: UITextViewDelegate {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 self.isApplyingTabRestore = true
+                // V231 (#2): Such-Stand des Ziel-Tabs wiederherstellen (Query +
+                // Treffer strikt pro Tab — vorher blieb der Stand des alten
+                // Dokuments in der geteilten Seitenleiste stehen).
+                self.pagesSidebar.restoreSearchState(query: target.searchSidebarQuery)
                 self.restoreBar1TabSidebarState(target.sidebarVisible, search: target.searchSidebarVisible)
                 self.applyBar1TabState(target)
                 self.scheduleStubFillRetries()
@@ -40577,6 +40818,7 @@ extension NotebookView: UITextViewDelegate {
             if target.hasLoadedPages && !target.pages.isEmpty {
                 UIView.performWithoutAnimation {
                     isApplyingTabRestore = true
+                    pagesSidebar.restoreSearchState(query: target.searchSidebarQuery)
                     restoreBar1TabSidebarState(target.sidebarVisible, search: target.searchSidebarVisible)
                     applyBar1TabState(target)
                     restoreBar1TabToolOverlays(from: target)
@@ -40640,7 +40882,7 @@ extension NotebookView: UITextViewDelegate {
                         if self.activeBar1TabID == tID {
                             UIView.performWithoutAnimation {
                                 self.isApplyingTabRestore = true
-                                self.pagesSidebar.searchQuery = snap.searchSidebarQuery
+                                self.pagesSidebar.restoreSearchState(query: snap.searchSidebarQuery)
                                 self.restoreBar1TabSidebarState(snap.sidebarVisible, search: snap.searchSidebarVisible)
                                 self.applyBar1TabState(snap)
                                 self.restoreBar1TabToolOverlays(from: snap)
@@ -40683,6 +40925,7 @@ extension NotebookView: UITextViewDelegate {
         if !keptWasActive {
             activeBar1TabID = kept.id
             UIView.performWithoutAnimation {
+                pagesSidebar.restoreSearchState(query: kept.searchSidebarQuery)
                 restoreBar1TabSidebarState(kept.sidebarVisible, search: kept.searchSidebarVisible)
                 applyBar1TabState(kept)
                 restoreBar1TabToolOverlays(from: kept)

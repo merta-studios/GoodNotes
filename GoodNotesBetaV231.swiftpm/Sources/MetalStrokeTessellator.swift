@@ -875,7 +875,12 @@ enum MetalStrokeTessellator {
         // komplett: Die Kopf-Linien wurden beim Anklicken nicht gedimmt
         // (#3a) und blieben nach „Ja" sichtbar + bildeten eine unsichtbare
         // Tap-Mauer über dem ersten Feld (#3b).
-        let headerGap = (table.isHeaderRemoved || table.dimmedHeaderLines)
+        // V231 (#4): Die Aussparungs-Schleife gilt NUR für den wirklich
+        // entfernten Kopf (wie `gridPath`). Die Vorschau (dimmedHeaderLines)
+        // behält die normale abgerundete Border und zeichnet die Kopf-Linien
+        // gedimmt darüber — vorher „verrutschte" die Abrundung oben links
+        // schon beim Anklicken (Renderer waren sich uneinig).
+        let headerGap = table.isHeaderRemoved
             && table.rowCount >= 2 && table.columnCount >= 2
         let headX1 = table.columnCount >= 2 ? table.columnPositions[1] * refSize.width : xMax
         let headY1 = table.rowCount >= 2 ? table.rowPositions[1] * refSize.height : yMax
@@ -907,12 +912,6 @@ enum MetalStrokeTessellator {
             addArc(CGPoint(x: headX1 - r, y: headY1 - r), r, .pi / 2, 0)
             addSeg(CGPoint(x: headX1, y: headY1 - r), CGPoint(x: headX1, y: yMin + r))
             addArc(CGPoint(x: headX1 + r, y: yMin + r), r, .pi, 1.5 * .pi)
-            if table.dimmedHeaderLines && !table.isHeaderRemoved {
-                // Vorschau beim Bestätigungsfenster: umgeht die Border die
-                // Aussparung, die Kopf-Linien selbst werden gedimmt gezeichnet.
-                addSeg(CGPoint(x: xMin, y: yMin), CGPoint(x: headX1, y: yMin), colorPacked: dimRgba8)
-                addSeg(CGPoint(x: xMin, y: yMin), CGPoint(x: xMin, y: headY1), colorPacked: dimRgba8)
-            }
         } else if cornerR > 0.2 {
             let r = cornerR
             addSeg(CGPoint(x: xMin + r, y: yMin), CGPoint(x: xMax - r, y: yMin))
@@ -923,11 +922,24 @@ enum MetalStrokeTessellator {
             addArc(CGPoint(x: xMin + r, y: yMax - r), r, .pi / 2, .pi)
             addSeg(CGPoint(x: xMin, y: yMax - r), CGPoint(x: xMin, y: yMin + r))
             addArc(CGPoint(x: xMin + r, y: yMin + r), r, .pi, 1.5 * .pi)
+            // V231 (#4): Vorschau beim Entfernen-Bestätigungsfenster — normale
+            // Border, die beiden Kopf-Linien gedimmt darüber.
+            if table.dimmedHeaderLines && !table.isHeaderRemoved,
+               table.rowCount >= 2, table.columnCount >= 2 {
+                addSeg(CGPoint(x: xMin, y: yMin), CGPoint(x: headX1, y: yMin), colorPacked: dimRgba8)
+                addSeg(CGPoint(x: xMin, y: yMin), CGPoint(x: xMin, y: headY1), colorPacked: dimRgba8)
+            }
         } else {
             addSeg(CGPoint(x: xMin, y: yMin), CGPoint(x: xMax, y: yMin))
             addSeg(CGPoint(x: xMax, y: yMin), CGPoint(x: xMax, y: yMax))
             addSeg(CGPoint(x: xMax, y: yMax), CGPoint(x: xMin, y: yMax))
             addSeg(CGPoint(x: xMin, y: yMax), CGPoint(x: xMin, y: yMin))
+            // V231 (#4): s. o. — Vorschau mit gedimmten Kopf-Linien.
+            if table.dimmedHeaderLines && !table.isHeaderRemoved,
+               table.rowCount >= 2, table.columnCount >= 2 {
+                addSeg(CGPoint(x: xMin, y: yMin), CGPoint(x: headX1, y: yMin), colorPacked: dimRgba8)
+                addSeg(CGPoint(x: xMin, y: yMin), CGPoint(x: xMin, y: headY1), colorPacked: dimRgba8)
+            }
         }
 
         // Interior horizontal & vertical grid lines (skipping removed dividers, dimming preview divider)

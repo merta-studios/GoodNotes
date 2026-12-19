@@ -7,6 +7,10 @@ import UIKit
 /// umbrechen immer mehrzeilig).
 final class ChatSelectableTextView: UITextView, UITextViewDelegate {
     var onOpenLink: ((URL) -> Void)?
+    /// V231 (#5): Wird bei jeder Auswahl-Änderung gerufen — die Weltkugel nutzt
+    /// das, um beim ersten Markieren auf die EINHEITLICHE Gesamt-Textansicht
+    /// umzuschalten (ganzen Chat auf einmal selektieren).
+    var onSelectionChange: ((UITextView) -> Void)?
 
     var numberOfLines: Int {
         get { 0 }
@@ -40,6 +44,10 @@ final class ChatSelectableTextView: UITextView, UITextViewDelegate {
     // V227: Moderne UITextItem-API (iOS 17+) statt des deprecated
     // `shouldInteractWith`-Delegates (dessen `UITextItemInteraction.link`
     // im aktuellen SDK nicht mehr existiert).
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        onSelectionChange?(textView)
+    }
+
     func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem,
                   defaultAction: UIAction) -> UIAction? {
         if case .link(let url) = textItem.content {
@@ -542,6 +550,139 @@ final class MarkdownMessageView: UIView {
             for sub in view.subviews { visit(sub) }
         }
         for sub in subviews { visit(sub) }
+    }
+
+    /// V231 (#5): Auswahl-Änderungen aller Block-TextViews ans Host-Fenster
+    /// melden (für die Ganz-Chat-Selektion, s. u.).
+    var onAnySelectionChange: ((UITextView) -> Void)? {
+        didSet { propagateSelectionHandler() }
+    }
+
+    private func propagateSelectionHandler() {
+        func visit(_ view: UIView) {
+            if let textView = view as? ChatSelectableTextView {
+                textView.onSelectionChange = onAnySelectionChange
+            }
+            for sub in view.subviews { visit(sub) }
+        }
+        for sub in subviews { visit(sub) }
+    }
+
+    /// V231 (#5): Enthält diese Antwort die gegebene TextView (Subtree-Suche)?
+    func containsTextView(_ target: UITextView) -> Bool {
+        blockIndex(containing: target) != nil
+    }
+
+    /// V231 (#5): Index des Blocks, in dessen Subtree die TextView liegt.
+    func blockIndex(containing target: UITextView) -> Int? {
+        func contains(_ view: UIView) -> Bool {
+            if view === target { return true }
+            return view.subviews.contains(where: contains)
+        }
+        return blocks.firstIndex { contains($0.view) }
+    }
+
+    /// V231 (#5): Diese Antwort als EIN zusammenhängender AttributedString für
+    /// die Ganz-Chat-Textauswahl der Weltkugel — Textblöcke als echte
+    /// (selektier-/kopierbare) Textteile mit ihren Absatzstilen, Tabellen und
+    /// Trennlinien als Bild-Anhänge (Layout-exakt wie die Live-Blöcke).
+    /// `blockRanges[i]` = Zeichenbereich des i-ten Blocks im Ergebnis.
+    func transcriptAttributedString() -> (text: NSAttributedString, blockRanges: [NSRange]) {
+        let result = NSMutableAttributedString()
+        var ranges: [NSRange] = []
+        for (view, spacing) in blocks {
+            let start = result.length
+            var appendedText = false
+            if !(view is MarkdownTableView) {
+                var textViews: [ChatSelectableTextView] = []
+                collectTextViews(in: view, into: &textViews)
+                if !textViews.isEmpty {
+                    // wrapPad-Padding (Tag) als Einrückung übernehmen.
+                    let pad = CGFloat(view.tag) / 100.0
+                    var stackSpacing: CGFloat = 0
+                    if let inner = view.subviews.first as? UIStackView {
+                        stackSpacing = inner.spacing
+                    }
+                    for (idx, tv) in textViews.enumerated() {
+                        let isLast = idx == textViews.count - 1
+                        result.append(transcriptClone(of: tv, indentPad: pad,
+                                                      spacingAfter: isLast ? spacing : stackSpacing))
+                    }
+                    appendedText = true
+                }
+            }
+            if !appendedText {
+                // Tabelle / Trennlinie / sonstige Nicht-Text-Blöcke: Bild-Anhang.
+                if let img = Self.snapshotBlockImage(view) {
+                    let attachment = NSTextAttachment()
+                    attachment.image = img
+                    attachment.bounds = CGRect(x: 0, y: 0, width: img.size.width,
+                                               height: max(2, view.bounds.height))
+                    let s = NSMutableAttributedString(attachmentString: attachment)
+                    let style = NSMutableParagraphStyle()
+                    style.paragraphSpacingAfter = spacing
+                    s.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style]))
+                    result.append(s)
+                } else {
+                    let style = NSMutableParagraphStyle()
+                    style.paragraphSpacingAfter = spacing
+                    result.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style]))
+                }
+            }
+            ranges.append(NSRange(location: start, length: max(1, result.length - start)))
+        }
+        return (result, ranges)
+    }
+
+    private func collectTextViews(in view: UIView, into out: inout [ChatSelectableTextView]) {
+        if let tv = view as? ChatSelectableTextView {
+            out.append(tv)
+            return
+        }
+        for sub in view.subviews { collectTextViews(in: sub, into: &out) }
+    }
+
+    /// Klon einer Block-TextView fürs Transkript: eigener Hintergrund (Code-
+    /// Blöcke) als Range-Attribut, Absatzstil mit Ausrichtung des Blocks,
+    /// Einrückung (wrapPad) und Abstand danach.
+    private func transcriptClone(of tv: ChatSelectableTextView, indentPad: CGFloat,
+                                 spacingAfter: CGFloat) -> NSAttributedString {
+        let source = tv.attributedText ?? NSAttributedString(string: tv.text ?? "")
+        let clone = NSMutableAttributedString(attributedString: source)
+        if clone.length == 0 {
+            clone.append(NSAttributedString(string: "\n"))
+        }
+        if let bg = tv.backgroundColor, bg.cgColor.alpha > 0.01 {
+            clone.addAttribute(.backgroundColor, value: bg,
+                               range: NSRange(location: 0, length: clone.length))
+        }
+        let full = clone.string as NSString
+        var paraStart = 0
+        while paraStart < clone.length {
+            let remaining = NSRange(location: paraStart, length: clone.length - paraStart)
+            let paraRange = full.paragraphRange(for: remaining)
+            let style = NSMutableParagraphStyle()
+            style.alignment = tv.textAlignment
+            style.paragraphSpacingAfter = spacingAfter
+            if indentPad > 0 {
+                style.headIndent = indentPad
+                style.firstLineHeadIndent = indentPad
+                style.tailIndent = -indentPad
+            }
+            clone.addAttribute(.paragraphStyle, value: style, range: paraRange)
+            if paraRange.length == 0 { break }
+            paraStart = paraRange.location + paraRange.length
+        }
+        return clone
+    }
+
+    private static func snapshotBlockImage(_ view: UIView) -> UIImage? {
+        let size = view.bounds.size
+        guard size.width > 4, size.height > 0.5 else { return nil }
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
+        }
     }
 
     init(markdown: String) {
@@ -1100,6 +1241,7 @@ final class MarkdownMessageView: UIView {
             y += h + spacing
         }
         propagateLinkHandler()
+        propagateSelectionHandler()
         laidOutHeight = max(1, y)
     }
 }
