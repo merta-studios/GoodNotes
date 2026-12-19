@@ -1694,6 +1694,20 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// Transkript-TextView umschalten (gleiche Startgeometrie wie die
     /// Container), Auswahl positionieren. Der blaue Auswahl-Cursor kann
     /// danach den ganzen Chat auf einmal markieren.
+    /// V233 (#2): minY des ersten Auswahl-Rechtecks einer TextView. Baut den
+    /// `UITextRange` aus `selectedRange` (Offsets in UTF-16-Einheiten, passend
+    /// zur `beginningOfDocument`-Positionierung des UITextInput-Protokolls).
+    private func firstSelectionRectMinY(in tv: UITextView) -> CGFloat? {
+        let sel = tv.selectedRange
+        guard sel.length > 0, sel.location != NSNotFound,
+              sel.location + sel.length <= tv.textStorage.length,
+              let start = tv.position(from: tv.beginningOfDocument, offset: sel.location),
+              let end = tv.position(from: tv.beginningOfDocument, offset: sel.location + sel.length),
+              let range = tv.textRange(from: start, to: end),
+              let firstRect = tv.selectionRects(for: range).first else { return nil }
+        return firstRect.rect.minY
+    }
+
     private func enterChatSelectionMode(sourceView: UITextView) {
         guard !chatSelectionActive, !chatMessageViews.isEmpty,
               let first = chatMessageViews.first, let last = chatMessageViews.last,
@@ -1707,11 +1721,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // sitzen bleiben (kein Verrutschen beim ersten Markieren).
         let mappedRange = mappedChatTranscriptRange(for: sourceView)
         var anchorContentY: CGFloat?
-        let srcSel = sourceView.selectedRange
-        if srcSel.length > 0, let cr = sourceView.characterRange(for: srcSel),
-           let rects = sourceView.selectionRects(for: cr), let firstRect = rects.first {
+        if let minY = firstSelectionRectMinY(in: sourceView) {
             anchorContentY = sourceView.convert(
-                CGPoint(x: 0, y: firstRect.rect.minY), to: chatHistoryScroll).y
+                CGPoint(x: 0, y: minY), to: chatHistoryScroll).y
         }
         let tv = ensureChatTranscriptView()
         tv.attributedText = transcript
@@ -1730,11 +1742,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             tv.selectedRange = mapped
             // V233 (#2): Scroll-Offset um die Anker-Differenz korrigieren,
             // damit die Markierung bildschirmgleich zur Ursprungs-Ansicht steht.
-            if let anchorContentY, tv.selectedRange.length > 0,
-               let cr = tv.characterRange(for: tv.selectedRange),
-               let rects = tv.selectionRects(for: cr), let firstRect = rects.first {
+            if let anchorContentY, let minY = firstSelectionRectMinY(in: tv) {
                 let newContentY = tv.convert(
-                    CGPoint(x: 0, y: firstRect.rect.minY), to: chatHistoryScroll).y
+                    CGPoint(x: 0, y: minY), to: chatHistoryScroll).y
                 let delta = newContentY - anchorContentY
                 if abs(delta) > 0.5 {
                     var off = chatHistoryScroll.contentOffset

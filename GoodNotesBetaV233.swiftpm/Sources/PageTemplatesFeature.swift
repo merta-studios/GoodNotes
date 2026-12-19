@@ -181,7 +181,7 @@ enum PageTemplatePattern: String, Codable, CaseIterable, Hashable {
         case .dotted, .squared, .squaredLarge, .lined, .linedWide, .cornell,
              .twoColumn, .threeColumn, .todo, .meetingNotes, .millimeter, .storyboard:
             return true
-        case .blank, .importedImage, .isometric, .hexagonal, .music:
+        case .blank, .importedImage, .isometric, .hexagonal, .music, .handwritingPractice:
             return false
         }
     }
@@ -209,7 +209,7 @@ enum PageTemplatePattern: String, Codable, CaseIterable, Hashable {
         case .isometric: return 7.0
         case .hexagonal: return 4.5 * sqrt(3.0)
         case .music: return 2.1 * 9.5
-        case .blank, .importedImage: return nil
+        case .blank, .importedImage, .handwritingPractice: return nil
         }
     }
 
