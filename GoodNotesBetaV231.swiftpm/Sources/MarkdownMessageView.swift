@@ -618,14 +618,14 @@ final class MarkdownMessageView: UIView {
                     attachment.image = img
                     attachment.bounds = CGRect(x: 0, y: 0, width: img.size.width,
                                                height: max(2, view.bounds.height))
-                    let s = NSMutableAttributedString(attachmentString: attachment)
+                    let s = NSMutableAttributedString(attachment: attachment)
                     let style = NSMutableParagraphStyle()
-                    style.paragraphSpacingAfter = spacing
+                    style.paragraphSpacing = spacing
                     s.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style]))
                     result.append(s)
                 } else {
                     let style = NSMutableParagraphStyle()
-                    style.paragraphSpacingAfter = spacing
+                    style.paragraphSpacing = spacing
                     result.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style]))
                 }
             }
@@ -663,7 +663,7 @@ final class MarkdownMessageView: UIView {
             let paraRange = full.paragraphRange(for: remaining)
             let style = NSMutableParagraphStyle()
             style.alignment = tv.textAlignment
-            style.paragraphSpacingAfter = spacingAfter
+            style.paragraphSpacing = spacingAfter
             if indentPad > 0 {
                 style.headIndent = indentPad
                 style.firstLineHeadIndent = indentPad

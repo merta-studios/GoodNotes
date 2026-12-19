@@ -1802,7 +1802,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             let att = NSTextAttachment()
             att.image = img
             att.bounds = CGRect(x: 0, y: 0, width: side, height: side)
-            result.append(NSAttributedString(attachmentString: att))
+            result.append(NSAttributedString(attachment: att))
             result.append(NSAttributedString(string: " "))
         }
         if isUser {
@@ -1818,7 +1818,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         result.append(source)
         let style = NSMutableParagraphStyle()
         style.alignment = isUser ? .right : .left
-        style.paragraphSpacingAfter = 8
+        style.paragraphSpacing = 8
         let full = result.string as NSString
         var pos = 0
         while pos < result.length {
