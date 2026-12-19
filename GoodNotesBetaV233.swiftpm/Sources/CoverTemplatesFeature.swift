@@ -263,7 +263,7 @@ final class CoverTemplateStore {
                         colorHex1: "F2CBA4",
                         colorHex2: "E05048",
                         colorHex3: "8F2E27"
-                    )
+                    ),
 
                     CoverTemplateDescriptor(
                         id: UUID(uuidString: "C0020001-0000-4000-8000-000000000001")!,
@@ -296,7 +296,7 @@ final class CoverTemplateStore {
                         colorHex1: "FFFFFF",
                         colorHex2: "DE72AC",
                         colorHex3: "69A8F8"
-                    )
+                    ),
 
                     CoverTemplateDescriptor(
                         id: UUID(uuidString: "C0030001-0000-4000-8000-000000000001")!,
@@ -329,7 +329,7 @@ final class CoverTemplateStore {
                         colorHex1: "3B5AAA",
                         colorHex2: "FFFFFF",
                         colorHex3: "FFFFFF"
-                    )
+                    ),
 
                     CoverTemplateDescriptor(
                         id: UUID(uuidString: "C0040001-0000-4000-8000-000000000001")!,
@@ -378,7 +378,7 @@ final class CoverTemplateStore {
                         colorHex1: "3B5AAA",
                         colorHex2: "FFFFFF",
                         colorHex3: "EECB4B"
-                    )
+                    ),
 
                     CoverTemplateDescriptor(
                         id: UUID(uuidString: "C0050001-0000-4000-8000-000000000001")!,
