@@ -23,6 +23,20 @@ enum CoverTemplateKind: String, Codable, CaseIterable, Hashable {
     case editorialFrame
     case editorialBand
     case editorialMinimal
+    // V232 (#6): Category 4: Schulheft-Klassiker (echte Schulhefter)
+    case schoolLabel
+    case schoolMargin
+    case schoolSubject
+    case schoolGrid
+    case schoolSpiral
+    case schoolStripe
+    // V232 (#6): Category 5: Muster & Motive
+    case patternDots
+    case patternStars
+    case patternWaves
+    case patternChecks
+    case patternRings
+    case patternConfetti
     // User-imported custom cover image / PDF first page
     case customImported
 
@@ -35,7 +49,10 @@ enum CoverTemplateKind: String, Codable, CaseIterable, Hashable {
             return 1
         case .botanicalGinkgo, .bauhausDiagonal, .bauhausGrid, .editorialLinen, .editorialFrame:
             return 2
-        case .botanicalLeaves, .botanicalHills, .botanicalSunArc, .bauhausArch, .bauhausTerrazzo, .editorialBand:
+        case .botanicalLeaves, .botanicalHills, .botanicalSunArc, .bauhausArch, .bauhausTerrazzo, .editorialBand,
+             .schoolLabel, .schoolMargin, .schoolSubject, .schoolGrid, .schoolSpiral, .schoolStripe,
+             .patternDots, .patternStars, .patternWaves, .patternChecks, .patternRings, .patternConfetti:
+            // V232 (#6): Maximal 3 Farbeinstellungen pro Vorlage (nie 4).
             return 3
         }
     }
@@ -323,6 +340,119 @@ final class CoverTemplateStore {
                     )
                 ],
                 isBuiltIn: true
+            ),
+            // V232 (#6): 12 weitere Umschläge wie echte Schulhefter —
+            // Kategorie 4: Schulheft-Klassiker.
+            CoverTemplateCategory(
+                id: "cover_cat_school",
+                title: "Schulheft-Klassiker",
+                items: [
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0040001-0000-4000-8000-000000000001")!,
+                        title: "Namensschild",
+                        kind: .schoolLabel,
+                        colorHex1: "2F5597",
+                        colorHex2: "FFFFFF",
+                        colorHex3: "E05048"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0040002-0000-4000-8000-000000000002")!,
+                        title: "Randlinie",
+                        kind: .schoolMargin,
+                        colorHex1: "F5F1E6",
+                        colorHex2: "E05048",
+                        colorHex3: "9DB8D9"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0040003-0000-4000-8000-000000000003")!,
+                        title: "Fachband",
+                        kind: .schoolSubject,
+                        colorHex1: "316E28",
+                        colorHex2: "F2CBA4",
+                        colorHex3: "FFFFFF"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0040004-0000-4000-8000-000000000004")!,
+                        title: "Karoraster",
+                        kind: .schoolGrid,
+                        colorHex1: "FFFFFF",
+                        colorHex2: "B9CBD8",
+                        colorHex3: "E05048"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0040005-0000-4000-8000-000000000005")!,
+                        title: "Ringbindung",
+                        kind: .schoolSpiral,
+                        colorHex1: "E78B42",
+                        colorHex2: "5D5C58",
+                        colorHex3: "F2CBA4"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0040006-0000-4000-8000-000000000006")!,
+                        title: "Streifen",
+                        kind: .schoolStripe,
+                        colorHex1: "3B5AAA",
+                        colorHex2: "FFFFFF",
+                        colorHex3: "EECB4B"
+                    )
+                ],
+                isBuiltIn: true
+            ),
+            // V232 (#6): Kategorie 5: Muster & Motive.
+            CoverTemplateCategory(
+                id: "cover_cat_patterns",
+                title: "Muster & Motive",
+                items: [
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0050001-0000-4000-8000-000000000001")!,
+                        title: "Punkte",
+                        kind: .patternDots,
+                        colorHex1: "F2CBA4",
+                        colorHex2: "E05048",
+                        colorHex3: "316E28"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0050002-0000-4000-8000-000000000002")!,
+                        title: "Sterne",
+                        kind: .patternStars,
+                        colorHex1: "2C3E70",
+                        colorHex2: "EECB4B",
+                        colorHex3: "FFFFFF"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0050003-0000-4000-8000-000000000003")!,
+                        title: "Wellenlinien",
+                        kind: .patternWaves,
+                        colorHex1: "C1DAF8",
+                        colorHex2: "66B6CF",
+                        colorHex3: "2C667E"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0050004-0000-4000-8000-000000000004")!,
+                        title: "Schachbrett",
+                        kind: .patternChecks,
+                        colorHex1: "FFFFFF",
+                        colorHex2: "1D1B1C",
+                        colorHex3: "E05048"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0050005-0000-4000-8000-000000000005")!,
+                        title: "Kreise",
+                        kind: .patternRings,
+                        colorHex1: "F2F5EE",
+                        colorHex2: "DE72AC",
+                        colorHex3: "69A8F8"
+                    ),
+                    CoverTemplateDescriptor(
+                        id: UUID(uuidString: "C0050006-0000-4000-8000-000000000006")!,
+                        title: "Konfetti",
+                        kind: .patternConfetti,
+                        colorHex1: "FFFFFF",
+                        colorHex2: "E78B42",
+                        colorHex3: "66B6CF"
+                    )
+                ],
+                isBuiltIn: true
             )
         ]
     }
@@ -335,6 +465,17 @@ final class CoverTemplateStore {
             categories = payload.categories
             lastUsedCover = payload.lastUsed ?? .defaultCover
             recentCovers = payload.recentCovers ?? []
+            // V232 (#6): Einmalige Migration — die neuen Built-in-Kategorien
+            // (Schulheft-Klassiker/Muster mit 12 weiteren Umschlägen) in den
+            // Bestand einhängen. Nur beim Versionswechsel (1 → 2), damit
+            // spätere Nutzer-Löschungen nicht wieder auferstehen.
+            if payload.version < 2 {
+                let existingIDs = Set(categories.map(\.id))
+                for builtIn in Self.builtInCategories() where !existingIDs.contains(builtIn.id) {
+                    categories.append(builtIn)
+                }
+                save()
+            }
         } else {
             categories = Self.builtInCategories()
             lastUsedCover = .defaultCover
@@ -343,7 +484,7 @@ final class CoverTemplateStore {
     }
 
     private func save() {
-        let payload = PersistedPayload(version: 1, categories: categories,
+        let payload = PersistedPayload(version: 2, categories: categories,
                                        lastUsed: lastUsedCover,
                                        recentCovers: recentCovers)
         let enc = JSONEncoder()
@@ -897,6 +1038,313 @@ enum CoverTemplateRenderer {
                                        end: CGPoint(x: frame.maxX, y: frame.maxY),
                                        options: [])
             }
+
+        // V232 (#6): Schulheft-Klassiker — wie echte Schulhefter mit
+        // Namens-/Fach-Etikett, Randlinie, Raster, Ringbindung, Streifen.
+        case .schoolLabel:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            // White name-label sticker with soft shadow + ruled lines
+            let lblW = w * 0.72
+            let lblH = h * 0.30
+            let lbl = CGRect(x: frame.midX - lblW * 0.5, y: frame.minY + h * 0.30,
+                             width: lblW, height: lblH)
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: 0, height: m * 0.012), blur: m * 0.03,
+                          color: UIColor.black.withAlphaComponent(0.28).cgColor)
+            ctx.setFillColor(c2.cgColor)
+            ctx.addPath(UIBezierPath(roundedRect: lbl, cornerRadius: m * 0.02).cgPath)
+            ctx.fillPath()
+            ctx.restoreGState()
+            ctx.setStrokeColor(c1.withAlphaComponent(0.40).cgColor)
+            ctx.setLineWidth(max(0.8, m * 0.007))
+            for i in 1...3 {
+                let ly = lbl.minY + lblH * CGFloat(i) / 4.0
+                ctx.move(to: CGPoint(x: lbl.minX + lblW * 0.10, y: ly))
+                ctx.addLine(to: CGPoint(x: lbl.maxX - lblW * 0.10, y: ly))
+            }
+            ctx.strokePath()
+            // Accent band along the bottom edge
+            ctx.setFillColor(c3.cgColor)
+            ctx.fill(CGRect(x: frame.minX, y: frame.maxY - h * 0.07, width: w, height: h * 0.07))
+            ctx.setFillColor(UIColor.white.withAlphaComponent(0.45).cgColor)
+            ctx.fill(CGRect(x: frame.minX, y: frame.maxY - h * 0.07 - max(1.5, m * 0.012),
+                            width: w, height: max(1.5, m * 0.012)))
+
+        case .schoolMargin:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            // Horizontal ruling like lined exercise-book paper
+            ctx.setStrokeColor(c3.withAlphaComponent(0.55).cgColor)
+            ctx.setLineWidth(max(0.7, m * 0.006))
+            let ruling = CGMutablePath()
+            var ry = frame.minY + h * 0.16
+            while ry < frame.maxY - h * 0.04 {
+                ruling.move(to: CGPoint(x: frame.minX, y: ry))
+                ruling.addLine(to: CGPoint(x: frame.maxX, y: ry))
+                ry += h * 0.062
+            }
+            ctx.addPath(ruling)
+            ctx.strokePath()
+            // Red double margin rule on the left
+            let mx = frame.minX + w * 0.16
+            ctx.setStrokeColor(c2.cgColor)
+            ctx.setLineWidth(max(1, m * 0.009))
+            ctx.move(to: CGPoint(x: mx, y: frame.minY))
+            ctx.addLine(to: CGPoint(x: mx, y: frame.maxY))
+            ctx.setLineWidth(max(0.6, m * 0.005))
+            let mx2 = mx + m * 0.022
+            ctx.move(to: CGPoint(x: mx2, y: frame.minY))
+            ctx.addLine(to: CGPoint(x: mx2, y: frame.maxY))
+            ctx.strokePath()
+            // Header line near the top
+            ctx.setStrokeColor(c3.withAlphaComponent(0.80).cgColor)
+            ctx.setLineWidth(max(0.8, m * 0.007))
+            ctx.move(to: CGPoint(x: frame.minX, y: frame.minY + h * 0.10))
+            ctx.addLine(to: CGPoint(x: frame.maxX, y: frame.minY + h * 0.10))
+            ctx.strokePath()
+
+        case .schoolSubject:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            // Subject band across the top with a label box inside
+            let bandH = h * 0.24
+            ctx.setFillColor(c2.cgColor)
+            ctx.fill(CGRect(x: frame.minX, y: frame.minY, width: w, height: bandH))
+            let subLblW = w * 0.62
+            let subLblH = bandH * 0.52
+            let subLbl = CGRect(x: frame.midX - subLblW * 0.5,
+                                y: frame.minY + (bandH - subLblH) * 0.5,
+                                width: subLblW, height: subLblH)
+            ctx.setFillColor(c3.cgColor)
+            ctx.addPath(UIBezierPath(roundedRect: subLbl, cornerRadius: m * 0.015).cgPath)
+            ctx.fillPath()
+            ctx.setStrokeColor(c1.withAlphaComponent(0.35).cgColor)
+            ctx.setLineWidth(max(0.8, m * 0.007))
+            let subLy = subLbl.midY + subLblH * 0.08
+            ctx.move(to: CGPoint(x: subLbl.minX + subLblW * 0.08, y: subLy))
+            ctx.addLine(to: CGPoint(x: subLbl.maxX - subLblW * 0.08, y: subLy))
+            ctx.strokePath()
+            // Echo line under the band + matching bottom strip
+            ctx.setFillColor(c2.cgColor)
+            ctx.fill(CGRect(x: frame.minX, y: frame.minY + bandH, width: w, height: max(1.5, m * 0.014)))
+            ctx.fill(CGRect(x: frame.minX, y: frame.maxY - h * 0.05, width: w, height: h * 0.05))
+
+        case .schoolGrid:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            // Graph-paper raster
+            let gstep = max(6, m * 0.085)
+            ctx.setStrokeColor(c2.withAlphaComponent(0.60).cgColor)
+            ctx.setLineWidth(max(0.7, m * 0.006))
+            let grid = CGMutablePath()
+            var gx = frame.minX + gstep
+            while gx < frame.maxX {
+                grid.move(to: CGPoint(x: gx, y: frame.minY))
+                grid.addLine(to: CGPoint(x: gx, y: frame.maxY))
+                gx += gstep
+            }
+            var gy = frame.minY + gstep
+            while gy < frame.maxY {
+                grid.move(to: CGPoint(x: frame.minX, y: gy))
+                grid.addLine(to: CGPoint(x: frame.maxX, y: gy))
+                gy += gstep
+            }
+            ctx.addPath(grid)
+            ctx.strokePath()
+            // Accent margin + header
+            ctx.setStrokeColor(c3.withAlphaComponent(0.85).cgColor)
+            ctx.setLineWidth(max(1, m * 0.009))
+            let gmx = frame.minX + w * 0.14
+            ctx.move(to: CGPoint(x: gmx, y: frame.minY))
+            ctx.addLine(to: CGPoint(x: gmx, y: frame.maxY))
+            ctx.move(to: CGPoint(x: frame.minX, y: frame.minY + h * 0.09))
+            ctx.addLine(to: CGPoint(x: frame.maxX, y: frame.minY + h * 0.09))
+            ctx.strokePath()
+
+        case .schoolSpiral:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            // Reinforced left strip with punched holes + coil rings
+            let stripW = w * 0.10
+            ctx.setFillColor(c3.cgColor)
+            ctx.fill(CGRect(x: frame.minX, y: frame.minY, width: stripW, height: h))
+            let holeR = max(2.5, m * 0.020)
+            for i in 0..<9 {
+                let fy = CGFloat(i + 1) / 10.0
+                let center = CGPoint(x: frame.minX + stripW * 0.5, y: frame.minY + h * fy)
+                ctx.setFillColor(UIColor.black.withAlphaComponent(0.30).cgColor)
+                ctx.fillEllipse(in: CGRect(x: center.x - holeR, y: center.y - holeR,
+                                           width: holeR * 2, height: holeR * 2))
+                ctx.setStrokeColor(c2.cgColor)
+                ctx.setLineWidth(max(1.2, m * 0.012))
+                ctx.setLineCap(.round)
+                ctx.addArc(center: center, radius: holeR * 1.9,
+                           startAngle: -0.6, endAngle: .pi * 1.5, clockwise: false)
+                ctx.strokePath()
+            }
+            ctx.setLineCap(.butt)
+            ctx.setFillColor(c2.cgColor)
+            ctx.fill(CGRect(x: frame.minX, y: frame.maxY - h * 0.06, width: w, height: h * 0.06))
+
+        case .schoolStripe:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            // Classic triple-stripe group, vertically centered
+            ctx.setFillColor(c2.cgColor)
+            ctx.fill(CGRect(x: frame.minX, y: frame.minY + h * 0.34, width: w, height: h * 0.085))
+            ctx.setFillColor(c3.cgColor)
+            ctx.fill(CGRect(x: frame.minX, y: frame.minY + h * 0.445, width: w, height: h * 0.035))
+            ctx.setFillColor(c2.withAlphaComponent(0.85).cgColor)
+            ctx.fill(CGRect(x: frame.minX, y: frame.minY + h * 0.495, width: w, height: h * 0.017))
+            // Small accent block top-left like a printed grade/company mark
+            ctx.setFillColor(c3.cgColor)
+            ctx.fill(CGRect(x: frame.minX + w * 0.09, y: frame.minY + h * 0.09,
+                            width: w * 0.30, height: h * 0.022))
+
+        // V232 (#6): Muster & Motive.
+        case .patternDots:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            let dstep = m * 0.17
+            let dr = m * 0.042
+            ctx.setFillColor(c2.withAlphaComponent(0.85).cgColor)
+            var drow = 0
+            var dy = frame.minY + dstep * 0.6
+            while dy < frame.maxY {
+                let off = (drow % 2 == 0) ? 0 : dstep * 0.5
+                var dx = frame.minX + dstep * 0.6 + off
+                while dx < frame.maxX {
+                    ctx.fillEllipse(in: CGRect(x: dx - dr, y: dy - dr, width: dr * 2, height: dr * 2))
+                    dx += dstep
+                }
+                dy += dstep
+                drow += 1
+            }
+            ctx.setFillColor(c3.cgColor)
+            let accents: [(CGFloat, CGFloat)] = [(0.24, 0.30), (0.68, 0.18), (0.80, 0.52), (0.36, 0.74), (0.58, 0.86)]
+            for (fx, fy) in accents {
+                let cx = frame.minX + w * fx
+                let cy = frame.minY + h * fy
+                let ar = dr * 1.5
+                ctx.fillEllipse(in: CGRect(x: cx - ar, y: cy - ar, width: ar * 2, height: ar * 2))
+            }
+
+        case .patternStars:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            let stars: [(CGFloat, CGFloat, CGFloat, CGFloat, Int)] = [
+                (0.22, 0.18, 0.10, 0.4, 0), (0.74, 0.14, 0.08, -0.3, 1),
+                (0.52, 0.34, 0.13, 0.9, 0), (0.16, 0.48, 0.07, 1.4, 1),
+                (0.84, 0.44, 0.11, 0.2, 0), (0.36, 0.62, 0.09, -0.7, 1),
+                (0.68, 0.68, 0.07, 1.1, 0), (0.24, 0.84, 0.12, 0.6, 0),
+                (0.78, 0.86, 0.09, -0.5, 1), (0.48, 0.86, 0.06, 0.1, 1)
+            ]
+            for (fx, fy, sz, rot, ci) in stars {
+                drawStar5(in: ctx,
+                          center: CGPoint(x: frame.minX + w * fx, y: frame.minY + h * fy),
+                          radius: m * sz, rotation: rot, color: ci == 0 ? c2 : c3)
+            }
+
+        case .patternWaves:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            for i in 0..<7 {
+                let baseY = frame.minY + h * (0.14 + CGFloat(i) * 0.115)
+                let amp = m * 0.020
+                let wave = UIBezierPath()
+                let steps = 24
+                for s in 0...steps {
+                    let fx = CGFloat(s) / CGFloat(steps)
+                    let x = frame.minX + w * fx
+                    let y = baseY + sin(fx * .pi * 4) * amp
+                    if s == 0 {
+                        wave.move(to: CGPoint(x: x, y: y))
+                    } else {
+                        wave.addLine(to: CGPoint(x: x, y: y))
+                    }
+                }
+                let main = (i % 2 == 0)
+                ctx.setStrokeColor(main ? c2.cgColor : c3.withAlphaComponent(0.75).cgColor)
+                ctx.setLineWidth(main ? max(2, m * 0.022) : max(1.2, m * 0.012))
+                ctx.setLineCap(.round)
+                ctx.addPath(wave.cgPath)
+                ctx.strokePath()
+            }
+            ctx.setLineCap(.butt)
+
+        case .patternChecks:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            let cols = 8
+            let rows = 11
+            let cw = w / CGFloat(cols)
+            let chh = h / CGFloat(rows)
+            ctx.setFillColor(c2.cgColor)
+            for r in 0..<rows {
+                for c in 0..<cols where (r + c) % 2 == 0 {
+                    ctx.fill(CGRect(x: frame.minX + CGFloat(c) * cw,
+                                    y: frame.minY + CGFloat(r) * chh,
+                                    width: cw, height: chh))
+                }
+            }
+            ctx.setFillColor(c3.cgColor)
+            ctx.fill(CGRect(x: frame.minX, y: frame.maxY - h * 0.055, width: w, height: h * 0.055))
+
+        case .patternRings:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            let clusters: [(CGFloat, CGFloat, CGFloat)] = [
+                (0.30, 0.28, 0.20), (0.72, 0.22, 0.13), (0.62, 0.58, 0.16), (0.26, 0.78, 0.11)
+            ]
+            for (ci, (fx, fy, sz)) in clusters.enumerated() {
+                let center = CGPoint(x: frame.minX + w * fx, y: frame.minY + h * fy)
+                let baseR = m * sz
+                for ring in 0..<3 {
+                    let rr = baseR * (1.0 - CGFloat(ring) * 0.28)
+                    ctx.setStrokeColor((ring % 2 == 0 ? c2 : c3).withAlphaComponent(0.90).cgColor)
+                    ctx.setLineWidth(max(1.5, m * 0.016))
+                    ctx.strokeEllipse(in: CGRect(x: center.x - rr, y: center.y - rr,
+                                                 width: rr * 2, height: rr * 2))
+                }
+                ctx.setFillColor((ci % 2 == 0 ? c3 : c2).cgColor)
+                let dotR = max(2, m * 0.02)
+                ctx.fillEllipse(in: CGRect(x: center.x - dotR, y: center.y - dotR,
+                                           width: dotR * 2, height: dotR * 2))
+            }
+
+        case .patternConfetti:
+            ctx.setFillColor(c1.cgColor)
+            ctx.fill(frame)
+            // Deterministic confetti (seeded LCG) — Vorschaubild und echter
+            // Umschlag sind identisch, kein Würfeln pro Render.
+            var seed: UInt64 = 0x9E3779B97F4A7C15
+            func nextRand() -> CGFloat {
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                return CGFloat((seed >> 33) % 10000) / 10000.0
+            }
+            for i in 0..<46 {
+                let fx = nextRand()
+                let fy = nextRand()
+                let rot = nextRand() * .pi
+                let isDot = (i % 3 == 0)
+                let color = (i % 2 == 0) ? c2 : c3
+                let cx = frame.minX + w * fx
+                let cy = frame.minY + h * fy
+                ctx.saveGState()
+                ctx.translateBy(x: cx, y: cy)
+                ctx.rotate(by: rot)
+                ctx.setFillColor(color.withAlphaComponent(0.90).cgColor)
+                if isDot {
+                    let r = max(1.5, m * 0.016)
+                    ctx.fillEllipse(in: CGRect(x: -r, y: -r, width: r * 2, height: r * 2))
+                } else {
+                    let cw2 = m * 0.045
+                    let ch2 = m * 0.016
+                    ctx.fill(CGRect(x: -cw2 / 2, y: -ch2 / 2, width: cw2, height: ch2))
+                }
+                ctx.restoreGState()
+            }
         }
 
         drawSpineCrease(in: ctx, frame: frame, subtle: false)
@@ -986,6 +1434,26 @@ enum CoverTemplateRenderer {
         ctx.addPath(fan.cgPath)
         ctx.fillPath()
         ctx.restoreGState()
+    }
+
+    /// V232 (#6): Fünfzackiger Stern für das Muster „Sterne".
+    private static func drawStar5(in ctx: CGContext, center: CGPoint, radius: CGFloat,
+                                  rotation: CGFloat, color: UIColor) {
+        let star = UIBezierPath()
+        for i in 0..<10 {
+            let r = (i % 2 == 0) ? radius : radius * 0.45
+            let a = rotation - .pi / 2 + CGFloat(i) * .pi / 5
+            let p = CGPoint(x: center.x + r * cos(a), y: center.y + r * sin(a))
+            if i == 0 {
+                star.move(to: p)
+            } else {
+                star.addLine(to: p)
+            }
+        }
+        star.close()
+        ctx.setFillColor(color.cgColor)
+        ctx.addPath(star.cgPath)
+        ctx.fillPath()
     }
 }
 

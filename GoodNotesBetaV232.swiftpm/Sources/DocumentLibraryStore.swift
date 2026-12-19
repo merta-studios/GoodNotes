@@ -215,7 +215,12 @@ struct PersistedBar1Tab: Codable, Equatable {
             hasCustomViewport: try c.decodeIfPresent(Bool.self, forKey: .hasCustomViewport) ?? false,
             sidebarVisible: try c.decodeIfPresent(Bool.self, forKey: .sidebarVisible) ?? false,
             searchSidebarVisible: try c.decodeIfPresent(Bool.self, forKey: .searchSidebarVisible) ?? false,
-            searchSidebarQuery: try c.decodeIfPresent(String.self, forKey: .searchSidebarQuery) ?? "",
+            // V232 (#1): Die Sucheingabe wird über App-Neustarts NICHT
+            // wiederhergestellt (gespeicherter Wert wird ignoriert) — wohl
+            // aber der offene Such-Modus pro Tab (`searchSidebarVisible`).
+            // Innerhalb einer Sitzung bleibt die Eingabe pro Tab erhalten
+            // (NotebookView-Snapshots unberührt).
+            searchSidebarQuery: "",
             rulerVisible: try c.decodeIfPresent(Bool.self, forKey: .rulerVisible) ?? false,
             rulerCenterNormX: try c.decodeIfPresent(CGFloat.self, forKey: .rulerCenterNormX) ?? 0.5,
             rulerCenterNormY: try c.decodeIfPresent(CGFloat.self, forKey: .rulerCenterNormY) ?? 0.5,

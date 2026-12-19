@@ -235,6 +235,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         let pageID: UUID
         let revision: UInt64
         let rect: CGRect // Vision-normalisiert (0...1, unten-links)
+        // V232 (#1): Wort-Rechteck NUR um das (erste) gesuchte Wort in der
+        // Zeile (proportional aus dem UTF-16-Offset) — Puls auf dem Blatt und
+        // Vorschau-Marker markieren nur das Wort, nicht die ganze Zeile.
+        let wordRect: CGRect
         let snippet: String
         // V231 (#2): ALLE Vorkommen des Suchbegriffs in dieser Zeile — ein
         // Treffer-Feld pro Zeile mit mehreren markierten Stellen (statt ein
@@ -940,8 +944,19 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                         if lo > 0 { snippet = "…" + snippet }
                         if hi < line.text.count { snippet += "…" }
                     }
+                    // V232 (#1): Wort-Rechteck proportional aus dem UTF-16-
+                    // Offset des ersten Treffers in der Zeile (die OCR-Zeile
+                    // speichert nur die Gesamt-Box; Anteile über die
+                    // UTF-16-Länge abbilden).
+                    let lineLen = max(1, (line.text as NSString).length)
+                    let wordRect = CGRect(
+                        x: line.bounds.minX + line.bounds.width * CGFloat(first.location) / CGFloat(lineLen),
+                        y: line.bounds.minY,
+                        width: max(0.008, line.bounds.width * CGFloat(first.length) / CGFloat(lineLen)),
+                        height: line.bounds.height)
                     hits.append(SearchHit(pageIndex: summary.index, pageID: summary.id,
                                           revision: summary.revision, rect: line.bounds,
+                                          wordRect: wordRect,
                                           snippet: snippet, matchRanges: snippetRanges))
                 }
             }
@@ -1279,7 +1294,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     /// Quadratischer, etwas herausgezoomter Seiten-Ausschnitt um den Treffer,
     /// mit grün hervorgehobener Treffer-Box — im Hintergrund gerendert + gecacht.
     private func loadSearchScreenshot(for hit: SearchHit, into imageView: UIImageView) {
-        let key = "\(hit.pageID.uuidString)-\(hit.revision)-\(hit.rect.minX)-\(hit.rect.minY)-\(hit.rect.width)-\(hit.rect.height)"
+        // V232 (#1): Schlüssel über das WORT-Rechteck (wechselt mit der Suche,
+        // sonst käme das alte Zeilenbild mit falscher Box aus dem Cache).
+        let key = "\(hit.pageID.uuidString)-\(hit.revision)-w\(hit.wordRect.minX)-\(hit.wordRect.minY)-\(hit.wordRect.width)-\(hit.wordRect.height)"
         imageView.accessibilityIdentifier = key
         if let cached = searchScreenshotCache[key] {
             imageView.image = cached
@@ -1290,7 +1307,10 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         searchScreenshotInFlight.insert(key)
         let strokes = summary.strokes
         let template = summary.template
-        let hitRect = hit.rect
+        // V232 (#1): Ausschnitt + Marker um das WORT — vorher war die Box das
+        // ganze Zeilen-Rechteck (breiter als der quadratische Crop → grüne
+        // Vollfläche, „man sieht dadurch nichts").
+        let hitRect = hit.wordRect
         // V230 (#2): höhere Render-Auflösung, damit der stärker gezoomte
         // Ausschnitt scharf bleibt (vorher 360 px → weicher Matsch).
         let renderSide: CGFloat = 640
@@ -1421,6 +1441,16 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         }
     }
 
+    /// V232 (#1): Beim erneuten Öffnen der Suche ist die frühere Zeilen-Auswahl
+    /// (grau hinterlegt) weg — „hat man es dann nicht mehr". Der Puls auf dem
+    /// Blatt bleibt davon unberührt (NotebookView suspendiert/zeigt ihn).
+    func deselectSearchHit() {
+        selectedHitIndex = nil
+        for row in searchResultRows { row.backgroundColor = .clear }
+        updateSearchArrowStates()
+        refreshSearchFooter()
+    }
+
     /// Auswahl: Feld bleibt grau (man steht auf dessen Seite), Pfeile werden aktiv,
     /// die Seite wird angesprungen.
     private func selectSearchHit(at index: Int) {
@@ -1446,8 +1476,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         }
         // V228 (#2): Seite wechseln, Treffer auf der Zeichenfläche mittig
         // zeigen und pulsieren lassen (NotebookView.focusSearchHit).
+        // V232 (#1): Nur das Wort pulsiert, nicht die ganze Zeile.
         if let onSelectSearchHit {
-            onSelectSearchHit(hit.pageIndex, hit.rect)
+            onSelectSearchHit(hit.pageIndex, hit.wordRect)
         } else {
             onSelectPage?(hit.pageIndex)
         }

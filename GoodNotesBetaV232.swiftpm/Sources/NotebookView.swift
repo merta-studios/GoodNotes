@@ -126,21 +126,29 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // zuverlässige Tracking-Punkt; `pencilIntentUntil` (Pose-Recognizer)
         // liefert zusätzlich das Frische-Signal während des Schreibens.
         let pencilNow0 = CACurrentMediaTime()
-        let pencilWasDown = activePencil != nil
-            || (pencilTouchIsDown && pencilNow0 - pencilDownSeenAt < 1.5)
         let pencilIntentFresh = pencilNow0 < pencilIntentUntil
         let pencilRecentlyLifted = pencilNow0 - lastPencilLiftTime < 0.5
+        // V232 (#5): `eventHasActivePencil` aus DIESEM Event mitzählen und den
+        // Down-Status DANACH bestimmen — vorher kam der Snapshot aus dem
+        // Stand VOR dem Event (veraltetes `pencilDownSeenAt` beim Schreiben
+        // in der UITextView, wo NotebookView kein activePencil führt): ein
+        // Handballen knapp nach Scribble-Beginn rutschte als „Wegklick"
+        // durch und beendete die Eingabe („springt in den Normal-Modus").
+        var eventHasActivePencil = false
         if let event, let allTouches = event.allTouches {
             for t in allTouches where t.type == .pencil {
                 if t.phase == .began || t.phase == .moved || t.phase == .stationary {
                     pencilTouchIsDown = true
                     pencilDownSeenAt = pencilNow0
+                    eventHasActivePencil = true
                 } else if t.phase == .ended || t.phase == .cancelled {
                     pencilTouchIsDown = false
                     lastPencilLiftTime = pencilNow0
                 }
             }
         }
+        let pencilWasDown = activePencil != nil || eventHasActivePencil
+            || (pencilTouchIsDown && pencilNow0 - pencilDownSeenAt < 1.5)
         // V222 (#2): „Wegklick … sollte die Lasso-Auswahl so ändern, dass man nur noch
         // das Textfeld bearbeitet und nicht mehr den Text darin. Doch bearbeite ich
         // gerade den Text darin und klicke dann Sachen an oder ziehe zum Beispiel in
@@ -187,7 +195,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             let intentPalmGuard = pencilIntentFresh && touches.contains {
                 $0.phase == .began && $0.type != .pencil && $0.majorRadius > 26
             }
-            if !palmStrike && !pencilWasDown && !palmAfterLift && !intentPalmGuard {
+            // V232 (#5): Handballen-Kante nahe der schwebenden Spitze — der
+            // Kontakt beginnt oft klein (<26pt) und wächst erst danach; im
+            // Nahbereich der Schreibspitze genügen >22pt als Palm-Signal.
+            let nearPalmGuard = pencilIntentFresh && touches.contains { t in
+                guard t.phase == .began, t.type != .pencil, t.majorRadius > 22 else { return false }
+                let loc = t.location(in: self)
+                return hypot(loc.x - pencilPosition.x, loc.y - pencilPosition.y) < 170
+            }
+            if !palmStrike && !pencilWasDown && !palmAfterLift && !intentPalmGuard && !nearPalmGuard {
                 func insideChrome(_ v: UIView) -> Bool {
                     guard !v.isHidden, v.alpha > 0.01 else { return false }
                     return v.convert(v.bounds, to: self).insetBy(dx: -6, dy: -6).contains(point)
@@ -204,13 +220,53 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let inOpenPanel = penPanel.map { insideChrome($0.view) } ?? false
                 if !insideChrome(textEditorContainer) && !insideChrome(textDock)
                     && !insideChrome(selectionBar) && !inOpenPanel {
-                    // V231 (#7): Diesen EINEN Tap als verbraucht vormerken — sein
-                    // Touch-Up (finishLasso/handleFingerCanvasTap) darf ihn nicht
-                    // noch einmal als „öffnen" oder „deselektieren" verarbeiten.
-                    if let committingID = editingTextStrokeID {
-                        pendingTextCommitTap = (id: committingID, at: CACurrentMediaTime())
+                    // V232 (#5): Berührungsarten dieses Touch-Downs entscheiden,
+                    // ob sofort committet wird oder der Commit aufgeschoben
+                    // ist (Finger auf der Canvas = mögliche Navigation).
+                    let beganTouches = touches.filter { $0.phase == .began }
+                    let beganPencil = beganTouches.contains { $0.type == .pencil }
+                    let beganDirect = beganTouches.contains { $0.type == .direct }
+                    // Liegt der Punkt auf einer Leiste/einem Panel (echte
+                    // UI-Interaktion statt Canvas)? Bar-Züge/-Taps committen
+                    // wie bisher sofort (V222), damit sie im Box-Modus laufen.
+                    let onBarChrome = insideChrome(barContainer) || insideChrome(floatingBar)
+                        || insideChrome(historyBar) || insideChrome(timerBar)
+                        || insideChrome(penBubble) || insideChrome(popover)
+                        || insideChrome(preparedPanel) || insideChrome(pagesSidebar)
+                    if beganPencil && !beganDirect {
+                        // V232 (#5): Pencil außerhalb des Editors — Scribble-
+                        // Kante abfedern: begann der Strich knapp neben dem
+                        // Feld, während der Pencil gerade schrieb/schwebte,
+                        // die Eingabe NICHT beenden (der Touch wird in
+                        // touchesBegan fallengelassen). Bewusste Pencil-Taps
+                        // weiter weg committen wie bisher.
+                        let pencilRecentlyActive = pencilWasDown || pencilIntentFresh || pencilRecentlyLifted
+                        if !(isPointNearTextEditor(point, margin: 56) && pencilRecentlyActive),
+                           let committingID = editingTextStrokeID {
+                            pendingTextCommitTap = (id: committingID, at: CACurrentMediaTime(),
+                                                    start: point, deferred: false)
+                            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+                        }
+                    } else if beganDirect && !beganPencil && !onBarChrome {
+                        // V232 (#5): Finger auf der Canvas während der Eingabe —
+                        // Commit AUFSCHIEBEN: wird daraus eine Navigation
+                        // (2. Finger / Pan / Pinch), bleibt die Eingabe offen
+                        // (Sichtbereich verschieben + zoomen beim Schreiben);
+                        // endet sie als Tap, committen die Tap-Handler beim
+                        // Touch-Up (`consumePendingTextCommitTap`); wird sie
+                        // zum Zug, committet `touchesMoved` beim Loslaufen.
+                        if let committingID = editingTextStrokeID {
+                            pendingTextCommitTap = (id: committingID, at: CACurrentMediaTime(),
+                                                    start: point, deferred: true)
+                        }
+                    } else if let committingID = editingTextStrokeID {
+                        // V231 (#7): Diesen EINEN Tap als verbraucht vormerken — sein
+                        // Touch-Up (finishLasso/handleFingerCanvasTap) darf ihn nicht
+                        // noch einmal als „öffnen" oder „deselektieren" verarbeiten.
+                        pendingTextCommitTap = (id: committingID, at: CACurrentMediaTime(),
+                                                start: point, deferred: false)
+                        commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
                     }
-                    commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
                 }
             }
         }
@@ -546,7 +602,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// einmal als „Box wieder öffnen\" (innen) oder „Auswahl löschen / neue Box\"
     /// (außen) verarbeiten. Wird beim nächsten Touch-Down (neue Sequenz) gelöscht
     /// und in den Tap-Handlern verbraucht — siehe `consumePendingTextCommitTap`.
-    private var pendingTextCommitTap: (id: UUID, at: CFTimeInterval)? = nil
+    /// V232 (#5): `start`/`deferred` für den aufgeschobenen Canvas-Finger-
+    /// Commit (Navigation während der Eingabe) — siehe `hitTest`.
+    private var pendingTextCommitTap: (id: UUID, at: CFTimeInterval, start: CGPoint, deferred: Bool)? = nil
     /// V221 (#10): 90°-Pan-Snap (V220 #14) RÜCKGÄNIG (aus Zoom-Bereich UND Zoom-Ansicht).
     /// Neu NUR im Zoombereich: solange die breiteste Seite rausgezoomt zwischen den
     /// iPad-Rändern passt, gibt es AUSSCHLIESSLICH vertikales Verschieben; sobald die
@@ -1071,6 +1129,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let searchHitPulseBox = UIView()
     private var searchHitPulsePageIndex: Int?
     private var searchHitPulseRectNorm: CGRect?
+    /// V232 (#1): Puls-Zustand bleibt beim Schließen der Suche erhalten, wird
+    /// nur ausgeblendet (suspendiert) und beim erneuten Öffnen wieder gezeigt.
+    private var searchHitPulseSuspended = false
     private var searchHitPulseHideWork: DispatchWorkItem?
     private var searchHitPulseGeneration = 0
     private let copyNotice = UILabel()
@@ -10653,6 +10714,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func performSelectionAction(_ action: SelectionAction, feedback: Bool = true) {
         guard !selectedIDs.isEmpty || action == .paste else { return }
+        // V232 (#5): Lasso-Bar-Interaktion WÄHREND der Eingabe — Text-Format-
+        // Aktionen (→ `handleSelectionTextAction`) und Recolor wirken live
+        // auf den Editor; alle anderen Aktionen (Löschen, Duplizieren,
+        // Kopieren, Größe, Menü …) beenden die Eingabe zuerst sauber in
+        // den Box-Modus, damit sie nie gegen den offenen Editor laufen
+        // (z. B. Löschen der gerade editierten Box).
+        if editingTextStrokeID != nil,
+           action != .textFontSize, action != .textFontFamily, action != .textBoxStyle,
+           action != .textAlignment, action != .textLineSpacing, action != .textFormat,
+           action != .recolor {
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+        }
         let before = page.strokes
         if feedback, let button = selectionBar.buttons.first(where: { $0.0 == action })?.1 {
             selectionActionFeedback(button, pencil: button.wasPressedByPencil)
@@ -14046,8 +14119,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V215 (#10): Inhalts-Wechsel bei offener Leiste = Überblendung.
     private func transitionSidebarContent(to mode: SidebarContentMode) {
         sidebarContentMode = mode
-        // V231 (#2): Suche verlassen → Treffer-Markierung auf dem Blatt entfernen.
-        if mode != .search { clearSearchHitPulse() }
+        // V232 (#1): Wechsel ZUR Suche zeigt den suspendierten Puls wieder
+        // (+ graue Zeilen-Auswahl zurücksetzen); WEG von der Suche nur
+        // suspendieren statt verwerfen.
+        if mode == .search {
+            searchHitPulseSuspended = false
+            syncSearchHitPulseFrame()
+            pagesSidebar.deselectSearchHit()
+        } else {
+            searchHitPulseSuspended = true
+            syncSearchHitPulseFrame()
+        }
         UIView.transition(with: pagesSidebar, duration: 0.22,
                           options: [.transitionCrossDissolve, .beginFromCurrentState,
                                     .allowUserInteraction]) {
@@ -14310,9 +14392,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func setSidebarOpen(_ open: Bool, animated: Bool) {
         guard isSidebarOpen != open else { return }
-        // V231 (#2): „Beim Schließen der Suche bleibt das grüne Feld stehen" —
-        // die Treffer-Markierung endet mit der geschlossenen Suche.
-        if !open { clearSearchHitPulse() }
+        // V232 (#1): Puls-Lebenszyklus — Schließen SUSPENDIERT nur (Zustand
+        // bleibt, nur ausgeblendet); erneutes Öffnen der Suche zeigt ihn
+        // wieder und setzt die graue Zeilen-Auswahl zurück. Hart verworfen
+        // wird er bei neuer Eingabe / Tab-/Dokumentwechsel.
+        if !open {
+            searchHitPulseSuspended = true
+            syncSearchHitPulseFrame()
+        } else if sidebarContentMode == .search {
+            searchHitPulseSuspended = false
+            syncSearchHitPulseFrame()
+            pagesSidebar.deselectSearchHit()
+        }
         // V220 (#13): „NIE Lupe und Seitenübersicht gleichzeitig" — beim Öffnen der
         // Seitenleiste (egal welcher Modus) schaltet die Zoomansicht ab (keine Rekursion:
         // setZoomViewActive(false) triggert den Sidebar-Aufruf nur beim Aktivieren).
@@ -20342,8 +20433,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
             }
             if !selectedIDs.isEmpty { clearSelection() }
-            // V228 (#2): Seitenwechsel verwirft die Suchtreffer-Markierung.
-            clearSearchHitPulse()
+            // V232 (#1): Seitenwechsel verwirft den Puls NICHT mehr — die
+            // Sync-Guard blendet ihn auf fremden Seiten nur aus; ist man
+            // (mit offener Suche) zurück auf der Treffer-Seite, ist er wieder
+            // da. Tab-/Dokumentwechsel löscht weiter hart (applyBar1TabState).
             // V112: Clear any leftover live/handoff overlays from the outgoing page BEFORE moving
             // `activePaperSheet` so hovering from an upper page to a lower page NEVER flashes
             // upper-page strokes on top of the lower page!
@@ -20612,6 +20705,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let generation = searchHitPulseGeneration
         searchHitPulsePageIndex = pageIndex
         searchHitPulseRectNorm = visionRect
+        searchHitPulseSuspended = false
         searchHitPulseView.layer.removeAllAnimations()
         searchHitPulseView.alpha = 1
         searchHitPulseView.isHidden = false
@@ -20664,6 +20758,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         searchHitPulseHideWork = nil
         searchHitPulsePageIndex = nil
         searchHitPulseRectNorm = nil
+        searchHitPulseSuspended = false
         searchHitPulseBox.layer.removeAllAnimations()
         searchHitPulseBox.transform = .identity
         searchHitPulseBox.alpha = 1
@@ -20677,6 +20772,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// (Pan/Zoom verfolgen; bei anderer Seite oder offenem Modal-Fenster ausblenden).
     private func syncSearchHitPulseFrame() {
         guard let pageIndex = searchHitPulsePageIndex, let norm = searchHitPulseRectNorm,
+              !searchHitPulseSuspended,
               pageIndex == activePageIndex, activeModalOverlay == nil else {
             if !searchHitPulseView.isHidden { searchHitPulseView.isHidden = true }
             return
@@ -22301,6 +22397,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func beginOwnedNavigation() {
         guard !isPageJumpGlideLocked else { return }
+        // V232 (#5): Navigation (Verschieben/Zoomen) während laufender
+        // Text-Eingabe — der aufgeschobene Tap-Commit gehört verworfen,
+        // die Eingabe bleibt offen.
+        if pendingTextCommitTap?.deferred == true { pendingTextCommitTap = nil }
         if penPanel != nil || openPopover != nil || preparedPanelKind != nil ||
            arrowheadBarPopover != nil || activeSelectionSubmenuView != nil ||
            (isSidebarOpen && sidebarPresentedAsSheet) {
@@ -29319,6 +29419,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         (!selectionBar.isHidden && selectionBar.frame.contains(location)) ||
                         (penPanel != nil && penBubble.frame.contains(location))
                     if !onControls {
+                        // V232 (#5): Scribble-Kante — der Pencil-Strich begann
+                        // knapp neben dem Editor, während er gerade schrieb/
+                        // schwebte: Touch fallen lassen statt die Eingabe zu
+                        // beenden (Spiegel zu `hitTest`).
+                        let pencilRecentlyActive = CACurrentMediaTime() < pencilIntentUntil
+                            || CACurrentMediaTime() - lastPencilLiftTime < 0.75
+                        if isPointNearTextEditor(location, margin: 56), pencilRecentlyActive {
+                            continue
+                        }
                         // V218 (#5): Tap außerhalb = sauber beenden, KEIN Box-Bearbeiten-Modus.
                         commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
                         continue
@@ -29673,6 +29782,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         for touch in touches {
+            // V232 (#5): Aufgeschobener Canvas-Finger-Commit — wird aus dem
+            // Tippen ein Zug (Objekt ziehen/Lasso), jetzt committen, damit der
+            // Zug im Box-Bearbeiten-Modus weiterläuft. Läuft Navigation
+            // (Pan/Pinch), wurde das Pending dort bereits verworfen.
+            if let pending = pendingTextCommitTap, pending.deferred,
+               editingTextStrokeID == pending.id, touch.type == .direct,
+               !ownedNavigationActive, !fingerScrollView.isDragging, !fingerScrollView.isZooming {
+                let loc = touch.location(in: self)
+                if hypot(loc.x - pending.start.x, loc.y - pending.start.y) > 10 {
+                    commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+                    pendingTextCommitTap = nil
+                }
+            }
             // V189 (#1): Live palm rejection — if a nascent single-finger paper touch swells
             // into a resting palm (`majorRadius >= minPalmRadius`), cancel the tentative stroke.
             if touch === activeCapacitiveStylusTouch,
@@ -33184,6 +33306,15 @@ extension NotebookView: UITextViewDelegate {
         return textEditorContainer.bounds.insetBy(dx: -8, dy: -8).contains(local)
     }
 
+    /// V232 (#5): Großzügige Editor-Nähe (Scribble-Kante) — ein Pencil-Strich,
+    /// der knapp neben dem Feld beginnt, während der Nutzer schreibt, darf
+    /// die Eingabe nicht beenden.
+    private func isPointNearTextEditor(_ screenPoint: CGPoint, margin: CGFloat) -> Bool {
+        guard editingTextStrokeID != nil, !textEditorContainer.isHidden else { return false }
+        let local = textEditorContainer.convert(screenPoint, from: self)
+        return textEditorContainer.bounds.insetBy(dx: -margin, dy: -margin).contains(local)
+    }
+
     /// V199 (#4a): display-only formatting for the text dock/selection bar — selection
     /// contexts display the selection's values WITHOUT touching the Text Tool's state.
     private var displayTextFormatting: TextFormatting {
@@ -33273,6 +33404,16 @@ extension NotebookView: UITextViewDelegate {
     private func consumePendingTextCommitTap() -> Bool {
         guard let pending = pendingTextCommitTap else { return false }
         pendingTextCommitTap = nil
+        // V232 (#5): Aufgeschobener Canvas-Finger-Tap — die Eingabe läuft beim
+        // Touch-Down noch (der Commit wurde für mögliche Navigation
+        // aufgeschoben). Endet die Berührung als Tap, jetzt sauber committen
+        // und den Tap schlucken, damit die Handler ihn nicht doppelt als
+        // „öffnen/deselektieren" verarbeiten.
+        if pending.deferred {
+            guard editingTextStrokeID == pending.id else { return false }
+            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+            return true
+        }
         guard CACurrentMediaTime() - pending.at < 1.0,
               textSelectionMode == .textBoxEdit,
               selectedIDs.count == 1, selectedIDs.first == pending.id else { return false }
@@ -33335,13 +33476,12 @@ extension NotebookView: UITextViewDelegate {
     /// Alignment, LineSpacing, Format) cleanly in BOTH `.textEdit` (live UITextView)
     /// AND `.textBoxEdit`!
     private func handleSelectionTextAction(_ action: SelectionAction) {
-        // V221 (#4): „manche Knöpfe tippen weiter in der Textbox (falsch) — ALLE Fälle in
-        // den normalen Textfeld-Modus" — jede Text-Aktion beendet die laufende Eingabe
-        // sauber (Commit) und stellt den Textfeld-Bearbeiten-Modus her; die Formatierung
-        // wirkt anschließend auf die Auswahl (beide Modi unterstützt, s. V91).
-        if editingTextStrokeID != nil {
-            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
-        }
+        // V232 (#5): „Beim Schreiben im Textfeld keine Interaktion mit der
+        // Lasso-Bar möglich" — die Format-Aktionen beenden die Eingabe
+        // NICHT mehr: sie öffnen ihre Fenster und wirken live auf den
+        // Editor (`applyBoxWideTextFormattingChange` unten, `isLiveEdit`).
+        // Ersetzt den V221-Zwangs-Commit, der jeden Bar-Tap aus der
+        // Eingabe warf (die Live-Pfade darunter waren dadurch tot).
         let targets = selectedStrokes.filter(\.isText)
         guard !targets.isEmpty,
               let primaryData = targets.first?.textData,
@@ -35130,7 +35270,9 @@ extension NotebookView: UITextViewDelegate {
             self.clearActiveTableDimmedDividerIfNeeded()
             guard let idx = self.indexOfStroke(withID: tableID),
                   var td = self.page.strokes[idx].tableData,
-                  td.rowCount >= 2, td.columnCount >= 2 else { return }
+                  td.rowCount >= 2, td.columnCount >= 2,
+                  // V232 (#2): Kopf-Feld (0,0) in einem Verbund → kein Entfernen.
+                  !td.isCellMerged(row: 0, column: 0) else { return }
             let before = self.page.strokes
             td.headerRemoved = true
             td.dimmedHeaderLines = false
@@ -36227,6 +36369,10 @@ extension NotebookView: UITextViewDelegate {
         syncBar2CustomToolbarState(animated: animated)
         updateFingerScrollViewTouchPolicy()
 
+        // V232 (#4): Animiertes Coverage-Kamera-Ziel — der Glide startet erst
+        // nach dem finalen Geometrie-Sync am Funktionsende (s. dort).
+        var zoomCoverageGlideTarget: (zoom: CGFloat, pan: CGPoint)? = nil
+
         if active {
             // V189 (#6) / V190 (#6): Compute the most-visible page BEFORE the Zoom Panel appears
             // (so opening Zoom View ignores any stale panel frame from a previous page!).
@@ -36287,7 +36433,9 @@ extension NotebookView: UITextViewDelegate {
             }
             // V228 (#7): Hauptansicht ggf. herauszoomen/verschieben, damit die
             // Zoom-Box mittig sitzt und ≤ 50 % des Sichtbaren verdeckt.
-            adjustMainViewportForZoomViewCoverage()
+            // V232 (#4): Animiert liefert die Funktion nur das Ziel — der
+            // Glide startet am Funktionsende nach dem finalen Sync.
+            zoomCoverageGlideTarget = adjustMainViewportForZoomViewCoverage(animated: animated)
             syncZoomOverviewOverlay()
             // Zuverlässig aktualisieren: ALLE Zoom-Oberflächen werden beim Aktivieren
             // zwangsweise aus dem aktuellen Seitenmodell neu aufgebaut — Änderungen,
@@ -36379,6 +36527,12 @@ extension NotebookView: UITextViewDelegate {
         lastFingerCanvasRect = .zero
         syncFingerScrollViewGeometry()
         updateHoverCursor()
+        // V232 (#4): Kamera-Glide zum Coverage-Ziel — erst HIER, nach dem
+        // finalen Sync (dessen Inset-Reset die Glide-Polsterung sonst
+        // aufheben würde). Läuft parallel zum Einfahren des Zoom-Panels.
+        if let target = zoomCoverageGlideTarget, isZoomViewActive {
+            startZoomCoverageGlide(toZoom: target.zoom, pan: target.pan)
+        }
     }
 
     private func updateZoomViewTilePress() {
@@ -36528,10 +36682,16 @@ extension NotebookView: UITextViewDelegate {
     /// würde — dann herauszoomen + verschieben, bis sie gerade ≤ 50 %
     /// bedeckt und mittig liegt. Bei ≤ 50 % bleibt ALLES unverändert
     /// (V228 zentrierte fälschlich immer — die Ansicht „versprang").
-    private func adjustMainViewportForZoomViewCoverage() {
+    /// V232 (#4): Liefert bei animierter Aktivierung das Kamera-Ziel (Zoom/Pan)
+    /// für einen Glide NACH dem finalen Geometrie-Sync in `setZoomViewActive`
+    /// — sonst würde dieser Sync die gepolsterten Glide-Insets zurücksetzen
+    /// und der Glide liefe gegen die UIKit-Clamps. `nil` = kein Eingriff
+    /// nötig oder Ziel wurde bereits sofort gesetzt (unanimiert / laufende
+    /// Sidebar-Transition).
+    private func adjustMainViewportForZoomViewCoverage(animated: Bool) -> (zoom: CGFloat, pan: CGPoint)? {
         let box = zoomViewState.zoomRectDoc
         guard box.width > 1e-4, box.height > 1e-4,
-              canvasRect.width > 40, canvasRect.height > 40 else { return }
+              canvasRect.width > 40, canvasRect.height > 40 else { return nil }
         let layout = documentLayout
         let docW = max(1, layout.contentSize.width)
         let docH = max(1, layout.contentSize.height)
@@ -36540,8 +36700,18 @@ extension NotebookView: UITextViewDelegate {
         // (dem Zoom-Panel) — also nur der obere, tatsächlich freie Teil der
         // Canvas. Das Panel steht beim Aktivieren bereits in seiner
         // Endlage (die Slide-in-Animation startet erst danach).
-        let panelTopY = (!zoomViewPanel.isHidden && zoomViewPanel.bounds.height > 1)
-            ? zoomViewPanel.frame.minY : canvasRect.maxY
+        // V232 (#4): Oberkante aus der SOLL-Höhe (`totalHeight`, unten in
+        // `bounds` verankert) statt aus `frame` — der Frame kann bei der
+        // allerersten Aktivierung/Resize noch stale sein, dann wurde die
+        // Coverage gegen die falsche freie Fläche gerechnet.
+        let panelTopY: CGFloat
+        if zoomViewPanel.totalHeight > 1 {
+            panelTopY = bounds.height - zoomViewPanel.totalHeight
+        } else if !zoomViewPanel.isHidden && zoomViewPanel.bounds.height > 1 {
+            panelTopY = zoomViewPanel.frame.minY
+        } else {
+            panelTopY = canvasRect.maxY
+        }
         let upperRect = CGRect(x: canvasRect.minX, y: canvasRect.minY,
                                width: canvasRect.width,
                                height: max(1, min(panelTopY, canvasRect.maxY) - canvasRect.minY))
@@ -36558,7 +36728,7 @@ extension NotebookView: UITextViewDelegate {
         }
 
         let vis = visibleNormRect(in: upperRect)
-        guard vis.width > 1e-4, vis.height > 1e-4 else { return }
+        guard vis.width > 1e-4, vis.height > 1e-4 else { return nil }
         let boxArea = box.width * box.height
         let visArea = vis.width * vis.height
         let intersection = vis.intersection(box)
@@ -36566,7 +36736,7 @@ extension NotebookView: UITextViewDelegate {
 
         if coverage <= 0.5 {
             // Box bedeckt ≤ 50 % des oberen Sichtbereichs — Ansicht in Ruhe lassen.
-            return
+            return nil
         }
 
         // V230 (#6): Über der Hälfte bedeckt — so weit herauszoomen, dass die
@@ -36574,21 +36744,85 @@ extension NotebookView: UITextViewDelegate {
         // UNTER 50 % bleibt (Ziel 45 % als Sicherheitspuffer), und die Box in
         // die Mitte des oberen Sichtbereichs verschieben. Sichtbare Fläche
         // skaliert mit 1/Zoom².
+        // V232 (#4): Der Ziel-Zoom wird NICHT mehr am Gesten-Fit-Floor
+        // (`effectiveMinimumZoom`) geklemmt — `syncFingerScrollViewGeometry`
+        // klemmte ihn sonst beim Erzwingen des Zielzustands wieder auf den
+        // Floor zurück (Coverage blieb >50 %, je nach Ratchet-Stand mal so,
+        // mal so). Stattdessen senkt der Ratchet den Floor auf den
+        // absichtlich gesetzten Ziel-Zoom (der Rahmen steigt beim nächsten
+        // manuellen Reinzoomen von selbst wieder). Harte Untergrenze ist
+        // der Scrollview-Mindestzoom (0.15, wie im Sync gesetzt).
         let targetCoverage: CGFloat = 0.45
         let k = sqrt(visArea * targetCoverage / boxArea)
-        let newZoom = max(effectiveMinimumZoom, zoom * min(1, k))
-        zoom = newZoom
+        let targetZoom = max(0.15, zoom * min(1, k))
+        if targetZoom < zoomOutFloorRatchet {
+            zoomOutFloorRatchet = targetZoom
+        }
 
         let targetCenter = CGPoint(x: upperRect.midX, y: upperRect.midY)
         let offsetX = targetCenter.x - canvasRect.midX
         let offsetY = targetCenter.y - canvasRect.midY
-        let centeredPan = CGPoint(x: offsetX + (docW * 0.5 - box.midX * docW) * newZoom,
-                                  y: offsetY + (docH * 0.5 - box.midY * docW) * newZoom)
-        pan = constrained(centeredPan)
+        let centeredPan = CGPoint(x: offsetX + (docW * 0.5 - box.midX * docW) * targetZoom,
+                                  y: offsetY + (docH * 0.5 - box.midY * docW) * targetZoom)
+        // `constrained`/`panLimit` rechnen mit dem AKTUELLEN `zoom` — Zielzoom
+        // kurz einsetzen (ohne Geometrie-Updates), Ziel-Pan bestimmen, zurück.
+        let wasSyncing = syncingFingerScrollView
+        let prevZoom = zoom
+        syncingFingerScrollView = true
+        zoom = targetZoom
+        let targetPan = constrained(centeredPan)
+        zoom = prevZoom
+        syncingFingerScrollView = wasSyncing
+
+        if animated, sidebarTransitionLink == nil {
+            // Animiert: Ziel an `setZoomViewActive` zurückgeben — der Glide
+            // startet erst NACH dem finalen Geometrie-Sync dort (dessen
+            // Inset-Reset würde sonst die Glide-Polsterung aufheben und die
+            // Kamera statt zu rutschen SPRINGEN lassen). Ein ausstehender
+            // Sidebar-Shift (`pendingViewportShiftKind`) gehört verworfen:
+            // Unser Coverage-Ziel ersetzt ihn als Endposition.
+            pendingViewportShiftKind = .none
+            lastDocumentScreenOriginBeforeLayout = nil
+            return (zoom: targetZoom, pan: targetPan)
+        }
+
+        // Unanimiert (Tab-Restore) ODER Sidebar-Transition läuft noch: Ziel
+        // sofort setzen. Die erzwungene ContentSize-Änderung sorgt dafür,
+        // dass der nächste Sync das Modell per Zweig 3 übernimmt (nie den
+        // Sidebar-Erhalt-Zweig, der die Pan aus dem alten Bildschirm-Ursprung
+        // neu rechnen und unsere Zentrierung verwerfen würde).
+        zoom = targetZoom
+        pan = targetPan
         gesturePan = pan
-        // Wie in `snapToFullyZoomedOutPage`: Zielzustand in der ScrollView erzwingen.
         lastFingerContentSize = .zero
         syncFingerScrollViewGeometry()
+        return nil
+    }
+
+    /// V232 (#4): Geschmeidiger Kamera-Glide zum Coverage-Ziel (Box mittig
+    /// oben, <50 % Abdeckung) — gleiche Dauer wie das Einfahren des Panels,
+    /// über dieselbe `applyOwnedFrame`-Pipeline wie manuelle Navigation.
+    /// Die Insets werden um Start UND Ziel gepolstert, damit UIKit den
+    /// Offset unterwegs nie an den Ruhe-Clamps festhält (Muster wie beim
+    /// Sidebar-Shift in `syncFingerScrollViewGeometry`).
+    private func startZoomCoverageGlide(toZoom targetZoom: CGFloat, pan targetPan: CGPoint) {
+        let layout = documentLayout
+        let docW = max(1, layout.contentSize.width)
+        let docH = max(1, layout.contentSize.height)
+        let targetOffset = CGPoint(
+            x: docW * targetZoom / 2 - (canvasRect.width / 2 + targetPan.x),
+            y: docH * targetZoom / 2 - (canvasRect.height / 2 + targetPan.y))
+        let cur = fingerScrollView.contentOffset
+        let rest = restingFingerScrollViewInsets(for: targetZoom, verticalOffset: targetOffset.y)
+        let glideInsets = UIEdgeInsets(
+            top: max(rest.top, -min(cur.y, targetOffset.y)),
+            left: max(rest.left, -min(cur.x, targetOffset.x)),
+            bottom: max(rest.bottom, max(cur.y, targetOffset.y) + canvasRect.height - docH * targetZoom),
+            right: max(rest.right, max(cur.x, targetOffset.x) + canvasRect.width - docW * targetZoom))
+        UIView.performWithoutAnimation {
+            fingerScrollView.contentInset = glideInsets
+        }
+        startOwnedGlide(toOffset: targetOffset, zoom: targetZoom, duration: 0.26)
     }
 
     private func moveZoomRectToPage(at targetIndex: Int) {
