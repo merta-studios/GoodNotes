@@ -9,7 +9,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV234App: App {
+struct GoodNotesBetaV235App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
@@ -245,17 +245,18 @@ private final class NotebookHostViewController: UIViewController {
         }
     }
 
-    /// V233 (#6): Erzeugt aus dem Home heraus einen Handschrift-Sondertabs im Editor
-    /// (nicht gespeichert, stift-only). Ist der Editor schon sichtbar, wird der Tab
-    /// direkt erzeugt; sonst wird der Editor erst eingeblendet und der Tab danach
-    /// aktiviert (der Tab-Wechsel braucht die finale Editor-Geometrie).
+    /// V235 (#3a/e): Erzeugt aus dem Home heraus ein echtes Handschrift-Übungsdokument
+    /// im Editor. Ist der Editor schon sichtbar, wird der Tab direkt erzeugt; sonst
+    /// läuft über der Home→Editor-Transition ein Blocker mit Spinner (statt einer
+    /// festen Wartezeit) und der Tab entsteht exakt beim Animationsende.
     private func createHandwritingFromHome(named name: String) {
         if isShowingEditor {
             notebookView.createHandwritingTemplateTab(named: name)
             return
         }
-        transitionHomeToEditor(from: nil)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in
+        showHomeLoadingSpinner()
+        transitionHomeToEditor(from: nil) { [weak self] in
+            self?.hideHomeLoadingSpinner()
             self?.notebookView.createHandwritingTemplateTab(named: name)
         }
     }
@@ -263,7 +264,7 @@ private final class NotebookHostViewController: UIViewController {
     // MARK: - V185 / V186 / V190: Home <-> Editor Zoom Transitions
 
     /// Opens the Editor by zooming out of the tapped notebook preview card (or screen center if nil).
-    private func transitionHomeToEditor(from sourceView: UIView?) {
+    private func transitionHomeToEditor(from sourceView: UIView?, completion: (() -> Void)? = nil) {
         guard !isTransitioning, !isShowingEditor else { return }
         let full = view.bounds
         guard full.width > 1, full.height > 1 else { return }
@@ -338,6 +339,7 @@ private final class NotebookHostViewController: UIViewController {
             self.view.setNeedsLayout()
             // V210 (#5): Weltkugel-Fenster zurück unter die Bars.
             self.notebookView.reattachGlobeFromHome()
+            completion?()
         }
     }
 
@@ -441,14 +443,30 @@ private final class NotebookHostViewController: UIViewController {
             }
             self?.presentHomeManageCoverTemplatesOverlay()
         }
-        // V233 (#6): „Handschrift hinzufügen“ vom Home — Editor öffnen und den
-        // nicht gespeicherten Sondertabs erzeugen + sofort aktivieren.
+        // V235 (#3e): „Handschrift hinzufügen“ vom Home — Editor öffnen und den
+        // Handschrift-Tab (echtes A4-Dokument) erzeugen + sofort aktivieren.
         overlay.onAddHandwriting = { [weak self, weak overlay] name in
             overlay?.removeFromSuperview()
             if self?.homeSettingsOverlay === overlay {
                 self?.homeSettingsOverlay = nil
             }
             self?.createHandwritingFromHome(named: name)
+        }
+        // V235 (#3g): „Bearbeiten“ an einer fertigen Handschrift — Editor öffnen
+        // und das Übungsdokument als oberen Tab laden.
+        overlay.onOpenHandwritingDocument = { [weak self, weak overlay] documentID in
+            overlay?.removeFromSuperview()
+            if self?.homeSettingsOverlay === overlay {
+                self?.homeSettingsOverlay = nil
+            }
+            guard let self else { return }
+            if self.isShowingEditor {
+                self.notebookView.openHandwritingDocument(documentID: documentID)
+            } else {
+                self.transitionHomeToEditor(from: nil) { [weak self] in
+                    self?.notebookView.openHandwritingDocument(documentID: documentID)
+                }
+            }
         }
         rootView.addSubview(overlay)
         homeSettingsOverlay = overlay

@@ -2703,8 +2703,8 @@ final class HandwritingMorePopoverViewController: UIViewController, BubbleHosted
 
     init() {
         super.init(nibName: nil, bundle: nil)
-        // Titel (24) + 4 Zeilen à 44 + 3 Trenner + Abstände.
-        preferredContentSize = CGSize(width: 300, height: 48 + 4 * 44 + 3 + 14)
+        // Titel (24) + 4 Zeilen à 50 + 3 Trenner + Abstände.
+        preferredContentSize = CGSize(width: 300, height: 48 + 4 * 50 + 3 + 14)
     }
     required init?(coder: NSCoder) { fatalError("Use init()") }
 
@@ -2778,7 +2778,8 @@ final class HandwritingMorePopoverViewController: UIViewController, BubbleHosted
         let w = view.bounds.width
         let pad: CGFloat = 12
         let listW = max(60, w - pad * 2)
-        let rowH: CGFloat = 44
+        // V235 (#3f): Zeilenhöhe 50 pt wie die übrigen Menüs.
+        let rowH: CGFloat = 50
         titleLabel.frame = CGRect(x: pad, y: 12, width: listW, height: 24)
         let firstY: CGFloat = 48
         finishButton.setRestingFrame(CGRect(x: pad, y: firstY, width: listW, height: rowH))
@@ -5466,6 +5467,132 @@ final class Bar2OverflowPopoverViewController: UIViewController, BubbleHostedPan
 
 // MARK: - 9. V109 (#11) / V176 / V177 App-Wide "Einstellungen" Modal Window
 
+/// V235 (#3g): Zeile der Handschriften-Liste („Eigene Handschrift“ in den
+/// Einstellungen) — Name + Glyphen-Stand, dazu Bearbeiten (öffnet das
+/// Übungsdokument), Umbenennen, Löschen und Drag-&-Drop-Sortierung per Griff.
+private final class HandwritingListRowView: UIView {
+    var onEdit: (() -> Void)?
+    var onRename: (() -> Void)?
+    var onDelete: (() -> Void)?
+    var onDragBegan: ((UIPanGestureRecognizer) -> Void)?
+    var onDragChanged: ((UIPanGestureRecognizer) -> Void)?
+    var onDragEnded: ((UIPanGestureRecognizer) -> Void)?
+
+    private let backgroundPill = UIView()
+    private let titleLabel = UILabel()
+    private let detailLabel = UILabel()
+    private let editButton = UIButton(type: .system)
+    private let renameButton = UIButton(type: .system)
+    private let deleteButton = UIButton(type: .system)
+    private let dragHandle = UIImageView()
+    private let dragTouchArea = UIView()
+
+    init(title: String, detail: String, cornerMask: CACornerMask) {
+        super.init(frame: .zero)
+        backgroundPill.backgroundColor = AppTheme.modeRest
+        backgroundPill.layer.cornerRadius = 25
+        backgroundPill.layer.cornerCurve = .continuous
+        backgroundPill.layer.maskedCorners = cornerMask
+        addSubview(backgroundPill)
+
+        titleLabel.text = title
+        titleLabel.font = AppTheme.futuraDemi(15)
+        titleLabel.textColor = AppTheme.ink
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.75
+        backgroundPill.addSubview(titleLabel)
+
+        detailLabel.text = detail
+        detailLabel.font = AppTheme.futuraMedium(11.5)
+        detailLabel.textColor = AppTheme.muted
+        backgroundPill.addSubview(detailLabel)
+
+        editButton.setTitle("Bearbeiten", for: .normal)
+        editButton.titleLabel?.font = AppTheme.futuraDemi(13.5)
+        editButton.setTitleColor(AppTheme.penSelection, for: .normal)
+        editButton.addTarget(self, action: #selector(editTapped), for: .touchUpInside)
+        backgroundPill.addSubview(editButton)
+
+        let pencilCfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+        renameButton.setImage(UIImage(systemName: "pencil", withConfiguration: pencilCfg), for: .normal)
+        renameButton.tintColor = AppTheme.muted
+        renameButton.accessibilityLabel = "Handschrift umbenennen"
+        renameButton.addTarget(self, action: #selector(renameTapped), for: .touchUpInside)
+        backgroundPill.addSubview(renameButton)
+
+        let trashCfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+        deleteButton.setImage(UIImage(systemName: "trash", withConfiguration: trashCfg), for: .normal)
+        deleteButton.tintColor = .systemRed
+        deleteButton.accessibilityLabel = "Handschrift löschen"
+        deleteButton.addTarget(self, action: #selector(deleteTapped), for: .touchUpInside)
+        backgroundPill.addSubview(deleteButton)
+
+        dragHandle.image = UIImage(systemName: "line.3.horizontal",
+                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+        dragHandle.tintColor = AppTheme.muted
+        dragHandle.contentMode = .scaleAspectFit
+        dragHandle.isUserInteractionEnabled = false
+        backgroundPill.addSubview(dragHandle)
+
+        dragTouchArea.backgroundColor = .clear
+        backgroundPill.addSubview(dragTouchArea)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
+        dragTouchArea.addGestureRecognizer(pan)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(title:detail:cornerMask:)") }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .began: onDragBegan?(gesture)
+        case .changed: onDragChanged?(gesture)
+        case .ended, .cancelled, .failed: onDragEnded?(gesture)
+        default: break
+        }
+    }
+
+    @objc private func editTapped() { onEdit?() }
+    @objc private func renameTapped() { onRename?() }
+    @objc private func deleteTapped() { onDelete?() }
+
+    /// Transform-sicheres Setzen des Ruhe-Frames (bounds+center statt frame).
+    func setRestingFrame(_ rect: CGRect) {
+        if bounds.size != rect.size {
+            bounds = CGRect(origin: .zero, size: rect.size)
+        }
+        let newCenter = CGPoint(x: rect.midX, y: rect.midY)
+        if center != newCenter { center = newCenter }
+    }
+
+    func setDragging(_ dragging: Bool) {
+        UIView.animate(withDuration: 0.14, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.transform = dragging ? CGAffineTransform(scaleX: 1.02, y: 1.02) : .identity
+            self.backgroundPill.backgroundColor = dragging ? AppTheme.surface : AppTheme.modeRest
+            self.layer.shadowOpacity = dragging ? 0.18 : 0
+            self.layer.shadowRadius = dragging ? 10 : 0
+            self.layer.shadowOffset = CGSize(width: 0, height: 4)
+            self.layer.shadowColor = UIColor.black.cgColor
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        let h = bounds.height
+        backgroundPill.frame = bounds
+        dragTouchArea.frame = CGRect(x: w - 44, y: 0, width: 44, height: h)
+        dragHandle.frame = CGRect(x: w - 31, y: (h - 18) * 0.5, width: 18, height: 18)
+        renameButton.frame = CGRect(x: w - 44 - 34, y: (h - 34) * 0.5, width: 34, height: 34)
+        deleteButton.frame = CGRect(x: w - 44 - 68, y: (h - 34) * 0.5, width: 34, height: 34)
+        editButton.frame = CGRect(x: w - 44 - 68 - 86, y: (h - 36) * 0.5, width: 86, height: 36)
+        let textW = max(60, editButton.frame.minX - 12 - 16)
+        titleLabel.frame = CGRect(x: 16, y: 6, width: textW, height: 19)
+        detailLabel.frame = CGRect(x: 16, y: titleLabel.frame.maxY + 1, width: textW, height: 16)
+    }
+}
+
 private final class ToolbarCustomizeRowView: UIView {
     enum ActionKind {
         case none
@@ -5752,6 +5879,9 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     /// V233 (#6): „Handschrift hinzufügen“ liefert den bestätigten Namen an den Host
     /// (der Editor erzeugt daraus einen nicht gespeicherten Sondertabs).
     var onAddHandwriting: ((String) -> Void)?
+    /// V235 (#3g): „Bearbeiten“ an einer fertigen Handschrift — der Host öffnet
+    /// das verknüpfte Übungsdokument als oberen Tab.
+    var onOpenHandwritingDocument: ((UUID) -> Void)?
 
     private enum Route: Equatable {
         case root
@@ -5852,6 +5982,11 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     /// V214 (#7): grüne Option „Handschrift hinzufügen" (Apple-Eingabe „Benenne deine
     /// Handschrift:") — Bestätigen/Abbrechen schließt nur die Eingabe.
     private let addHandwritingButton = RoundedActionButton(frame: .zero)
+    /// V235 (#3g): Zähler über der Liste („X erstellte Handschriften“) + Leer-Zustand.
+    private let handwritingCountLabel = UILabel()
+    private let handwritingEmptyLabel = RoundedActionButton(frame: .zero)
+    private var handwritingRows: [HandwritingListRowView] = []
+    private var handwritingDividers: [UIView] = []
     // V223 (#8f): „Besondere Funktionen" → „KI-Anbieter" — Untermenü mit der Option
     // „Anbieter" (Groq/Keiner); bei Groq zusätzlich API-Key-Verwaltung (Keychain).
     private let aiProviderButton = RoundedActionButton(frame: .zero)
@@ -5914,6 +6049,9 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     private let docEditToolbarDivider = UIView()
     private let toolsSectionLabel = UILabel()
     private let lassoRowButton = RoundedActionButton(frame: .zero)
+    /// V235 (#3i): Alle übrigen Werkzeuge/Zubehör als Einträge unter „Lasso“.
+    private var docEditToolRows: [RoundedActionButton] = []
+    private var docEditToolDividers: [UIView] = []
 
     // Werkzeugleiste Customization Page Views
     private let toolbarScroll = BubbleScrollView()
@@ -6080,6 +6218,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
 
     // Drag state for Werkzeugleiste reordering
     private enum DragCategory {
+        case handwriting
         case normalTools
         case accessories
         case squeezeTools
@@ -6097,6 +6236,10 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     private let lassoRotationTitle = UILabel()
     private let lassoRotationSwitch = PencilSwitch(frame: .zero)
     private let lassoFooterLabel = UILabel()
+    /// V235 (#3h): „Animierte Umrandung“-Umschalter (Standard aus).
+    private let lassoAnimatedCard = UIView()
+    private let lassoAnimatedTitle = UILabel()
+    private let lassoAnimatedSwitch = PencilSwitch(frame: .zero)
 
     // Eingabestift Page Views
     private let stylusScroll = BubbleScrollView()
@@ -6195,6 +6338,8 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     private let stylusToolsScroll = BubbleScrollView()
 
     private var storeObserver: NSObjectProtocol?
+    /// V235 (#3g): Rebuild der Handschriften-Liste bei Store-Änderungen.
+    private var handwritingObserver: NSObjectProtocol?
     /// V227 (#1): Der schwere Seiten-/Zeilenaufbau läuft NICHT mehr synchron im
     /// `init` (vor dem ersten Frame) — dadurch wirkte das Öffnen der Einstellungen
     /// gelegentlich um ~0,1 s verzögert. Die Hülle (Backdrop/Panel/Header) ist
@@ -6275,6 +6420,15 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
             self.syncFromStore()
         }
 
+        handwritingObserver = NotificationCenter.default.addObserver(
+            forName: HandwritingFontStore.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.isContentBuilt else { return }
+            self.rebuildHandwritingRows()
+        }
+
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.panelClip.backgroundColor = AppTheme.surface
             self.panelClip.layer.borderColor = AppTheme.border.cgColor
@@ -6284,6 +6438,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
             self.rootDivider2.backgroundColor = AppTheme.border
             self.stylusPaletteDivider.backgroundColor = AppTheme.border
             self.lassoCardContainer.backgroundColor = AppTheme.modeRest
+            self.lassoAnimatedCard.backgroundColor = AppTheme.modeRest
             self.stylusHoverPreviewCard.backgroundColor = AppTheme.modeRest
             self.stylusHapticsCard.backgroundColor = AppTheme.modeRest
             self.stylusSqueezeRotationCard.backgroundColor = AppTheme.modeRest
@@ -6305,6 +6460,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         contentBuildWork?.cancel()
         contentBuildWork = nil
         buildPages()
+        rebuildHandwritingRows()
         rebuildToolbarCustomizationRows()
         rebuildSqueezeCustomizationRows()
         rebuildStylusToolsRows()
@@ -6330,6 +6486,9 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         contentBuildWork?.cancel()
         if let storeObserver {
             NotificationCenter.default.removeObserver(storeObserver)
+        }
+        if let handwritingObserver {
+            NotificationCenter.default.removeObserver(handwritingObserver)
         }
     }
 
@@ -6503,6 +6662,20 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         handwritingDescriptionLabel.textAlignment = .center
         handwritingDescriptionLabel.numberOfLines = 0
         handwritingScroll.addSubview(handwritingDescriptionLabel)
+        // V235 (#3g): Zähler („X erstellte Handschriften“) + Leer-Zeile; die
+        // eigentlichen Einträge baut `rebuildHandwritingRows()`.
+        handwritingCountLabel.font = AppTheme.futuraMedium(12.5)
+        handwritingCountLabel.textColor = AppTheme.muted
+        handwritingCountLabel.textAlignment = .center
+        handwritingScroll.addSubview(handwritingCountLabel)
+        configureGroupedButton(handwritingEmptyLabel,
+                               title: "Noch keine Handschriften erstellt",
+                               showsArrow: false,
+                               maskedCorners: nil)
+        handwritingEmptyLabel.setLabel("Noch keine Handschriften erstellt", color: AppTheme.muted)
+        handwritingEmptyLabel.isUserInteractionEnabled = false
+        handwritingEmptyLabel.accessibilityLabel = "Noch keine Handschriften erstellt"
+        handwritingScroll.addSubview(handwritingEmptyLabel)
 
         // V223 (#8f): „Besondere Funktionen" → „KI-Anbieter".
         configureGroupedButton(aiProviderButton,
@@ -6749,9 +6922,34 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         configureGroupedButton(lassoRowButton,
                                title: "Lasso",
                                showsArrow: true,
-                               maskedCorners: nil)
+                               maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
         lassoRowButton.addTarget(self, action: #selector(openLassoSettings), for: .touchUpInside)
         docEditScroll.addSubview(lassoRowButton)
+
+        // V235 (#3i): Alle übrigen Werkzeuge + alles Zubehör als Einträge
+        // unter „Lasso“ — verbundene Karte (Lasso = Kopf), Tippen führt in die
+        // Werkzeugleiste-Einstellungen.
+        let docEditEntryTitles: [String] =
+            Bar2NormalTool.defaultOrder.map(\.title) + Bar2AccessoryTool.defaultOrder.map(\.title)
+        let entryCount = docEditEntryTitles.count
+        for (idx, title) in docEditEntryTitles.enumerated() {
+            let btn = RoundedActionButton(frame: .zero)
+            var mask: CACornerMask = []
+            if idx == 0 { mask.formUnion([.layerMinXMinYCorner, .layerMaxXMinYCorner]) }
+            if idx == entryCount - 1 { mask.formUnion([.layerMinXMaxYCorner, .layerMaxXMaxYCorner]) }
+            configureGroupedButton(btn, title: title, showsArrow: true, maskedCorners: mask)
+            btn.accessibilityLabel = title
+            btn.addTarget(self, action: #selector(docEditToolEntryTapped(_:)), for: .touchUpInside)
+            docEditScroll.addSubview(btn)
+            docEditToolRows.append(btn)
+            if idx < entryCount - 1 {
+                let div = UIView()
+                div.backgroundColor = AppTheme.border
+                div.isUserInteractionEnabled = false
+                docEditScroll.addSubview(div)
+                docEditToolDividers.append(div)
+            }
+        }
 
         // 3. Werkzeugleiste customization page
         toolbarHeaderLabel.text = "Werkzeuge der Werkzeugleiste personalisieren:"
@@ -6822,6 +7020,20 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         lassoFooterLabel.textColor = AppTheme.muted
         lassoFooterLabel.numberOfLines = 0
         lassoScroll.addSubview(lassoFooterLabel)
+
+        // V235 (#3h): „Animierte Umrandung“ — Schalter unter der Drehungs-Karte.
+        lassoAnimatedCard.backgroundColor = AppTheme.modeRest
+        lassoAnimatedCard.layer.cornerRadius = 22
+        lassoAnimatedCard.layer.cornerCurve = .continuous
+        lassoScroll.addSubview(lassoAnimatedCard)
+        lassoAnimatedTitle.text = "Animierte Umrandung"
+        lassoAnimatedTitle.font = AppTheme.futuraDemi(15)
+        lassoAnimatedTitle.textColor = AppTheme.ink
+        lassoAnimatedCard.addSubview(lassoAnimatedTitle)
+        lassoAnimatedSwitch.onTintColor = .systemGreen
+        lassoAnimatedSwitch.accessibilityLabel = "Animierte Umrandung"
+        lassoAnimatedSwitch.addTarget(self, action: #selector(lassoAnimatedSwitchChanged(_:)), for: .valueChanged)
+        lassoAnimatedCard.addSubview(lassoAnimatedSwitch)
 
         // 5. Eingabestift page
         // Top: Eingabestift status + description + disconnect button, combined into one card (V181)
@@ -7667,11 +7879,13 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         case .accessories: return toolbarAccessoryRows.map(\.view)
         case .squeezeTools: return squeezeToolRows.map(\.view)
         case .penTools: return stylusToolRows.map(\.view)
+        case .handwriting: return []   // eigene Drag-Funktionen (s. u.)
         }
     }
 
     private func scroll(for category: DragCategory) -> BubbleScrollView {
         switch category {
+        case .handwriting: return handwritingScroll
         case .normalTools, .accessories: return toolbarScroll
         case .squeezeTools: return paletteToolsScroll
         case .penTools: return stylusToolsScroll
@@ -7750,7 +7964,174 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
                 AppSettingsStore.shared.moveSqueezeTool(from: from, to: to)
             case .penTools:
                 AppSettingsStore.shared.movePenTool(from: from, to: to)
+            case .handwriting:
+                break   // wird über `endHandwritingDrag` abgeschlossen
             }
+        } else {
+            UIView.animate(withDuration: 0.16) {
+                self.setNeedsLayout()
+                self.layoutIfNeeded()
+            }
+        }
+    }
+
+    /// V235 (#3g): Baut die Handschriften-Liste aus dem Font-Store neu auf
+    /// (Zähler, Leer-Zustand, Zeilen mit Bearbeiten/Umbenennen/Löschen +
+    /// Drag-Sortierung). Läuft u. a. über den Store-Observer.
+    private func rebuildHandwritingRows() {
+        for row in handwritingRows { row.removeFromSuperview() }
+        handwritingRows.removeAll()
+        for div in handwritingDividers { div.removeFromSuperview() }
+        handwritingDividers.removeAll()
+
+        let fonts = HandwritingFontStore.shared.handwritings
+        let totalChars = PageTemplateRenderer.handwritingPracticeCharacters.count
+        handwritingCountLabel.text = fonts.isEmpty
+            ? "Noch keine Handschriften erstellt"
+            : (fonts.count == 1 ? "1 erstellte Handschrift" : "\(fonts.count) erstellte Handschriften")
+        handwritingEmptyLabel.isHidden = !fonts.isEmpty
+
+        for (idx, font) in fonts.enumerated() {
+            var mask: CACornerMask = []
+            if idx == 0 { mask.formUnion([.layerMinXMinYCorner, .layerMaxXMinYCorner]) }
+            if idx == fonts.count - 1 { mask.formUnion([.layerMinXMaxYCorner, .layerMaxXMaxYCorner]) }
+            let detail = "\(font.filledGlyphCount) von \(totalChars) Buchstaben"
+            let row = HandwritingListRowView(title: font.name, detail: detail, cornerMask: mask)
+            let fontID = font.id
+            let documentID = font.documentID
+            row.onEdit = { [weak self] in
+                guard let self else { return }
+                if let documentID {
+                    self.onOpenHandwritingDocument?(documentID)
+                } else {
+                    self.presentHandwritingAlert(
+                        title: "Kein Dokument vorhanden",
+                        message: "Für diese Handschrift wurde noch kein Übungsdokument gespeichert.")
+                }
+            }
+            row.onRename = { [weak self] in self?.presentHandwritingRenameAlert(fontID: fontID) }
+            row.onDelete = { [weak self] in self?.presentHandwritingDeleteConfirmation(fontID: fontID) }
+            row.onDragBegan = { [weak self] g in self?.beginHandwritingDrag(index: idx, gesture: g) }
+            row.onDragChanged = { [weak self] g in self?.updateHandwritingDrag(gesture: g) }
+            row.onDragEnded = { [weak self] _ in self?.endHandwritingDrag() }
+            handwritingScroll.addSubview(row)
+            handwritingRows.append(row)
+            if idx < fonts.count - 1 {
+                let div = UIView()
+                div.backgroundColor = AppTheme.border
+                div.isUserInteractionEnabled = false
+                handwritingScroll.addSubview(div)
+                handwritingDividers.append(div)
+            }
+        }
+        setNeedsLayout()
+    }
+
+    private func presentHandwritingAlert(title: String, message: String) {
+        guard let host = hostViewController() else { return }
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Okay", style: .default))
+        host.present(alert, animated: true)
+    }
+
+    /// V235 (#3g): Umbenennen in der Settings-Liste (Font-Store + ggf. Dokument).
+    private func presentHandwritingRenameAlert(fontID: UUID) {
+        guard let host = hostViewController(),
+              let font = HandwritingFontStore.shared.handwritings.first(where: { $0.id == fontID }) else { return }
+        let alert = UIAlertController(title: "Name der Handschrift", message: nil, preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = font.name
+            field.autocapitalizationType = .sentences
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Speichern", style: .default) { [weak alert] _ in
+            let clean = DocumentLibraryStore.shared.sanitizeName(alert?.textFields?.first?.text ?? "")
+            HandwritingFontStore.shared.rename(id: fontID, to: clean)
+            if let documentID = HandwritingFontStore.shared.handwritings.first(where: { $0.id == fontID })?.documentID {
+                DocumentLibraryStore.shared.renameDocument(id: documentID, to: clean, sourceWindowID: nil)
+            }
+        })
+        host.present(alert, animated: true)
+    }
+
+    /// V235 (#3g): Handschrift löschen — Glyphen-Eintrag UND Übungsdokument.
+    private func presentHandwritingDeleteConfirmation(fontID: UUID) {
+        guard let host = hostViewController(),
+              let font = HandwritingFontStore.shared.handwritings.first(where: { $0.id == fontID }) else { return }
+        let alert = UIAlertController(
+            title: "Handschrift löschen?",
+            message: "„\(font.name)“ und ihr Übungsdokument werden gelöscht. Das kann nicht rückgängig gemacht werden.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Löschen", style: .destructive) { _ in
+            let documentID = font.documentID
+            HandwritingFontStore.shared.delete(id: fontID)
+            if let documentID {
+                DocumentLibraryStore.shared.moveDocumentToTrash(id: documentID, sourceWindowID: nil)
+            }
+        })
+        host.present(alert, animated: true)
+    }
+
+    // V235 (#3g): Drag-&-Drop-Sortierung der Handschriften-Liste (gleiche
+    // Mechanik wie die Werkzeugleisten-Listen, eigenes Scroll-Ziel).
+    private func beginHandwritingDrag(index: Int, gesture: UIPanGestureRecognizer) {
+        dragCategory = .handwriting
+        dragStartIndex = index
+        dragCurrentIndex = index
+        handwritingScroll.isScrollEnabled = false
+        guard handwritingRows.indices.contains(index) else { return }
+        dragRowFrames = handwritingRows.map(\.frame)
+        let activeRow = handwritingRows[index]
+        dragInitialCenterY = activeRow.center.y
+        handwritingScroll.bringSubviewToFront(activeRow)
+        activeRow.setDragging(true)
+        gesture.setTranslation(.zero, in: handwritingScroll)
+    }
+
+    private func updateHandwritingDrag(gesture: UIPanGestureRecognizer) {
+        guard dragCategory == .handwriting, handwritingRows.indices.contains(dragStartIndex),
+              !dragRowFrames.isEmpty else { return }
+        let activeRow = handwritingRows[dragStartIndex]
+        let minY = dragRowFrames.first!.midY
+        let maxY = dragRowFrames.last!.midY
+        let dy = gesture.translation(in: handwritingScroll).y
+        let clampedCenterY = min(maxY, max(minY, dragInitialCenterY + dy))
+        activeRow.center.y = clampedCenterY
+        var targetIndex = dragCurrentIndex
+        for (i, frame) in dragRowFrames.enumerated() {
+            if abs(clampedCenterY - frame.midY) < frame.height * 0.48 {
+                targetIndex = i
+                break
+            }
+        }
+        if targetIndex != dragCurrentIndex {
+            dragCurrentIndex = targetIndex
+            UIView.animate(withDuration: 0.16, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                var slotIdx = 0
+                for i in self.handwritingRows.indices where i != self.dragStartIndex {
+                    if slotIdx == targetIndex { slotIdx += 1 }
+                    self.handwritingRows[i].frame = self.dragRowFrames[slotIdx]
+                    slotIdx += 1
+                }
+            }
+        }
+    }
+
+    private func endHandwritingDrag() {
+        guard dragCategory == .handwriting else { return }
+        if handwritingRows.indices.contains(dragStartIndex) {
+            handwritingRows[dragStartIndex].setDragging(false)
+        }
+        let from = dragStartIndex
+        let to = dragCurrentIndex
+        dragCategory = nil
+        dragRowFrames.removeAll()
+        handwritingScroll.isScrollEnabled = true
+        if from != to {
+            HandwritingFontStore.shared.move(from: from, to: to)
         } else {
             UIView.animate(withDuration: 0.16) {
                 self.setNeedsLayout()
@@ -7788,6 +8169,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     private func syncFromStore() {
         let store = AppSettingsStore.shared
         lassoRotationSwitch.isOn = store.lassoPencilProRotationEnabled
+        lassoAnimatedSwitch.isOn = store.lassoAnimatedOutlineEnabled
         let connected = store.isApplePencilConnected
         let statusText = connected ? "Verbunden" : "Noch nicht erkannt"
         let statusColor: UIColor = connected ? AppTheme.penSelection : AppTheme.muted
@@ -7942,13 +8324,31 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         rootHelpButton.setRestingFrame(CGRect(x: pad, y: helpY, width: listW, height: rowH))
         rootScroll.contentSize = CGSize(width: w, height: max(h + 1, helpY + rowH + 24))
 
-        // V210 (#6): "Eigene Handschrift" — leeres Untermenü + Beschreibungstext.
+        // V235 (#3g): Beschreibung + Hinzufügen + Zähler + Handschriften-Liste
+        // (statt des früheren leeren Untermenüs).
+        let hwDescH = ceil(handwritingDescriptionLabel.sizeThatFits(
+            CGSize(width: listW - 32, height: 300)).height)
         handwritingDescriptionLabel.frame = CGRect(x: pad + 16, y: 24,
-                                                   width: listW - 32, height: 88)
-        addHandwritingButton.frame = CGRect(x: pad + 16, y: 24 + 88 + 14,
+                                                   width: listW - 32, height: hwDescH)
+        addHandwritingButton.frame = CGRect(x: pad + 16, y: handwritingDescriptionLabel.frame.maxY + 16,
                                             width: listW - 32, height: 50)
-        handwritingScroll.contentSize = CGSize(width: w,
-                                               height: max(h + 1, 24 + 88 + 14 + 50 + 24))
+        handwritingCountLabel.frame = CGRect(x: pad + 16, y: addHandwritingButton.frame.maxY + 18,
+                                             width: listW - 32, height: 18)
+        var hwY = handwritingCountLabel.frame.maxY + 10
+        if !handwritingEmptyLabel.isHidden {
+            handwritingEmptyLabel.setRestingFrame(CGRect(x: pad, y: hwY, width: listW, height: rowH))
+            hwY += rowH
+        }
+        for (idx, row) in handwritingRows.enumerated() {
+            if dragCategory != .handwriting {
+                row.setRestingFrame(CGRect(x: pad, y: hwY, width: listW, height: rowH))
+            }
+            if handwritingDividers.indices.contains(idx) {
+                handwritingDividers[idx].frame = CGRect(x: pad, y: hwY + rowH - 0.5, width: listW, height: 0.6)
+            }
+            hwY += rowH
+        }
+        handwritingScroll.contentSize = CGSize(width: w, height: max(h + 1, hwY + 24))
 
         // V223 (#8f) / V227 (#7): KI-Anbieter-Seiten. „Anbieter" ist eine eigene
         // Option (Abstand 10 pt); darunter die verbundene Gruppe
@@ -8072,7 +8472,16 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         toolsSectionLabel.frame = CGRect(x: pad + 12, y: pullToAddCard.frame.maxY + 22, width: max(40, listW - 24), height: 18)
         let lassoY = toolsSectionLabel.frame.maxY + 8
         lassoRowButton.setRestingFrame(CGRect(x: pad, y: lassoY, width: listW, height: rowH))
-        docEditScroll.contentSize = CGSize(width: w, height: max(h + 1, lassoY + rowH + 24))
+        // V235 (#3i): Alle übrigen Werkzeuge/Zubehör als Einträge unter „Lasso“.
+        var toolY = lassoY + rowH
+        for (idx, btn) in docEditToolRows.enumerated() {
+            btn.setRestingFrame(CGRect(x: pad, y: toolY, width: listW, height: rowH))
+            if docEditToolDividers.indices.contains(idx) {
+                docEditToolDividers[idx].frame = CGRect(x: pad, y: toolY + rowH - 0.5, width: listW, height: 0.6)
+            }
+            toolY += rowH
+        }
+        docEditScroll.contentSize = CGSize(width: w, height: max(h + 1, toolY + 24))
 
         // Werkzeugleiste
         var ty: CGFloat = 18
@@ -8142,8 +8551,18 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         lassoRotationSwitch.frame = CGRect(x: listW - 16 - switchW,
                                            y: round((cardH - switchH) * 0.5),
                                            width: switchW, height: switchH)
+        // V235 (#3h): „Animierte Umrandung“-Karte unter der Drehungs-Karte.
+        let animTextH = ceil(lassoAnimatedTitle.sizeThatFits(CGSize(width: textMaxW, height: 100)).height)
+        let animCardH = max(switchRowH, animTextH + 18)
+        let animY = lassoCardContainer.frame.maxY + 14
+        lassoAnimatedCard.frame = CGRect(x: pad, y: animY, width: listW, height: animCardH)
+        lassoAnimatedTitle.frame = CGRect(x: 18, y: round((animCardH - animTextH) * 0.5),
+                                          width: textMaxW, height: animTextH)
+        lassoAnimatedSwitch.frame = CGRect(x: listW - 16 - switchW,
+                                           y: round((animCardH - switchH) * 0.5),
+                                           width: switchW, height: switchH)
         let footerH = ceil(lassoFooterLabel.sizeThatFits(CGSize(width: max(80, listW - 24), height: 200)).height)
-        lassoFooterLabel.frame = CGRect(x: pad + 12, y: lassoCardContainer.frame.maxY + 10,
+        lassoFooterLabel.frame = CGRect(x: pad + 12, y: animY + animCardH + 10,
                                         width: max(80, listW - 24), height: footerH)
         lassoScroll.contentSize = CGSize(width: w, height: max(h + 1, lassoFooterLabel.frame.maxY + 24))
 
@@ -8501,6 +8920,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     /// V210 (#6): leeres Untermenü "Eigene Handschrift".
     @objc private func openOwnHandwritingPage() {
         onInteraction?(ownHandwritingButton, ownHandwritingButton.wasPressedByPencil)
+        rebuildHandwritingRows()
         navigate(to: .ownHandwriting, forward: true)
     }
 
@@ -8958,6 +9378,12 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         navigate(to: .toolbar, forward: true)
     }
 
+    /// V235 (#3i): Eintrag unter „Lasso“ — führt in die Werkzeugleiste-Einstellungen.
+    @objc private func docEditToolEntryTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        navigate(to: .toolbar, forward: true)
+    }
+
     @objc private func openLassoSettings() {
         onInteraction?(lassoRowButton, lassoRowButton.wasPressedByPencil)
         navigate(to: .lasso, forward: true)
@@ -9012,6 +9438,11 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
             AppSettingsStore.shared.resetToolbarToDefault()
         })
         vc.present(alert, animated: true)
+    }
+
+    @objc private func lassoAnimatedSwitchChanged(_ sender: PencilSwitch) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        AppSettingsStore.shared.lassoAnimatedOutlineEnabled = sender.isOn
     }
 
     @objc private func lassoRotationSwitchChanged(_ sender: PencilSwitch) {

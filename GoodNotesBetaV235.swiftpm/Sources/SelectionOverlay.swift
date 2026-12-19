@@ -28,6 +28,7 @@ final class SelectionOverlay: UIView {
         didSet {
             if oldValue != lasso {
                 if isGPUOutlineDragActive && !lasso.isEmpty { endGPUOutlineDrag() }
+                updateAnimatedOutlineState()
                 setNeedsDisplay()
             }
         }
@@ -35,6 +36,7 @@ final class SelectionOverlay: UIView {
     var selectedPath: [CGPoint] = [] {
         didSet {
             if oldValue != selectedPath && !isGPUOutlineDragActive {
+                updateAnimatedOutlineState()
                 setNeedsDisplay()
             }
         }
@@ -63,7 +65,14 @@ final class SelectionOverlay: UIView {
     var visibleViewport: CGRect = .null { didSet { if oldValue != visibleViewport { setNeedsDisplay() } } }
     var allowsRotation = true { didSet { if oldValue != allowsRotation { setNeedsDisplay() } } }
     var transferHighlight: CGRect? { didSet { if oldValue != transferHighlight { setNeedsDisplay() } } }
-    var manipulating = false { didSet { if oldValue != manipulating { setNeedsDisplay() } } }
+    var manipulating = false {
+        didSet {
+            if oldValue != manipulating {
+                updateAnimatedOutlineState()
+                setNeedsDisplay()
+            }
+        }
+    }
     var activeHandle: Int? { didSet { if oldValue != activeHandle { setNeedsDisplay() } } }
     /// V97 (#15): Dynamic Curve & Dynamic Elbow Edit-Points visuals.
     var dynamicCurveMode = false { didSet { setNeedsDisplay() } }
@@ -130,6 +139,20 @@ final class SelectionOverlay: UIView {
     var tableDeleteProgress: CGFloat = 0 {
         didSet { if oldValue != tableDeleteProgress { setNeedsDisplay() } }
     }
+    /// V235 (#3h): „Animierte Umrandung“ (Settings, Standard AUS) — die
+    /// gestrichelte Lasso-Umrandung läuft nach dem Loslassen (Phase wandert),
+    /// statt statisch zu stehen. Während des Ziehens bleibt sie ruhig.
+    var animatedOutlineEnabled = false {
+        didSet {
+            if oldValue != animatedOutlineEnabled {
+                updateAnimatedOutlineState()
+                setNeedsDisplay()
+            }
+        }
+    }
+    private var outlineDisplayLink: CADisplayLink?
+    private var outlinePhase: CGFloat = 0
+
     var inkColor: UIColor = UIColor(red: 0.10, green: 0.31, blue: 0.19, alpha: 1) {
         didSet {
             if isGPUOutlineDragActive {
@@ -205,6 +228,7 @@ final class SelectionOverlay: UIView {
         CATransaction.commit()
 
         isGPUOutlineDragActive = true
+        updateAnimatedOutlineState()
         setNeedsDisplay()
     }
 
@@ -228,6 +252,7 @@ final class SelectionOverlay: UIView {
         gpuOutlineClipLayer.isHidden = true
         gpuOutlineShapeLayer.setAffineTransform(.identity)
         CATransaction.commit()
+        updateAnimatedOutlineState()
         setNeedsDisplay()
     }
 
@@ -324,6 +349,39 @@ final class SelectionOverlay: UIView {
         let length = max(1, hypot(dx, dy))
         return CGPoint(x: mid.x + dy * 38 / length, y: mid.y - dx * 38 / length)
     }
+
+    // V235 (#3h): Laufende Umrandung nur im Ruhezustand der Auswahl —
+    // nach dem Loslassen (`manipulating == false`, kein aktive Lasso-Linie,
+    // kein GPU-Drag, keine Solid-Box/Table/DirectShape).
+    private func updateAnimatedOutlineState() {
+        let showsSolidBox = (resizeMode || textBoxEditMode || textEditMode || lockedPreviewMode) && selectedPath.count == 4
+        let shouldAnimate = animatedOutlineEnabled
+            && !isGPUOutlineDragActive && !manipulating
+            && lasso.isEmpty && !selectedPath.isEmpty
+            && !tableMode && !directShape && !showsSolidBox
+        if shouldAnimate {
+            if outlineDisplayLink == nil {
+                let link = CADisplayLink(target: self, selector: #selector(tickAnimatedOutline(_:)))
+                link.add(to: .main, forMode: .common)
+                outlineDisplayLink = link
+            }
+        } else if let link = outlineDisplayLink {
+            link.invalidate()
+            outlineDisplayLink = nil
+            if outlinePhase != 0 {
+                outlinePhase = 0
+                setNeedsDisplay()
+            }
+        }
+    }
+
+    @objc private func tickAnimatedOutline(_ link: CADisplayLink) {
+        // Strichphasen-Wanderung: 16 pt/s über die 12-pt-Periode [7, 5].
+        outlinePhase = (outlinePhase + CGFloat(link.duration * 16)).truncatingRemainder(dividingBy: 12)
+        setNeedsDisplay()
+    }
+
+    deinit { outlineDisplayLink?.invalidate() }
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), !paper.isEmpty else { return }
@@ -434,7 +492,10 @@ final class SelectionOverlay: UIView {
         if !isGPUOutlineDragActive && !showsSolidBox && !directShape && route.count >= 2 {
             ctx.setStrokeColor(inkColor.cgColor)
             ctx.setLineWidth(2.2)
-            ctx.setLineDash(phase: 0, lengths: [7, 5])
+            // V235 (#3h): Im Ruhezustand wandert die Phase (s. o.);
+            // beim Zeichnen/Ziehen bleibt die Umrandung ruhig bei Phase 0.
+            let dashPhase = (animatedOutlineEnabled && lasso.isEmpty && !manipulating) ? outlinePhase : 0
+            ctx.setLineDash(phase: dashPhase, lengths: [7, 5])
             ctx.move(to: screen(route[0]))
             for p in route.dropFirst() { ctx.addLine(to: screen(p)) }
             if lasso.isEmpty || closeWhileDrawing { ctx.addLine(to: screen(route[0])) }

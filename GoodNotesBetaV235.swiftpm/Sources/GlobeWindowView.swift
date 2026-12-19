@@ -84,6 +84,13 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // „Wie kann ich dir helfen?"; KEIN Platzhalter in der Box; Absenden links neben dem
     // Resize-Greifer; Menü öffnet links die „Chats:"-Seitenleiste (Zurück schließt sie).
     private let chatMenuButton = UIButton(type: .system)
+    /// V235 (#1): „Fertig“-Knopf oben rechts im Gesamt-Auswahlmodus.
+    private let chatSelectionDoneButton = UIButton(type: .system)
+    private var isChatSelectionMode = false
+    /// V235 (#1): Dezente Haptik an den zentralen Stellen (Kacheln, Sidebar,
+    /// Menü, Senden) — wie auf den übrigen Seiten der App.
+    private let globeSelectionFeedback = UISelectionFeedbackGenerator()
+    private let globeImpactFeedback = UIImpactFeedbackGenerator(style: .light)
     private let chatPlusButton = UIButton(type: .system)
     private let chatInputTextView = UITextView()
     private let chatHelpLabel = UILabel()
@@ -221,6 +228,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         addSubview(contentArea)
         gridScroll.backgroundColor = .clear
         gridScroll.alwaysBounceVertical = false
+        // V235 (#1): Kein Touch-Verzögern — Taps/Long-Presss greifen sofort.
+        gridScroll.delaysContentTouches = false
         gridScroll.showsVerticalScrollIndicator = true
         contentArea.addSubview(gridScroll)
         for title in ["KI-Assistent", "YouTube", "Web", "Ansicht"] {
@@ -438,6 +447,17 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatMenuButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         chatMenuButton.addTarget(self, action: #selector(chatMenuTapped), for: .touchUpInside)
         detailView.addSubview(chatMenuButton)
+        // V235 (#1): „Fertig“ beendet den Gesamt-Auswahlmodus (Long-Press).
+        chatSelectionDoneButton.setTitle("Fertig", for: .normal)
+        chatSelectionDoneButton.titleLabel?.font = AppTheme.futuraDemi(13.5)
+        chatSelectionDoneButton.setTitleColor(.white, for: .normal)
+        chatSelectionDoneButton.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+        chatSelectionDoneButton.layer.cornerRadius = 0
+        chatSelectionDoneButton.layer.borderWidth = 1
+        chatSelectionDoneButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        chatSelectionDoneButton.isHidden = true
+        chatSelectionDoneButton.addTarget(self, action: #selector(chatSelectionDoneTapped), for: .touchUpInside)
+        detailView.addSubview(chatSelectionDoneButton)
         // V219 (#5): ✕ in der Seitenleiste selbst (vierter, GARANTIERter Close-Weg).
         chatSidebarCloseButton.setTitle("✕", for: .normal)
         chatSidebarCloseButton.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
@@ -522,6 +542,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // V224 (#7c): scrollbarer Verlauf — älteste Nachricht OBEN, neue darunter.
         chatHistoryScroll.backgroundColor = .clear
         chatHistoryScroll.alwaysBounceVertical = true
+        // V235 (#1): Kein Touch-Verzögern — Long-Press (Gesamt-Auswahl) greift sofort.
+        chatHistoryScroll.delaysContentTouches = false
         chatHistoryScroll.showsVerticalScrollIndicator = true
         detailView.addSubview(chatHistoryScroll)
 
@@ -652,6 +674,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
         chatSidebarScroll.backgroundColor = .clear
         chatSidebarScroll.alwaysBounceVertical = true
+        // V235 (#1): Kein Touch-Verzögern in der Sidebar.
+        chatSidebarScroll.delaysContentTouches = false
         chatSidebarScroll.showsVerticalScrollIndicator = true
         chatSidebarView.addSubview(chatSidebarScroll)
 
@@ -933,6 +957,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             // der Verlauf bis knapp unter die Kopfzeile reichen kann.
             // V221 (#6): „Menü-Button quadratisch" — 30×30 wie alle anderen Knöpfe.
             chatMenuButton.frame = CGRect(x: 8 + backSideL + 8, y: 8, width: 30, height: 30)
+            // V235 (#1): „Fertig“ oben rechts, nur im Gesamt-Auswahlmodus.
+            chatSelectionDoneButton.frame = CGRect(x: max(8, w - 80), y: 8, width: 72, height: 30)
+            chatSelectionDoneButton.isHidden = !isChatSelectionMode
             // V218 (#9): „Wie kann ich dir helfen?" NUR beim KI-Assistenten.
             chatHelpLabel.frame = CGRect(x: 0, y: round(h * 0.5) - 20, width: w, height: 40)
             chatHelpLabel.isHidden = !chatAttachments.isEmpty || !chatMessageViews.isEmpty
@@ -959,6 +986,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             detailView.bringSubviewToFront(chatPlusButton)
             detailView.bringSubviewToFront(chatInputTextView)
             detailView.bringSubviewToFront(chatSendButton)
+            detailView.bringSubviewToFront(chatSelectionDoneButton)
             if inputY < chatHelpLabel.frame.maxY { chatHelpLabel.isHidden = true }
             // V224 (#7): Verlauf zwischen oberer Zeile und der Limit-Zeile.
             let stackBottom = inputY - (chatAttachments.isEmpty ? 0 : (56 + 8))
@@ -1494,6 +1522,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             return
         }
         chatSendInFlight = true
+        globeSelectionHaptic()
         // V226 (#7f): Bildanhänge MIT senden (JPEG, max. 5 — das Vision-Modell
         // unterstützt nur eine begrenzte Zahl Bilder pro Anfrage).
         let sentImages = Array(chatAttachments.prefix(5))
@@ -1565,9 +1594,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         container.layer.cornerCurve = .continuous
         // V227 (#8): auswählbarer Text (Cursor + Kopieren), blauer Tint.
         let label = ChatSelectableTextView()
-        label.font = UIFont.systemFont(ofSize: 13.5)
+        label.font = UIFont.systemFont(ofSize: 16)
         label.textColor = .white
         label.text = text
+        label.onLongPressSelectAll = { [weak self] tv in self?.enterChatSelectionMode(anchor: tv) }
         container.addSubview(label)
         // V226 (#7f): gesendete Bildanhänge als Vorschau in der Nutzer-Nachricht.
         var imageViews: [UIImageView] = []
@@ -1638,6 +1668,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         label.font = UIFont.systemFont(ofSize: 12.5)
         label.textColor = .white
         label.text = message
+        label.onLongPressSelectAll = { [weak self] tv in self?.enterChatSelectionMode(anchor: tv) }
         container.addSubview(label)
         chatHistoryScroll.addSubview(container)
         chatMessageViews.append((container, label, "error", [iconView], nil))
@@ -1656,6 +1687,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         mdView.defersContentLayout = isResizing
         mdView.onOpenLink = { url in
             UIApplication.shared.open(url)
+        }
+        mdView.onLongPressSelectAll = { [weak self] anchor in
+            self?.enterChatSelectionMode(anchor: anchor)
         }
         container.addSubview(mdView)
         chatHistoryScroll.addSubview(container)
@@ -1678,10 +1712,61 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// liefert den markierten Text der Nachricht, ohne dass Layout oder eigene
     /// Nachrichten „verschwinden“ oder der Verlauf zu einem Textbrei wird.
     private func exitChatSelectionMode() {
+        isChatSelectionMode = false
         for entry in chatMessageViews {
             entry.label?.selectedRange = NSRange(location: 0, length: 0)
-            entry.markdown?.clearSelections()
+            entry.label?.isSelectable = false
+            entry.markdown?.setSelectionMode(false)
         }
+        chatSelectionDoneButton.isHidden = true
+    }
+
+    /// V235 (#1): Gesamt-Auswahlmodus nach einem Long-Press auf eine
+    /// Nachricht: Jede Nachricht wird selektierbar, der angetippte Block
+    /// komplett markiert (TextViews über ihre volle Auswahl, Tabellen über
+    /// die Hervorhebung + Zwischenablage). Die Anzeige bleibt unverändert
+    /// (kein Scrollen, kein Layoutwechsel) — beenden per „Fertig“ oben rechts.
+    private func enterChatSelectionMode(anchor: UIView) {
+        globeSelectionHaptic()
+        isChatSelectionMode = true
+        for entry in chatMessageViews {
+            entry.markdown?.setSelectionMode(true)
+            if let label = entry.label {
+                label.isSelectable = true
+                if label === anchor {
+                    label.selectedRange = NSRange(location: 0, length: (label.text as NSString).length)
+                }
+            }
+        }
+        if let table = anchor as? MarkdownTableView {
+            UIPasteboard.general.string = table.allTextForCopy()
+        } else {
+            var cursor: UIView? = anchor
+            while let v = cursor {
+                if let md = v as? MarkdownMessageView {
+                    md.selectAllText(in: anchor)
+                    break
+                }
+                cursor = v.superview
+            }
+        }
+        setNeedsLayout()
+    }
+
+    @objc private func chatSelectionDoneTapped() {
+        globeImpactHaptic()
+        exitChatSelectionMode()
+    }
+
+    /// V235 (#1): Dezente Haptik wie in der restlichen App.
+    private func globeSelectionHaptic() {
+        globeSelectionFeedback.prepare()
+        globeSelectionFeedback.selectionChanged()
+    }
+
+    private func globeImpactHaptic() {
+        globeImpactFeedback.prepare()
+        globeImpactFeedback.impactOccurred()
     }
 
     private func removeChatMessage(_ label: UITextView) {
@@ -2035,6 +2120,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // rechts" — der Knopf ÖFFNET nur (kein Toggle, spamfest), und bei offener
         // Sidebar verschwindet er komplett. Schließen = NUR der Zurück-Knopf.
         guard !chatSidebarVisible else { return }
+        globeImpactHaptic()
         chatSidebarVisible = true
         // V229 (#4): Liste aus dem Store neu aufbauen (inkl. Markierung).
         refreshChatSidebarRows()
@@ -2149,6 +2235,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func sidebarButtonPressed(_ btn: UIButton) {
+        globeSelectionHaptic()
         chatSidebarPressedButton = btn
         refreshSidebarButtonShade(btn)
     }
@@ -2269,9 +2356,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 container.backgroundColor = UIColor.white.withAlphaComponent(0.14)
                 container.layer.cornerCurve = .continuous
                 let label = ChatSelectableTextView()
-                label.font = UIFont.systemFont(ofSize: 13.5)
+                label.font = UIFont.systemFont(ofSize: 16)
                 label.textColor = .white
                 label.text = message.content
+                label.onLongPressSelectAll = { [weak self] tv in self?.enterChatSelectionMode(anchor: tv) }
                 container.addSubview(label)
                 var imageViews: [UIImageView] = []
                 for data in message.images {
@@ -2292,6 +2380,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 container.layer.cornerCurve = .continuous
                 let mdView = MarkdownMessageView(markdown: message.content)
                 mdView.defersContentLayout = isResizing
+                mdView.onLongPressSelectAll = { [weak self] anchor in
+                    self?.enterChatSelectionMode(anchor: anchor)
+                }
                 container.addSubview(mdView)
                 chatHistoryScroll.addSubview(container)
                 chatMessageViews.append((container, nil, "assistant", [], mdView))
@@ -2457,6 +2548,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private func showDetail(title: String) {
         installKeyboardObserversIfNeeded()
         guard !detailVisible else { return }
+        // V235 (#1): Kachel-Tap mit Auswahl-Haptik (wie die übrigen Seiten).
+        globeSelectionHaptic()
+        exitChatSelectionMode()
         detailVisible = true
         detailView.isHidden = false
         detailView.accessibilityLabel = title

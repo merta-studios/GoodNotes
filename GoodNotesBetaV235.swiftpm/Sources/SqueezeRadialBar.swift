@@ -1218,6 +1218,14 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
             syncRightExtensionVisuals()
         }
     }
+    /// V235 (#3c): Im Handschrift-Tab gesperrte Werkzeuge — transluzent
+    /// (Alpha 0,4) und nicht antipporbar, wie die übrigen gesperrten Elemente.
+    var restrictedTools: Set<SqueezeTool> = [] {
+        didSet {
+            guard restrictedTools != oldValue else { return }
+            syncToolButtons()
+        }
+    }
     var activePenFamily: PenFamily = .main
     var activePenOptions: PenFamilyOptions = PenFamilyOptions.defaults(.main)
     var noteColors: [String] = NoteColorDock.colors
@@ -1580,6 +1588,10 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
 
     private func syncToolButtons() {
         for (tool, button) in toolButtons {
+            // V235 (#3c): Gesperrte Werkzeuge (Handschrift-Tab) abdunkeln.
+            let restricted = restrictedTools.contains(tool)
+            button.alpha = restricted ? 0.4 : 1.0
+            button.isUserInteractionEnabled = !restricted
             if tool == .timer {
                 button.artworkStyle = .timer
                 button.isToolSelected = isTimerActive
@@ -1762,6 +1774,8 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     @objc private func toolButtonTapped(_ sender: RadialCircleButton) {
         guard toolButtons.indices.contains(sender.tag) else { return }
         let chosen = toolButtons[sender.tag].0
+        // V235 (#3c): Gesperrte Werkzeuge (Handschrift-Tab) ignorieren jeden Tap.
+        guard !restrictedTools.contains(chosen) else { return }
         if chosen == .timer {
             onToggleTimer?(sender.wasPressedByPencil)
             return
@@ -1866,6 +1880,10 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
         undoScrubButton.isActionAvailable = canUndo
         for (tool, button) in toolButtons {
             button.resetVisualState()
+            // V235 (#3c): Sperr-Zustand nach dem Reset wiederherstellen.
+            let restricted = restrictedTools.contains(tool)
+            button.alpha = restricted ? 0.4 : 1.0
+            button.isUserInteractionEnabled = !restricted
             if tool == .timer {
                 button.isToolSelected = isTimerActive
             } else if tool == .ruler {
