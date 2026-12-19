@@ -70,7 +70,12 @@ struct ZoomViewState {
 
     /// V220 (#4): gemeinsam mit `effectiveMaximumZoom` (0.14 = ≙7×) — „8× zu stark,
     /// aber nicht wieder zu klein".
-    static let minBoxWidthNorm: CGFloat = 0.14
+    /// V233 (#3): Entkoppelt — die Standard-Zwei-Zeilen-Box liegt nahe am
+    /// 0.14-Floor, logarithmisch blieb damit fast kein Reinzoomen in der Lupe.
+    /// 0.08 (≈12,5×) gibt der Box deutlich mehr Weg nach innen; der
+    /// Haupt-Canvas-Maximalzoom (`effectiveMaximumZoom`, 0.14) bleibt wie in
+    /// V220 festgelegt.
+    static let minBoxWidthNorm: CGFloat = 0.08
     static let maxBoxWidthNorm: CGFloat = 0.92
     /// V105 (#10g) allowed 50%; V151 (#2) raised it so the green box can reach
     /// further past the page edge and the user can write beyond the paper edge.

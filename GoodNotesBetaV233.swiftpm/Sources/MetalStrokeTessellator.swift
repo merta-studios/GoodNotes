@@ -857,6 +857,30 @@ enum MetalStrokeTessellator {
 
         var capsules: [MetalCapsuleInstance] = []
         capsules.reserveCapacity((table.rowCount + table.columnCount + 2) + 32)
+        // V233 (#1): Gedimmte Kopf-Vorschau läuft über den Stencil-Pass (ein
+        // Zug) statt über SDF-Kapseln — sonst überlappen die runden Kapsel-
+        // Enden der Bogen-Segmente und die Alpha-Addition (0.28) zeigt
+        // sichtbare Punkte an der Ecke.
+        var stencilTris: [MetalSolidVertex] = []
+
+        @inline(__always) func addDimmedHeader(points: [CGPoint]) {
+            appendRoundStencilStroke(points, radius: CGFloat(radius), rgba8: dimRgba8, to: &stencilTris)
+        }
+
+        /// Polylinienzug der gedimmten Kopf-Linien (links hoch, Viertel-
+        /// bogen um die Ecke, oben weiter) für die Vorschau-Zweige.
+        @inline(__always) func dimHeaderPoints(from start: CGPoint,
+                                               arcCenter: CGPoint, arcR: CGFloat,
+                                               to end: CGPoint) -> [CGPoint] {
+            var pts = [start]
+            let steps = 6
+            for s in 0...steps {
+                let a = CGFloat.pi + (CGFloat.pi / 2) * CGFloat(s) / CGFloat(steps)
+                pts.append(CGPoint(x: arcCenter.x + arcR * cos(a), y: arcCenter.y + arcR * sin(a)))
+            }
+            pts.append(end)
+            return pts
+        }
 
         @inline(__always) func addSeg(_ a: CGPoint, _ b: CGPoint, colorPacked: UInt32 = rgba8) {
             capsules.append(MetalCapsuleInstance(
@@ -915,10 +939,12 @@ enum MetalStrokeTessellator {
             addArc(CGPoint(x: headX1 + r, y: yMin + r), r, .pi, 1.5 * .pi)
             // V232 (#2): Wiederherstellen-Vorschau — die zurückkehrenden
             // Kopf-Linien (oben/links inkl. Ecke) gedimmt einblenden.
+            // V233 (#1): als ein Stencil-Zug (keine Doppel-Alpha-Punkte an der Ecke).
             if table.dimmedHeaderLines {
-                addSeg(CGPoint(x: xMin + r, y: yMin), CGPoint(x: headX1, y: yMin), colorPacked: dimRgba8)
-                addArc(CGPoint(x: xMin + r, y: yMin + r), r, .pi, 1.5 * .pi, colorPacked: dimRgba8)
-                addSeg(CGPoint(x: xMin, y: yMin + r), CGPoint(x: xMin, y: headY1), colorPacked: dimRgba8)
+                addDimmedHeader(points: dimHeaderPoints(
+                    from: CGPoint(x: xMin, y: headY1),
+                    arcCenter: CGPoint(x: xMin + r, y: yMin + r), arcR: r,
+                    to: CGPoint(x: headX1, y: yMin)))
             }
         } else if cornerR > 0.2 {
             let r = cornerR
@@ -941,11 +967,13 @@ enum MetalStrokeTessellator {
             // Border, die beiden Kopf-Linien gedimmt darüber.
             // V232 (#2): Linien um die Eckenrundung gekürzt + Bogen wie die
             // Border — vorher trafen zwei Volllinien eckig im Rundungsbereich.
+            // V233 (#1): als ein Stencil-Zug (keine Doppel-Alpha-Punkte an der Ecke).
             if table.dimmedHeaderLines && !table.isHeaderRemoved,
                table.rowCount >= 2, table.columnCount >= 2 {
-                addSeg(CGPoint(x: xMin + r, y: yMin), CGPoint(x: headX1, y: yMin), colorPacked: dimRgba8)
-                addArc(CGPoint(x: xMin + r, y: yMin + r), r, .pi, 1.5 * .pi, colorPacked: dimRgba8)
-                addSeg(CGPoint(x: xMin, y: yMin + r), CGPoint(x: xMin, y: headY1), colorPacked: dimRgba8)
+                addDimmedHeader(points: dimHeaderPoints(
+                    from: CGPoint(x: xMin, y: headY1),
+                    arcCenter: CGPoint(x: xMin + r, y: yMin + r), arcR: r,
+                    to: CGPoint(x: headX1, y: yMin)))
             }
         } else {
             // V232 (#2): Vorschau-Auslassung wie im gerundeten Zweig.
@@ -956,10 +984,14 @@ enum MetalStrokeTessellator {
             addSeg(CGPoint(x: xMax, y: yMax), CGPoint(x: xMin, y: yMax))
             addSeg(CGPoint(x: xMin, y: yMax), CGPoint(x: xMin, y: headerPreview ? headY1 : yMin))
             // V231 (#4): s. o. — Vorschau mit gedimmten Kopf-Linien.
+            // V233 (#1): Eckpunkt als ein Stencil-Zug → keine Doppel-Alpha-Punkte.
             if table.dimmedHeaderLines && !table.isHeaderRemoved,
                table.rowCount >= 2, table.columnCount >= 2 {
-                addSeg(CGPoint(x: xMin, y: yMin), CGPoint(x: headX1, y: yMin), colorPacked: dimRgba8)
-                addSeg(CGPoint(x: xMin, y: yMin), CGPoint(x: xMin, y: headY1), colorPacked: dimRgba8)
+                addDimmedHeader(points: [
+                    CGPoint(x: headX1, y: yMin),
+                    CGPoint(x: xMin, y: yMin),
+                    CGPoint(x: xMin, y: headY1)
+                ])
             }
         }
 
@@ -1035,6 +1067,7 @@ enum MetalStrokeTessellator {
             noteParent: stroke.noteParent,
             isTable: true,
             bounds: outerRect.insetBy(dx: -pad, dy: -pad),
+            stencilTriangles: stencilTris,
             capsules: capsules
         )
     }

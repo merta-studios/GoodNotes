@@ -973,14 +973,16 @@ enum TableGeometry {
         // Border-Rundung — vorher trafen zwei Volllinien eckig im
         // Rundungsbereich aufeinander (eckige transparente Linien am Eck)
         // und standen über die Abrundung hinaus.
+        // V233 (#1): EIN durchgehender Zug statt drei Subpaths — die runden
+        // Subpath-Enden überlappten sich an den Stößen und die Alpha-Addition
+        // zeigte Punkte an der Ecke. Mit gemeinsamem Join (round) wird jede
+        // Stelle nur einmal geblendet.
         let cr = outerCornerRadius(for: table, in: frame)
-        path.move(to: CGPoint(x: xMin + cr, y: yMin))
-        path.addLine(to: CGPoint(x: x1, y: yMin))
-        path.move(to: CGPoint(x: xMin, y: yMin + cr))
+        path.move(to: CGPoint(x: xMin, y: y1))
+        path.addLine(to: CGPoint(x: xMin, y: yMin + cr))
         path.addQuadCurve(to: CGPoint(x: xMin + cr, y: yMin),
                           control: CGPoint(x: xMin, y: yMin))
-        path.move(to: CGPoint(x: xMin, y: yMin + cr))
-        path.addLine(to: CGPoint(x: xMin, y: y1))
+        path.addLine(to: CGPoint(x: x1, y: yMin))
         return path
     }
 
@@ -1017,10 +1019,12 @@ enum TableGeometry {
     }
 
     /// V231 (#4): „Wiederherstellen des Tabellenkopfs per erneutem Klick geht
-    /// nicht" — Trefferzone für die Wiederherstellung: die beiden sichtbaren
-    /// Innenkanten der Aussparung (rechts neben der fehlenden oberen Linie und
-    /// unter der fehlenden linken Linie des ersten Feldes). Greift nur, wenn
-    /// der Kopf entfernt ist. Liefert einen Popover-Ankerpunkt.
+    /// nicht" — Trefferzone für die Wiederherstellung. Greift nur, wenn der
+    /// Kopf entfernt ist. Liefert einen Popover-Ankerpunkt.
+    /// V233 (#1): Als Ziel zählt NUR die (fehlende) obere und linke Linie des
+    /// ersten Feldes — exakt wie beim Entfernen (`hitTestHeaderLines`). Die
+    /// V232-Ganzzellen-Zone (inkl. Zellenmitte) und die beiden Aussparungs-
+    /// Innenkanten rechts/unten sind KEINE Wiederherstellen-Ziele mehr.
     static func hitTestHeaderRestoreZone(screenPoint: CGPoint,
                                          table: TableData,
                                          pageFrame: CGRect,
@@ -1033,14 +1037,15 @@ enum TableGeometry {
         let yMin = pageFrame.minY + yMinN * pageFrame.height
         let x1 = pageFrame.minX + table.columnPositions[1] * pageFrame.width
         let y1 = pageFrame.minY + table.rowPositions[1] * pageFrame.height
-        // V232 (#2): Die GANZE fehlende Kopf-Zelle (0,0) ist die Trefferzone —
-        // nicht nur die beiden Innenkanten. Anker = nächstgelegene Innenkante.
-        if screenPoint.x >= xMin - tolerancePt, screenPoint.x <= x1 + tolerancePt,
+        // Fehlende obere Linie des ersten Feldes.
+        if abs(screenPoint.y - yMin) <= tolerancePt,
+           screenPoint.x >= xMin - tolerancePt, screenPoint.x <= x1 + tolerancePt {
+            return CGPoint(x: min(x1, max(xMin, screenPoint.x)), y: yMin)
+        }
+        // Fehlende linke Linie des ersten Feldes.
+        if abs(screenPoint.x - xMin) <= tolerancePt,
            screenPoint.y >= yMin - tolerancePt, screenPoint.y <= y1 + tolerancePt {
-            if abs(screenPoint.x - x1) <= abs(screenPoint.y - y1) {
-                return CGPoint(x: x1, y: min(y1, max(yMin, screenPoint.y)))
-            }
-            return CGPoint(x: min(x1, max(xMin, screenPoint.x)), y: y1)
+            return CGPoint(x: xMin, y: min(y1, max(yMin, screenPoint.y)))
         }
         return nil
     }
@@ -1110,6 +1115,10 @@ enum TableGeometry {
 
     /// Hit-tests ONLY interior divider segments (both visible and already-removed invisible segments)
     /// for combining/restoring cells in Table Resize mode.
+    /// V233 (#1): Bei entferntem Kopf sind die beiden Aussparungs-Kanten
+    /// (rechts neben / unter dem ersten Feld, d. h. vertikal c=1,r=0 und
+    /// horizontal r=1,c=0) KEINE Innenlinien — sie gehören zur Kontur der
+    /// Aussparung und werden hier übersprungen.
     static func hitTestInteriorDivider(screenPoint: CGPoint,
                                        table: TableData,
                                        pageFrame: CGRect,
@@ -1124,6 +1133,7 @@ enum TableGeometry {
                 let d = abs(screenPoint.x - x)
                 guard d <= bestDist else { continue }
                 for r in 0..<table.rowCount {
+                    if table.isHeaderRemoved, c == 1, r == 0 { continue }
                     let y0 = pageFrame.minY + table.rowPositions[r] * pageFrame.height
                     let y1 = pageFrame.minY + table.rowPositions[r + 1] * pageFrame.height
                     let margin = min(4.0, max(0, (y1 - y0) * 0.2))
@@ -1142,6 +1152,7 @@ enum TableGeometry {
                 let d = abs(screenPoint.y - y)
                 guard d <= bestDist else { continue }
                 for c in 0..<table.columnCount {
+                    if table.isHeaderRemoved, r == 1, c == 0 { continue }
                     let x0 = pageFrame.minX + table.columnPositions[c] * pageFrame.width
                     let x1 = pageFrame.minX + table.columnPositions[c + 1] * pageFrame.width
                     let margin = min(4.0, max(0, (x1 - x0) * 0.2))
