@@ -572,6 +572,16 @@ final class MarkdownMessageView: UIView {
         for sub in subviews { visit(sub) }
     }
 
+    init(markdown: String) {
+        self.markdown = markdown
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        rebuild()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(markdown:)") }
+
+    /// Benötigte Höhe für eine gegebene Breite (setzt die Frames als Nebenwirkung).
     func preferredHeight(for width: CGFloat) -> CGFloat {
         if !defersContentLayout && abs(width - lastWidth) > 0.5 {
             layoutBlocks(width: width)
