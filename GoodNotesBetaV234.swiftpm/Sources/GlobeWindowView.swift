@@ -126,28 +126,24 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// markierung + Kopieren im ganzen Verlauf, blauer Cursor/Tint).
     private var chatMessageViews: [(container: UIView, label: UITextView?, role: String,
                                     images: [UIImageView], markdown: MarkdownMessageView?)] = []
-    // V231 (#5): Ganz-Chat-Textauswahl — iOS-Auswahl ist pro TextView begrenzt;
-    // beim ersten Markieren wird der Verlauf durch EINE Transkript-TextView
-    // ersetzt (gleiche Geometrie), sodass der blaue Cursor den ganzen Chat
-    // auf einmal markieren kann. Bei leerer Auswahl zurück zum Normalbild.
-    private var chatTranscriptView: ChatSelectableTextView?
-    private var chatSelectionActive = false
-    private var chatSelectionSwapInProgress = false
-    private var chatTranscriptEntryRanges: [NSRange] = []
-    private var chatTranscriptBlockRanges: [[NSRange]] = []
-    /// V233 (#2): Zeichen-Offset des echten Textes innerhalb jedes Transkript-
-    /// Eintrags (Bild-Anhänge davor) — für das korrekte Auswahl-Mapping.
-    private var chatTranscriptEntryTextOffsets: [Int] = []
-    private var chatTranscriptLength = 0
-    private var chatTypingWasHiddenBySelection = true
+    // V234 (#3d): KEINE Gesamt-Transkript-TextView mehr (V231–V233). Die
+    // Textmarkierung bleibt immer in der Nachricht selbst (In-Place-Auswahl
+    // wie in anderen KI-Apps): eigene Nachrichten verschwinden nicht, und der
+    // Verlauf wird nicht zu einem einzigen Textbrei zusammengepresst.
     /// V231 (#5c): Höhen-Cache für `layoutChatMessages` (Resize-Ruckeln):
     /// gemessene Inhaltshöhen je Container, Schlüssel = gerundete Breite.
     private var chatMeasuredHeights: [ObjectIdentifier: (width: CGFloat, size: CGSize)] = [:]
+    /// V234 (#3a): Resize-Geste läuft — währenddessen nur billiges Frame-
+    /// Layout (s. `handleResizePan` / Gates in `layoutChatMessages` +
+    /// `MarkdownMessageView.layoutSubviews`); das volle Inhalts-Relayout
+    /// (Markdown-Blocks messen, WebView) läuft erst am Gestenende/
+    /// Reopen — das beseitigt das Resize-Ruckeln bei langen Verläufen.
+    private var isResizing = false
     // V231 (#5b): Sidebar-Buttons — Hover (rosa) / Gedrückt (grau) animiert.
     private var chatSidebarHoverButton: UIButton?
     private var chatSidebarPressedButton: UIButton?
     private var chatSidebarBaseWhite: [UIButton: (white: CGFloat, alpha: CGFloat)] = [:]
-    private var chatHistory: [AIChatMessage] = []
+    var chatHistory: [AIChatMessage] = []
     private var chatTypewriterTimer: Timer?
     private var chatTypewriterFullText = ""
     private var chatTypewriterIndex = 0
@@ -779,6 +775,11 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 existing.frame = existing.initialFrame
             }
             existing.clampFullyOnScreen()
+            // V234 (#3a): Falls eine Resize-Geste beim Schließen nicht sauber
+            // endete, das aufgeschobene Inhalts-Layout jetzt final nachholen.
+            if existing.isResizing {
+                existing.setLiveResizeActive(false)
+            }
             host.bringSubviewToFront(existing)
             return existing
         }
@@ -1564,7 +1565,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         container.layer.cornerCurve = .continuous
         // V227 (#8): auswählbarer Text (Cursor + Kopieren), blauer Tint.
         let label = ChatSelectableTextView()
-        chatWireSelection(label)
         label.font = UIFont.systemFont(ofSize: 13.5)
         label.textColor = .white
         label.text = text
@@ -1635,7 +1635,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         iconView.contentMode = .scaleAspectFit
         container.addSubview(iconView)
         let label = ChatSelectableTextView()
-        chatWireSelection(label)
         label.font = UIFont.systemFont(ofSize: 12.5)
         label.textColor = .white
         label.text = message
@@ -1654,10 +1653,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         let container = UIView()
         container.backgroundColor = .clear
         let mdView = MarkdownMessageView(markdown: markdown)
+        mdView.defersContentLayout = isResizing
         mdView.onOpenLink = { url in
             UIApplication.shared.open(url)
         }
-        mdView.onAnySelectionChange = { [weak self] tv in self?.chatSelectionTextViewDidChange(tv) }
         container.addSubview(mdView)
         chatHistoryScroll.addSubview(container)
         chatMessageViews.append((container, nil, "assistant", [], mdView))
@@ -1670,239 +1669,18 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         mdView.playReveal()
     }
 
-    // MARK: - Ganz-Chat-Textauswahl (V231 #5)
+    // MARK: - Textmarkierung im Chatverlauf (V234 #3d: In-Place-Auswahl)
 
-    private func chatWireSelection(_ label: ChatSelectableTextView) {
-        label.onSelectionChange = { [weak self] tv in
-            self?.chatSelectionTextViewDidChange(tv)
-        }
-    }
-
-    private func chatSelectionTextViewDidChange(_ tv: UITextView) {
-        guard !chatSelectionSwapInProgress else { return }
-        if chatSelectionActive {
-            if tv === chatTranscriptView, tv.selectedRange.length == 0 {
-                exitChatSelectionMode()
-            }
-            return
-        }
-        guard tv.selectedRange.length > 0 else { return }
-        enterChatSelectionMode(sourceView: tv)
-    }
-
-    /// Erste Markierung irgendwo im Verlauf → auf die EINHEITLICHE
-    /// Transkript-TextView umschalten (gleiche Startgeometrie wie die
-    /// Container), Auswahl positionieren. Der blaue Auswahl-Cursor kann
-    /// danach den ganzen Chat auf einmal markieren.
-    /// V233 (#2): minY des ersten Auswahl-Rechtecks einer TextView. Baut den
-    /// `UITextRange` aus `selectedRange` (Offsets in UTF-16-Einheiten, passend
-    /// zur `beginningOfDocument`-Positionierung des UITextInput-Protokolls).
-    private func firstSelectionRectMinY(in tv: UITextView) -> CGFloat? {
-        let sel = tv.selectedRange
-        guard sel.length > 0, sel.location != NSNotFound,
-              sel.location + sel.length <= tv.textStorage.length,
-              let start = tv.position(from: tv.beginningOfDocument, offset: sel.location),
-              let end = tv.position(from: tv.beginningOfDocument, offset: sel.location + sel.length),
-              let range = tv.textRange(from: start, to: end),
-              let firstRect = tv.selectionRects(for: range).first else { return nil }
-        return firstRect.rect.minY
-    }
-
-    private func enterChatSelectionMode(sourceView: UITextView) {
-        guard !chatSelectionActive, !chatMessageViews.isEmpty,
-              let first = chatMessageViews.first, let last = chatMessageViews.last,
-              chatHistoryScroll.bounds.width > 1 else { return }
-        chatSelectionSwapInProgress = true
-        defer { chatSelectionSwapInProgress = false }
-        let transcript = buildChatTranscript()
-        // V233 (#2): Auswahlbereich + Scroll-Anker VOR dem Swap festhalten —
-        // die Transkript-TextView umbrechungsbedingt minimal anders läuft,
-        // soll die Markierung aber an exakt derselben Bildschirmstelle
-        // sitzen bleiben (kein Verrutschen beim ersten Markieren).
-        let mappedRange = mappedChatTranscriptRange(for: sourceView)
-        var anchorContentY: CGFloat?
-        if let minY = firstSelectionRectMinY(in: sourceView) {
-            anchorContentY = sourceView.convert(
-                CGPoint(x: 0, y: minY), to: chatHistoryScroll).y
-        }
-        let tv = ensureChatTranscriptView()
-        tv.attributedText = transcript
-        let w = max(40, chatHistoryScroll.bounds.width - 16)
-        let measured = tv.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
-        let topY = first.container.frame.minY
-        let spanH = max(measured.height, last.container.frame.maxY - topY)
-        tv.frame = CGRect(x: 8, y: topY, width: w, height: ceil(spanH))
-        chatTypingWasHiddenBySelection = chatTypingView.isHidden
-        for entry in chatMessageViews { entry.container.isHidden = true }
-        chatTypingView.isHidden = true
-        tv.isHidden = false
-        chatSelectionActive = true
-        _ = tv.becomeFirstResponder()
-        if let mapped = mappedRange, mapped.length > 0 {
-            tv.selectedRange = mapped
-            // V233 (#2): Scroll-Offset um die Anker-Differenz korrigieren,
-            // damit die Markierung bildschirmgleich zur Ursprungs-Ansicht steht.
-            if let anchorContentY, let minY = firstSelectionRectMinY(in: tv) {
-                let newContentY = tv.convert(
-                    CGPoint(x: 0, y: minY), to: chatHistoryScroll).y
-                let delta = newContentY - anchorContentY
-                if abs(delta) > 0.5 {
-                    var off = chatHistoryScroll.contentOffset
-                    off.y = max(0, off.y + delta)
-                    chatHistoryScroll.contentOffset = off
-                }
-            }
-        }
-        let bottomPad = max(8, chatHistoryScroll.bounds.height * 0.5)
-        let needed = tv.frame.maxY + bottomPad
-        if chatHistoryScroll.contentSize.height < needed {
-            chatHistoryScroll.contentSize.height = needed
-        }
-    }
-
+    /// Beendet jede aktive Textmarkierung im Verlauf (z. B. vor dem Anhängen
+    /// einer neuen Nachricht oder beim Chatwechsel). Die Auswahl bleibt immer
+    /// IN der jeweiligen Nachricht (ChatSelectableTextView / Markdown-Blöcke)
+    /// — professionelles In-Place-Verhalten wie in anderen KI-Apps: Kopieren
+    /// liefert den markierten Text der Nachricht, ohne dass Layout oder eigene
+    /// Nachrichten „verschwinden“ oder der Verlauf zu einem Textbrei wird.
     private func exitChatSelectionMode() {
-        guard chatSelectionActive, !chatSelectionSwapInProgress else { return }
-        chatSelectionSwapInProgress = true
-        defer { chatSelectionSwapInProgress = false }
-        chatSelectionActive = false
-        if let tv = chatTranscriptView {
-            tv.selectedRange = NSRange(location: 0, length: 0)
-            tv.resignFirstResponder()
-            tv.isHidden = true
-        }
-        for entry in chatMessageViews { entry.container.isHidden = false }
-        chatTypingView.isHidden = chatTypingWasHiddenBySelection
-        layoutChatMessages()
-    }
-
-    private func ensureChatTranscriptView() -> ChatSelectableTextView {
-        if let tv = chatTranscriptView { return tv }
-        let tv = ChatSelectableTextView()
-        tv.onSelectionChange = { [weak self] view in
-            self?.chatSelectionTextViewDidChange(view)
-        }
-        tv.onOpenLink = { url in UIApplication.shared.open(url) }
-        tv.isHidden = true
-        chatHistoryScroll.addSubview(tv)
-        chatTranscriptView = tv
-        return tv
-    }
-
-    private func mappedChatTranscriptRange(for sourceView: UITextView) -> NSRange? {
-        let sel = sourceView.selectedRange
-        guard sel.length > 0, chatTranscriptEntryRanges.count == chatMessageViews.count else { return nil }
-        for (idx, entry) in chatMessageViews.enumerated() {
-            let entryRange = chatTranscriptEntryRanges[idx]
-            if entry.label === sourceView {
-                // V233 (#2): Bild-Anhänge vor dem Text (Offset) mitzählen —
-                // sonst sitzt die Auswahl bei Nachrichten mit Bildern daneben.
-                let textOffset = idx < chatTranscriptEntryTextOffsets.count
-                    ? chatTranscriptEntryTextOffsets[idx] : 0
-                let textBase = entryRange.location + textOffset
-                let textLen = max(0, entryRange.length - textOffset)
-                let loc = textBase + min(sel.location, max(0, textLen - 1))
-                return NSRange(location: loc,
-                               length: min(sel.length, max(0, textBase + textLen - loc)))
-            }
-            if let md = entry.markdown, md.containsTextView(sourceView),
-               let bIdx = md.blockIndex(containing: sourceView),
-               idx < chatTranscriptBlockRanges.count,
-               chatTranscriptBlockRanges[idx].indices.contains(bIdx) {
-                let blockRange = chatTranscriptBlockRanges[idx][bIdx]
-                let loc = blockRange.location + min(sel.location, max(0, blockRange.length - 1))
-                return NSRange(location: loc,
-                               length: min(sel.length, max(0, blockRange.location + blockRange.length - loc)))
-            }
-        }
-        return NSRange(location: 0, length: min(sel.length, chatTranscriptLength))
-    }
-
-    private func buildChatTranscript() -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        chatTranscriptEntryRanges = []
-        chatTranscriptBlockRanges = []
-        chatTranscriptEntryTextOffsets = []
         for entry in chatMessageViews {
-            let start = result.length
-            var blockRanges: [NSRange] = []
-            var textOffset = 0
-            if let md = entry.markdown {
-                let built = md.transcriptAttributedString()
-                let base = result.length
-                blockRanges = built.blockRanges.map {
-                    NSRange(location: base + $0.location, length: $0.length)
-                }
-                result.append(built.text)
-            } else if let label = entry.label {
-                let built = transcriptEntryParagraph(role: entry.role,
-                                                     images: entry.images, label: label)
-                textOffset = built.textStart
-                result.append(built.text)
-            }
-            chatTranscriptEntryRanges.append(NSRange(location: start, length: result.length - start))
-            chatTranscriptBlockRanges.append(blockRanges)
-            chatTranscriptEntryTextOffsets.append(textOffset)
-        }
-        chatTranscriptLength = result.length
-        return result
-    }
-
-    /// Nutzer-/Fehler-Beitrag fürs Transkript: Anhang-Bilder (Nutzer-Thumbs /
-    /// Fehler-Icon) vor dem Text, Absatzstil wie die Container-Anordnung.
-    /// V233 (#2): Liefert zusätzlich `textStart` (Offset des echten Textes),
-    /// damit das Auswahl-Mapping Bild-Anhänge davor korrekt überspringt.
-    private func transcriptEntryParagraph(role: String, images: [UIImageView],
-                                          label: UITextView) -> (text: NSAttributedString, textStart: Int) {
-        let result = NSMutableAttributedString()
-        let isUser = role == "user"
-        func appendAttachment(_ img: UIImage, side: CGFloat) {
-            let att = NSTextAttachment()
-            att.image = img
-            att.bounds = CGRect(x: 0, y: 0, width: side, height: side)
-            result.append(NSAttributedString(attachment: att))
-            result.append(NSAttributedString(string: " "))
-        }
-        if isUser {
-            for iv in images {
-                if let img = iv.image { appendAttachment(img, side: 52) }
-            }
-        } else if role == "error", let icon = images.first,
-                  let img = Self.snapshotViewImage(icon) {
-            appendAttachment(img, side: 20)
-        }
-        let source = label.attributedText ?? NSAttributedString(string: label.text ?? "")
-        let textStart = result.length
-        result.append(source)
-        let style = NSMutableParagraphStyle()
-        style.alignment = isUser ? .right : .left
-        style.paragraphSpacing = 8
-        let full = result.string as NSString
-        var pos = 0
-        while pos < result.length {
-            let remaining = NSRange(location: pos, length: result.length - pos)
-            let para = full.paragraphRange(for: remaining)
-            result.addAttribute(.paragraphStyle, value: style, range: para)
-            if para.length == 0 { break }
-            pos = para.location + para.length
-        }
-        if isUser, result.length > textStart {
-            result.addAttribute(.backgroundColor,
-                                value: UIColor.white.withAlphaComponent(0.14),
-                                range: NSRange(location: textStart, length: result.length - textStart))
-        }
-        if result.length == 0 {
-            result.append(NSAttributedString(string: "\n"))
-        }
-        return (result, textStart)
-    }
-
-    private static func snapshotViewImage(_ view: UIView) -> UIImage? {
-        let size = view.bounds.size
-        guard size.width > 2, size.height > 2 else { return nil }
-        // V231 Buildfix: `layer.render(in:)` statt `drawHierarchy`
-        // (isim-Stub-SDK kennt `drawHierarchy` nicht, s. MarkdownMessageView).
-        return UIGraphicsImageRenderer(size: size).image { ctx in
-            view.layer.render(in: ctx.cgContext)
+            entry.label?.selectedRange = NSRange(location: 0, length: 0)
+            entry.markdown?.clearSelections()
         }
     }
 
@@ -1983,6 +1761,12 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private func layoutChatMessages() {
         let scrollW = chatHistoryScroll.bounds.width
         guard scrollW > 1 else { return }
+        // V234 (#3a): Während der Resize-Geste läuft nur das billige Chrome-/
+        // Frame-Layout in `layoutSubviews`. Das Neuvermessen des ganzen
+        // Verlaufs (v. a. `layoutBlocks` je Markdown-Antwort) wird einmalig
+        // am Gestenende nachgeholt — sonst ruckelt das Fenster bei langen
+        // Verläufen hinterher.
+        guard !isResizing else { return }
         // V231 (#5c): Breite auf ganze Punkte quantisieren — beim Ziehen des
         // Fensters bleibt die Layout-Breite dann pro Schritt stabil und die
         // Höhen-Caches (Text-Messung + Markdown) treffen, statt pro Frame
@@ -2376,21 +2160,29 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     private func refreshSidebarButtonShade(_ btn: UIButton) {
         guard let base = chatSidebarBaseWhite[btn] else { return }
+        let isPressed = btn.isEnabled && chatSidebarPressedButton === btn
+        let isHovering = btn.isEnabled && chatSidebarHoverButton === btn
         let color: UIColor
-        if !btn.isEnabled {
-            color = UIColor(white: base.white, alpha: base.alpha)
-        } else if chatSidebarPressedButton === btn {
+        if isPressed {
             // V232 (#3): Gedrückt = deutlich grauer (statt leicht heller).
             color = UIColor(white: min(0.92, base.white + 0.34), alpha: max(base.alpha, 0.42))
-        } else if chatSidebarHoverButton === btn {
+        } else if isHovering {
             // V232 (#3): Hover = nur ganz leicht grauer (statt rosa).
             color = UIColor(white: min(0.88, base.white + 0.08), alpha: max(base.alpha, 0.30))
         } else {
             color = UIColor(white: base.white, alpha: base.alpha)
         }
-        UIView.animate(withDuration: 0.16, delay: 0,
-                       options: [.allowUserInteraction, .beginFromCurrentState]) {
-            btn.backgroundColor = color
+        // V234 (#3c): Gedrückt muss SOFORT sichtbar sein — eine 0,16-s-Animation
+        // ließ kurze Taps ohne Rückmeldung wirken. Hover/Deselect bleiben weich.
+        if isPressed {
+            UIView.performWithoutAnimation {
+                btn.backgroundColor = color
+            }
+        } else {
+            UIView.animate(withDuration: isHovering ? 0.08 : 0.12, delay: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                btn.backgroundColor = color
+            }
         }
     }
 
@@ -2477,7 +2269,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 container.backgroundColor = UIColor.white.withAlphaComponent(0.14)
                 container.layer.cornerCurve = .continuous
                 let label = ChatSelectableTextView()
-                chatWireSelection(label)
                 label.font = UIFont.systemFont(ofSize: 13.5)
                 label.textColor = .white
                 label.text = message.content
@@ -2500,7 +2291,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 container.layer.cornerRadius = 10
                 container.layer.cornerCurve = .continuous
                 let mdView = MarkdownMessageView(markdown: message.content)
-                mdView.onAnySelectionChange = { [weak self] tv in self?.chatSelectionTextViewDidChange(tv) }
+                mdView.defersContentLayout = isResizing
                 container.addSubview(mdView)
                 chatHistoryScroll.addSubview(container)
                 chatMessageViews.append((container, nil, "assistant", [], mdView))
@@ -2713,14 +2504,12 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         if !isChat {
             chatRateLabel.isHidden = true
         }
-        // V229 (#4): Frische Fenster-Instanz (App-Neustart) → den zuletzt
-        // benutzten gespeicherten Verlauf laden, statt leer zu starten.
-        if isChat, chatHistory.isEmpty, chatMessageViews.isEmpty, activeChatID == nil {
-            AIChatStore.shared.loadIfNeeded()
-            if let latest = AIChatStore.shared.chats.first {
-                loadStoredChat(latest)
-                chatHelpLabel.isHidden = !chatMessageViews.isEmpty
-            }
+        // V234 (#3b): KEIN Auto-Laden beim Öffnen mehr (V229 war zu aufdringlich:
+        // der alte Verlauf füllte die leere Chat-Ansicht ungefragt). Die
+        // gespeicherten Verläufe bleiben jederzeit in Menu → „Ältere Chats“
+        // erreichbar; hier startet der Chat immer leer (frischer Zustand).
+        if isChat {
+            chatHelpLabel.isHidden = !chatAttachments.isEmpty || !chatMessageViews.isEmpty
         }
         refreshChatChrome()
         if !isVideo {
@@ -2823,11 +2612,27 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     // MARK: - Resize (oben bleibt fix — der Greifer behält den Abstand nach oben)
 
+    /// V234 (#3a): Schaltet zwischen Live-Resize (nur billiges Frame-Layout,
+    /// Chat-Inhalt bleibt unvermessen stehen) und dem finalen Inhalts-Layout
+    /// am Gestenende um. Das finale Layout läuft genau einmal pro Geste.
+    private func setLiveResizeActive(_ active: Bool) {
+        guard isResizing != active else { return }
+        isResizing = active
+        for entry in chatMessageViews {
+            entry.markdown?.defersContentLayout = active
+        }
+        if !active {
+            setNeedsLayout()
+            layoutIfNeeded()
+        }
+    }
+
     @objc private func handleResizePan(_ g: UIPanGestureRecognizer) {
         guard let superview else { return }
         switch g.state {
         case .began:
             resizeStartFrame = frame
+            setLiveResizeActive(true)
         case .changed:
             let t = g.translation(in: superview)
             var size = CGSize(width: resizeStartFrame.width + t.x,
@@ -2847,6 +2652,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             frame = CGRect(x: resizeStartFrame.origin.x, y: resizeStartFrame.origin.y,
                            width: size.width, height: size.height)
             setNeedsLayout()
+        case .ended, .cancelled, .failed:
+            // V234 (#3a): Einmaliges finales Relayout des Chat-Inhalts.
+            setLiveResizeActive(false)
         default:
             break
         }
@@ -2941,8 +2749,15 @@ final class GlobeGridButton: UIControl {
     private func refreshShade() {
         // grau → heller beim Hovern → noch heller beim Klick.
         let white: CGFloat = isHighlighted ? 0.48 : (isHovering ? 0.40 : 0.30)
-        UIView.animate(withDuration: 0.12) {
-            self.box.backgroundColor = UIColor(white: white, alpha: 1)
+        // V234 (#3c): Klickfeedback sofort, Hover nur kurz weich.
+        if isHighlighted {
+            UIView.performWithoutAnimation {
+                self.box.backgroundColor = UIColor(white: white, alpha: 1)
+            }
+        } else {
+            UIView.animate(withDuration: 0.08) {
+                self.box.backgroundColor = UIColor(white: white, alpha: 1)
+            }
         }
     }
 }

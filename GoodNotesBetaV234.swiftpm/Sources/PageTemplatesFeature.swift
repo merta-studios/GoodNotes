@@ -143,9 +143,10 @@ enum PageTemplatePattern: String, Codable, CaseIterable, Hashable {
     case storyboard
     // Custom / Imported
     case importedImage
-    // V233 (#6): Handschrift-Übungsseite (Karoraster + Zeichenfelder) — NUR für den
-    // nicht gespeicherten Sondertabs aus „Handschrift hinzufügen“, daher bewusst
-    // NICHT in `selectableTemplates` (keine wählbare Vorlage für echte Dokumente).
+    // V233 (#6) / V234 (#7c): Handschrift-Übungsseite (Querformat-Tutorial mit
+    // Buchstaben-Raster) — NUR für den nicht gespeicherten Sondertabs aus
+    // „Handschrift hinzufügen“, daher bewusst NICHT in `selectableTemplates`
+    // (keine wählbare Vorlage für echte Dokumente).
     case handwritingPractice
 
     static var selectableTemplates: [PageTemplatePattern] {
@@ -1481,6 +1482,60 @@ enum PageTemplateRenderer {
         return UIColor(red: rf, green: gf, blue: bf, alpha: 1.0)
     }
 
+    // MARK: - V234 (#7c): Handschrift-Übungsblatt (Querformat-Tutorial)
+
+    /// Ziel-Zeichen des Übungsblatts in Schreibreihenfolge: alle Groß-/Klein-
+    /// buchstaben, besondere Buchstaben (Umlaute + ß), Ziffern und typische
+    /// Satz-/Sonderzeichen — bewusst ohne exotische Unicode-Zeichen.
+    static let handwritingPracticeCharacters: [Character] = {
+        var chars: [Character] = []
+        chars += "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        chars += "abcdefghijklmnopqrstuvwxyz"
+        chars += "ÄÖÜäöüß"
+        chars += "0123456789"
+        chars += ".,!?:;()„“'–…"
+        return chars
+    }()
+
+    struct HandwritingPracticeLayout {
+        var cols: Int
+        var rows: Int
+        /// Feld-Rechtecke in Millimetern (Ursprung = Seiten-Oberkante links), zeilenweise.
+        var cellRectsMM: [CGRect]
+        /// Unterkante des Kopfbereichs (Titel + Anweisung) in mm.
+        var headerBottomMM: CGFloat
+        var sidePadMM: CGFloat
+        var topPadMM: CGFloat
+    }
+
+    /// Gemeinsames Layout für Renderer UND Glyphen-Extraktion beim
+    /// „Fertig stellen“ — beide müssen exakt dieselben Feld-Geometrien sehen.
+    static func handwritingPracticeLayout(widthMM: CGFloat, heightMM: CGFloat) -> HandwritingPracticeLayout {
+        let sidePad: CGFloat = 8
+        let topPad: CGFloat = 6
+        let bottomPad: CGFloat = 6
+        // Kopf: Titelzeile (10 mm) + Anweisung (12 mm) + Abstand (4 mm).
+        let headerBottom: CGFloat = topPad + 10 + 12 + 4
+        let gridW = max(40, widthMM - sidePad * 2)
+        let gridH = max(30, heightMM - headerBottom - bottomPad)
+        let gap: CGFloat = 1.6
+        let cols = max(5, min(14, Int((gridW / 17.5).rounded())))
+        let rows = max(1, Int(ceil(Double(handwritingPracticeCharacters.count) / Double(cols))))
+        let cellW = (gridW - gap * CGFloat(cols - 1)) / CGFloat(cols)
+        let cellH = max(6, (gridH - gap * CGFloat(rows - 1)) / CGFloat(rows))
+        var rects: [CGRect] = []
+        rects.reserveCapacity(cols * rows)
+        for r in 0..<rows {
+            for c in 0..<cols {
+                let x = sidePad + CGFloat(c) * (cellW + gap)
+                let y = headerBottom + CGFloat(r) * (cellH + gap)
+                rects.append(CGRect(x: x, y: y, width: cellW, height: cellH))
+            }
+        }
+        return HandwritingPracticeLayout(cols: cols, rows: rows, cellRectsMM: rects,
+                                         headerBottomMM: headerBottom, sidePadMM: sidePad, topPadMM: topPad)
+    }
+
     static func draw(template: PageTemplateDescriptor, in ctx: CGContext, frame: CGRect) {
         guard frame.width > 1, frame.height > 1 else { return }
         ctx.saveGState()
@@ -1917,50 +1972,63 @@ enum PageTemplateRenderer {
             ctx.strokePath()
 
         case .handwritingPractice:
-            // V233 (#6): 5-mm-Karoraster randlos über die ganze Seite (wie .squared
-            // „Ohne Rand“), darüber Zeichen-/Schreibfelder mit Schreibzeilen.
-            let gridStepMM: CGFloat = 5.0
-            ctx.setStrokeColor(lineColor)
-            ctx.setLineWidth(hair)
-            var gxMM: CGFloat = 0
-            while gxMM <= CGFloat(widthMM) + 0.01 {
-                let px = frame.minX + gxMM * ptsPerMMX
-                ctx.move(to: CGPoint(x: px, y: frame.minY))
-                ctx.addLine(to: CGPoint(x: px, y: frame.maxY))
-                gxMM += gridStepMM
+            // V234 (#7c): Querformat-Tutorial-Blatt — oben Titel „Handschrift
+            // erstellen“ + Anweisung, darunter ein Raster aus Schreibfeldern
+            // mit kleinem Ziel-Buchstaben oben links und einer feinen Schreib-
+            // linie je Feld. Die Feld-Geometrie kommt aus dem geteilten Layout
+            // (identisch zur Glyphen-Extraktion beim „Fertig stellen“).
+            let layout = handwritingPracticeLayout(widthMM: CGFloat(widthMM), heightMM: CGFloat(heightMM))
+            let textColor = baseLine.withAlphaComponent(min(1, baseLine.cgColor.alpha * 1.5 + 0.25))
+            UIGraphicsPushContext(ctx)
+            let titleFont = UIFont.systemFont(ofSize: max(4, 6.2 * ptsPerMM), weight: .bold)
+            let titleStyle = NSMutableParagraphStyle()
+            titleStyle.alignment = .center
+            let contentX = frame.minX + layout.sidePadMM * ptsPerMMX
+            let contentW = max(10, frame.width - layout.sidePadMM * 2 * ptsPerMMX)
+            let titleRect = CGRect(x: contentX, y: frame.minY + layout.topPadMM * ptsPerMMY,
+                                   width: contentW, height: 10 * ptsPerMMY)
+            ("Handschrift erstellen" as NSString).draw(
+                with: titleRect, options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: titleFont, .foregroundColor: textColor, .paragraphStyle: titleStyle],
+                context: nil)
+            let bodyFont = UIFont.systemFont(ofSize: max(2, 3.4 * ptsPerMM), weight: .regular)
+            let bodyStyle = NSMutableParagraphStyle()
+            bodyStyle.alignment = .center
+            bodyStyle.lineSpacing = 1.2 * ptsPerMMY
+            let instruction = "Zeichne mit deiner Handschrift in die Felder die Buchstaben mit deiner Handschrift ein. Klicke auf ..., wenn du soweit bist."
+            let bodyRect = CGRect(x: contentX, y: frame.minY + (layout.topPadMM + 10) * ptsPerMMY,
+                                  width: contentW, height: 12 * ptsPerMMY)
+            (instruction as NSString).draw(
+                with: bodyRect, options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine],
+                attributes: [.font: bodyFont, .foregroundColor: textColor, .paragraphStyle: bodyStyle],
+                context: nil)
+            let fieldFont = UIFont.systemFont(ofSize: max(1.6, 3.4 * ptsPerMM), weight: .semibold)
+            let fieldColor = baseLine.withAlphaComponent(min(0.85, baseLine.cgColor.alpha * 1.2 + 0.1))
+            for (index, ch) in handwritingPracticeCharacters.enumerated() where layout.cellRectsMM.indices.contains(index) {
+                let cell = layout.cellRectsMM[index]
+                let origin = CGPoint(x: frame.minX + (cell.minX + 1.3) * ptsPerMMX,
+                                     y: frame.minY + (cell.minY + 0.8) * ptsPerMMY)
+                (String(ch) as NSString).draw(at: origin, withAttributes: [.font: fieldFont, .foregroundColor: fieldColor])
             }
-            var gyMM: CGFloat = 0
-            while gyMM <= CGFloat(heightMM) + 0.01 {
-                let py = frame.minY + gyMM * ptsPerMMY
-                ctx.move(to: CGPoint(x: frame.minX, y: py))
-                ctx.addLine(to: CGPoint(x: frame.maxX, y: py))
-                gyMM += gridStepMM
+            UIGraphicsPopContext()
+            ctx.setStrokeColor(lineColor)
+            ctx.setLineWidth(max(0.16, hair * 1.25))
+            for cell in layout.cellRectsMM {
+                let rect = CGRect(x: frame.minX + cell.minX * ptsPerMMX,
+                                  y: frame.minY + cell.minY * ptsPerMMY,
+                                  width: cell.width * ptsPerMMX,
+                                  height: cell.height * ptsPerMMY)
+                ctx.addPath(UIBezierPath(roundedRect: rect, cornerRadius: max(1, 1.1 * ptsPerMM)).cgPath)
             }
             ctx.strokePath()
-            // Zeichenfelder (Kästen wie im Storyboard) mit zwei Schreibzeilen im Feld.
-            let padX = frame.width * 0.07
-            let padY = frame.height * 0.055
-            let practiceCols = template.orientation == .landscape ? 3 : 2
-            let practiceRows = template.orientation == .landscape ? 2 : 4
-            let practiceGapX = frame.width * 0.04
-            let practiceGapY = frame.height * 0.03
-            let practiceCellW = (frame.width - padX * 2 - practiceGapX * CGFloat(practiceCols - 1)) / CGFloat(practiceCols)
-            let practiceCellH = (frame.height - padY * 2 - practiceGapY * CGFloat(practiceRows - 1)) / CGFloat(practiceRows)
-            let practiceCornerR = max(1.5, 1.8 * ptsPerMM)
-            ctx.setLineWidth(max(0.16, hair * 1.3))
-            for r in 0..<practiceRows {
-                for c in 0..<practiceCols {
-                    let cx = frame.minX + padX + CGFloat(c) * (practiceCellW + practiceGapX)
-                    let cy = frame.minY + padY + CGFloat(r) * (practiceCellH + practiceGapY)
-                    let box = CGRect(x: cx, y: cy, width: practiceCellW, height: practiceCellH)
-                    ctx.addPath(UIBezierPath(roundedRect: box, cornerRadius: practiceCornerR).cgPath)
-                    let lineInset = practiceCornerR * 1.6
-                    for lineIdx in 0...1 {
-                        let ly = cy + practiceCellH * (0.74 + 0.12 * CGFloat(lineIdx))
-                        ctx.move(to: CGPoint(x: cx + lineInset, y: ly))
-                        ctx.addLine(to: CGPoint(x: cx + practiceCellW - lineInset, y: ly))
-                    }
-                }
+            ctx.setStrokeColor(softLineColor)
+            ctx.setLineWidth(hair)
+            for cell in layout.cellRectsMM {
+                let y = frame.minY + (cell.minY + cell.height * 0.78) * ptsPerMMY
+                let x0 = frame.minX + (cell.minX + 1.6) * ptsPerMMX
+                let x1 = frame.minX + (cell.maxX - 1.6) * ptsPerMMX
+                ctx.move(to: CGPoint(x: x0, y: y))
+                ctx.addLine(to: CGPoint(x: x1, y: y))
             }
             ctx.strokePath()
 

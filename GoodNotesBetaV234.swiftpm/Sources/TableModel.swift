@@ -826,9 +826,10 @@ enum TableGeometry {
                 path.addLine(to: CGPoint(x: xMin, y: yR1 + cr))
                 path.addQuadCurve(to: CGPoint(x: xMin + cr, y: yR1),
                                   control: CGPoint(x: xMin, y: yR1))
-                path.addLine(to: CGPoint(x: xC1 - cr, y: yR1))
-                path.addQuadCurve(to: CGPoint(x: xC1, y: yR1 - cr),
-                                  control: CGPoint(x: xC1, y: yR1))
+                // V234 (#1): Die innere Ecke unten rechts des ursprünglichen
+                // Kopf-Feldes (xC1, yR1) ist bewusst ECKIG (keine Abrundung) —
+                // nur die beiden äußeren Aussparungs-Ecken sind gerundet.
+                path.addLine(to: CGPoint(x: xC1, y: yR1))
                 path.addLine(to: CGPoint(x: xC1, y: yMin + cr))
                 path.addQuadCurve(to: CGPoint(x: xC1 + cr, y: yMin),
                                   control: CGPoint(x: xC1, y: yMin))

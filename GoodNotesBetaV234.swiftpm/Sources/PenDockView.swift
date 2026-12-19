@@ -134,6 +134,19 @@ final class PenDockView: UIView {
     private let familyHoverPill = UIView()
     private var outgoingRight: UIView?
     var mainKind = "ballpoint"
+    /// V234 (#7a): Im Handschrift-Tabs gesperrte Stift-Familien (Tape/Draw Shape):
+    /// transluzent (alpha 0,4) und nicht interaktiv — auch kein Press-Feedback.
+    var restrictedFamilies: Set<PenFamily> = [] {
+        didSet { applyFamilyRestrictions() }
+    }
+
+    private func applyFamilyRestrictions() {
+        for (kind, button) in familyButtons {
+            let restricted = restrictedFamilies.contains(kind)
+            button.alpha = restricted ? 0.4 : 1.0
+            button.isUserInteractionEnabled = !restricted
+        }
+    }
     private var orientation: CGFloat = 0
     var colorCount: Int { state.colors.count }
     private var family: PenFamily = .main
@@ -259,6 +272,7 @@ final class PenDockView: UIView {
             button.pressedSurfaceColor = isActive ? .clear : AppTheme.pressed
             button.accessibilityLabel = kind.title + (isActive ? ", ausgewählt" : "")
         }
+        applyFamilyRestrictions()
         updateArtwork()
         if refreshSizes {
             for (index, button) in sizes.enumerated() {

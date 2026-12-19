@@ -2104,6 +2104,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
     private let textDock = TextDockView()
     private var activeTextFormatting: TextFormatting = TextToolPreferences.shared.formatting
+    /// V234 (#5b): Explizit am Caret gesetzte Typing-Formatierung + Caret-Ort (UTF-16).
+    /// `textViewDidChangeSelection` leitet die Typing-Formatierung sonst allein aus
+    /// dem Zeichen vor dem Caret ab und würde eine frische Farb-/Formatwahl beim
+    /// Zurücktippen in den Editor verwerfen („gilt für ab dann geschriebenen Text“).
+    /// Gilt nur, solange der Caret am selben Ort steht; bei Ortswechsel wird normal
+    /// aus dem Zeichen vor dem Caret abgeleitet.
+    private var caretTypingOverride: (location: Int, formatting: TextFormatting)?
     private var activeTextPopoverControl: TextDockView.Control?
     private var activeSelectionTextAction: SelectionAction?
     private var textSelectionMode: TextSelectionMode = .none
@@ -3019,9 +3026,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             object: nil)
         setupLibraryAndLifecycleObservers()
         let restoredTimerVisible = UserDefaults.standard.bool(forKey: "goodnotes.timerBarVisible")
-        if TimerEngine.shared.consumeAutoShowOnLaunch() || restoredTimerVisible {
+        // V234 (#2): Allein die explizite Sichtbarkeits-Entscheidung des Nutzers
+        // zählt. `consumeAutoShowOnLaunch()` (eine gespeicherte Engine-Session
+        // existiert) blendete das Zeitmesser bisher BEI JEDEM Start wieder ein
+        // und schrieb obendrein `timerBarVisible = true` zurück — Ausblenden
+        // („in den Hintergrund“) wurde dadurch nie gespeichert. Das One-Shot-
+        // Flag wird weiterhin konsumiert, aber nicht mehr als Show-Befehl genutzt.
+        _ = TimerEngine.shared.consumeAutoShowOnLaunch()
+        if restoredTimerVisible {
             isTimerBarVisible = true
-            UserDefaults.standard.set(true, forKey: "goodnotes.timerBarVisible")
             timerBar.isHidden = false
             timerBar.alpha = 1
             timerSelectedTile.alpha = 1
@@ -4457,12 +4470,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         select(.eraser, from: sender)
     }
 
+    /// V234 (#7b): Erlaubte Zeichenwerkzeuge im Handschrift-Tabs — Lasso, alle
+    /// Haupt-Stifte (Fineliner, Textmarker, Bleistift) und der Radiergummi.
+    /// (Der Zeitmesser ist kein DrawingTool und bleibt separat erlaubt.)
+    /// Tape/Draw Shape und sämtliche PreparedTools sind gesperrt.
+    static let handwritingAllowedTools: Set<DrawingTool> = [.fineliner, .highlighter, .pencil, .eraser, .lasso]
+
     private func select(_ newTool: DrawingTool, from button: ToolButton? = nil,
                         pencilGesture: Bool = false, keepActiveTextEdit: Bool = false) {
         guard scrubOriginal == nil else { return }
-        // V233 (#6): Handschrift-Tabs sind stift-only — ausschließlich der Fineliner
-        // (Stift) darf gewählt werden (Radierer/Lasso/Formen sind abgeriegelt).
-        if isActiveHandwritingTemplateTab && newTool != .fineliner { return }
+        // V234 (#7b): Im Handschrift-Tabs darf das Werkzeug frei zwischen Lasso,
+        // Haupt-Stiften und Radiergummi wechseln; alles andere ist abgeriegelt.
+        if isActiveHandwritingTemplateTab && !Self.handwritingAllowedTools.contains(newTool) { return }
         if editingTextStrokeID != nil && !keepActiveTextEdit {
             // V221 (#4): „ALLE Fälle in den normalen Textfeld-Modus" — Tool-Knopf während
             // des Tippens: sauberer Commit, danach Textfeld-Bearbeiten (.textBoxEdit),
@@ -7771,6 +7790,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 performUndo(steps: 1)
             }
         case .showToolPalette:
+            // V234 (#7b): Die Werkzeug-Palette (Lineal/Zoomansicht/Formen) ist im
+            // Handschrift-Tabs gesperrt — sie wird gar nicht erst gezeigt (Undo
+            // per Squeeze bleibt davon unberührt).
+            guard !isActiveHandwritingTemplateTab else { return }
             if !squeezeRing.isHidden {
                 hideSqueezeRing()
                 return
@@ -16210,8 +16233,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             closePenPanel(animated: true)
             return
         }
-        // V233 (#6): Handschrift-Tabs haben ein reduziertes Menü (kein Dokument,
-        // keine Seiten-/Datei-Operationen — nur Leeren + Verwerfen).
+        // V234 (#7e): Handschrift-Tabs haben ihr eigenes „Mehr“-Fenster im
+        // Dokument-Stil (Fertig stellen / Umbenennen / Leeren / Verwerfen).
         if isActiveHandwritingTemplateTab {
             presentHandwritingMoreMenu(from: bar2Right[2])
             return
@@ -16308,24 +16331,38 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         showPenPanel(panel, from: bar2Right[2], forSelection: false, forBar2Anchor: true)
     }
 
-    /// V233 (#6): Reduziertes „Mehr“-Menü für Handschrift-Tabs (nur Leeren + Verwerfen).
+    /// V234 (#7e): „Mehr“-Fenster für Handschrift-Tabs im Stil der anderen
+    /// Dokumente (eigenes Popover nach unten aus dem „...“-Knopf statt der
+    /// Standard-Apple-Auswahl aus V233) mit vier Optionen: Fertig stellen,
+    /// Umbenennen, Seite leeren (rot) und Verwerfen.
     /// `confirmAndClearPage`/`clearPage` sind undoable und schreiben nur über die
-    /// guardierten Autosave-Pfade — im Sondertabs bleibt alles rein in-memory.
+    /// guardierten Autosave-Pfade — im Sondertabs bleibt alles rein in-memory;
+    /// einzig „Fertig stellen“ persistiert die Glyphen in den Font-Store.
     private func presentHandwritingMoreMenu(from sourceView: UIView) {
+        if penPanel is HandwritingMorePopoverViewController {
+            closePenPanel(animated: true)
+            return
+        }
+        dismissAllOpenPopovers(animated: false, restorePreparedTool: false)
         hideSqueezeRing()
-        let alert = UIAlertController(title: "Handschrift", message: nil, preferredStyle: .actionSheet)
-        alert.addAction(UIAlertAction(title: "Seite leeren", style: .default) { [weak self] _ in
+        let panel = HandwritingMorePopoverViewController()
+        panel.onInteraction = { [weak self] v, p in self?.interactionFeedback(v, pencil: p) }
+        panel.onFinish = { [weak self] in
+            self?.finishHandwritingTemplateTab()
+        }
+        panel.onRename = { [weak self] in
+            guard let self else { return }
+            self.presentHandwritingRenameAlert(for: self.activeBar1TabID)
+        }
+        panel.onClearPage = { [weak self] in
             guard let self else { return }
             self.confirmAndClearPage(at: self.activePageIndex)
-        })
-        alert.addAction(UIAlertAction(title: "Handschrift verwerfen", style: .destructive) { [weak self] _ in
+        }
+        panel.onDiscard = { [weak self] in
             guard let self else { return }
             self.presentHandwritingDiscardConfirmation(for: self.activeBar1TabID)
-        })
-        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
-        alert.popoverPresentationController?.sourceView = sourceView
-        alert.popoverPresentationController?.sourceRect = sourceView.bounds
-        presentNotebookAlert(alert)
+        }
+        showPenPanel(panel, from: bar2Right[2], forSelection: false, forBar2Anchor: true)
     }
 
     private func promptAddToOutline(forPageAt index: Int, from sourceView: UIView? = nil) {
@@ -20117,7 +20154,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                         docHeightNorm: zoomDocHeightNorm,
                                         docMinX: boundsX.minX,
                                         docMaxX: boundsX.maxX,
-                                        maxWidthNorm: zoomMaxPageWidthNorm)
+                                        maxWidthNorm: zoomMaxPageWidthNorm,
+                                        minWidthNorm: zoomAreaWidthLimits().min)
                     if tappedPageIdx != activePageIndex {
                         switchActivePage(to: tappedPageIdx, scrollToVisible: false, suppressBridgeOverlay: false)
                     }
@@ -22554,7 +22592,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let bx = zoomDocBoundsX
                 zoomViewState.clamp(aspect: zoomAreaAspect, docHeightNorm: zoomDocHeightNorm,
                                     docMinX: bx.minX, docMaxX: bx.maxX,
-                                    maxWidthNorm: zoomMaxPageWidthNorm)
+                                    maxWidthNorm: zoomMaxPageWidthNorm,
+                                    minWidthNorm: zoomAreaWidthLimits().min)
                 syncZoomOverviewOverlay()
                 syncZoomAreaProjection(forceCommitted: false, allowsHighResolutionRefresh: false)
             }
@@ -29844,7 +29883,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let isMultiFingerNav = liveDirectTouchCount >= 2 ||
                     fingerScrollView.isZooming ||
                     !fingers.isEmpty
-                if !isMultiFingerNav {
+                // V234 (#5): Während aktiver Eingabe (`.textEdit`) bucht ein Finger-Touch
+                // NIE Transform/Tabelle/Lasso — sonst feuerte der Deferred-Commit beim
+                // Ziehen und beendete die Eingabe („Seite verschieben/zoomen geht nicht“).
+                // Finger sind dann reine Navigation (Tap-Ende committet wie bisher).
+                if !isMultiFingerNav, editingTextStrokeID == nil {
                     if beginTableInteraction(touch, at: location) {
                         continue
                     }
@@ -29903,8 +29946,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // ohne Navigation als Tap, committet der Up-Handler. (Vorher
             // feuerte dieser Commit bei >10 pt oft vor dem Pan-Recognizer und
             // warf den Nutzer mitten in der Ansicht aus dem Editor.)
+            // V234 (#5): während aktiver Eingabe feuert KEIN Deferred-Commit beim
+            // Ziehen — der Finger-Tap darf sich als Navigation (Verschieben/
+            // Zoomen) entpuppen, ohne die Eingabe zu beenden (Tap-Up committet).
             if let pending = pendingTextCommitTap, pending.deferred,
                editingTextStrokeID == pending.id, touch.type == .direct,
+               textSelectionMode != .textEdit,
                touch === transformTouch || touch === activeTableTouch || touch === lassoTouch,
                !ownedNavigationActive, !fingerScrollView.isDragging, !fingerScrollView.isZooming {
                 let loc = touch.location(in: self)
@@ -33794,6 +33841,33 @@ extension NotebookView: UITextViewDelegate {
     /// to active formatting + currently edited text box (or selected text boxes).
     /// V186 (#5): Only persists to `TextToolPreferences.shared.formatting` when editing Text Tool defaults
     /// (i.e. NOT while mutating an existing text box).
+    /// V234 (#5b): Während der Eingabe ist die „Auswahl“ allein die editierte Box
+    /// selbst (`beginEditingTextStroke` setzt `selectedIDs = [id]`) — diese Box ist
+    /// KEIN Fremd-Kontext. Formatänderungen am Caret (keine Text-Auswahl) müssen den
+    /// Typing-State treffen, sonst gilt die neue Farbe/das neue Format nicht für ab
+    /// dann geschriebenen Text. Echte Fremd-Auswahl (kein Editor, oder Auswahl ≠
+    /// editierte Box) bleibt vom Typing-State abgeschirmt (V198/V199). Die
+    /// `TextToolPreferences` sind zusätzlich durch `editingTextStrokeID == nil`
+    /// geschützt, und neue Boxen beziehen sich immer frisch aus den Preferences —
+    /// der Typing-State kann also nie in neue Boxen leaken.
+    private var isEditingOwnBoxSelectionOnly: Bool {
+        guard let editID = editingTextStrokeID else { return false }
+        return selectedIDs.count == 1 && selectedIDs.contains(editID)
+    }
+
+    /// V234 (#5b): Aktuellen Typing-State als Caret-Override merken, damit
+    /// `textViewDidChangeSelection` ihn beim Zurücktippen an dieselbe Stelle
+    /// nicht aus dem vorherigen Zeichen zurücksetzt.
+    private func noteCaretTypingOverride() {
+        guard editingTextStrokeID != nil,
+              selectedIDs.isEmpty || isEditingOwnBoxSelectionOnly else {
+            caretTypingOverride = nil
+            return
+        }
+        caretTypingOverride = (location: textEditorView.selectedRange.location,
+                               formatting: activeTypingFormatting)
+    }
+
     private func applyBoxWideTextFormattingChange(_ mutate: (inout TextFormatting) -> Void,
                                                   clearAllInlineRuns: Bool = false) {
         // V198 (#4a): Formatting edits that target an EXISTING selection must never leak into
@@ -33802,7 +33876,9 @@ extension NotebookView: UITextViewDelegate {
         // (live typing state) and pure tool-default edits (no selection, no editor) may write
         // those. (The old `!isTargetingExistingBox` guard leaked tool defaults on mixed
         // selections and mutated the typing state on pure selections.)
-        let hasSelectionContext = !selectedIDs.isEmpty
+        // V234 (#5b): Die editierte Box selbst (allein selektiert) ist kein
+        // Fremd-Kontext — sonst griffe Farbe/Format am Caret nie für Folgetext.
+        let hasSelectionContext = !selectedIDs.isEmpty && !isEditingOwnBoxSelectionOnly
         // V199 (#4a): a selection context NEVER touches the Text Tool's property state —
         // not even with a live editor open (the old `editingTextStrokeID != nil ||` clause
         // leaked selection edits into the typing state and thus into every new text box).
@@ -33843,6 +33919,7 @@ extension NotebookView: UITextViewDelegate {
             layoutActiveTextEditor()
             selectionBar.updateTextActionVisuals(formatting: activeTextFormatting,
                                                  activeAction: activeSelectionTextAction)
+            noteCaretTypingOverride()
         } else if !selectedIDs.isEmpty && selectedStrokes.allSatisfy(\.isText) {
             applySelectionTextMutation { data in
                 mutate(&data.formatting)
@@ -33878,7 +33955,8 @@ extension NotebookView: UITextViewDelegate {
             } else {
                 // Caret only: apply to future typing at cursor (and box base if text is still empty).
                 // V199 (#4a): never touch typing/tool state while a selection context is active.
-                if selectedIDs.isEmpty {
+                // V234 (#5b): die editierte Box allein ist kein Fremd-Kontext.
+                if selectedIDs.isEmpty || isEditingOwnBoxSelectionOnly {
                     switch flag {
                     case .bold:          activeTypingFormatting.isBold = enabled
                     case .italic:        activeTypingFormatting.isItalic = enabled
@@ -33908,8 +33986,10 @@ extension NotebookView: UITextViewDelegate {
                 textEditorView.typingAttributes = TextToolPreferences.attributes(
                     for: activeTypingFormatting, scale: scale, applyLineSpacing: multi)
                 textEditorView.contentOffset = .zero
+                noteCaretTypingOverride()
             }
-            if selectedIDs.isEmpty {
+            // V234 (#5b): editierte Box allein selektiert → Typing-State mitführen.
+            if selectedIDs.isEmpty || isEditingOwnBoxSelectionOnly {
                 activeTextFormatting.isBold = activeTypingFormatting.isBold
                 activeTextFormatting.isItalic = activeTypingFormatting.isItalic
                 activeTextFormatting.isUnderline = activeTypingFormatting.isUnderline
@@ -33949,7 +34029,9 @@ extension NotebookView: UITextViewDelegate {
         // V198 (#4a) / V199 (#4a): Same anti-leak gate as `applyBoxWideTextFormattingChange` —
         // selection recolors must never write the tool palette's defaults or the new-text
         // typing state (also not with a live editor open).
-        let hasSelectionContext = !selectedIDs.isEmpty
+        // V234 (#5b): Die editierte Box selbst (allein selektiert) ist kein
+        // Fremd-Kontext — Caret-Farbe muss für ab dann geschriebenen Text gelten.
+        let hasSelectionContext = !selectedIDs.isEmpty && !isEditingOwnBoxSelectionOnly
         if !hasSelectionContext {
             activeTextFormatting.colorHex = hex
             activeTypingFormatting.colorHex = hex
@@ -33974,6 +34056,7 @@ extension NotebookView: UITextViewDelegate {
                 textEditorView.typingAttributes = TextToolPreferences.attributes(
                     for: activeTypingFormatting, scale: scale)
             }
+            noteCaretTypingOverride()
             refreshTextDock()
             selectionBar.setColors(selectedColorsForSelectionBar())
             return
@@ -35616,8 +35699,7 @@ extension NotebookView: UITextViewDelegate {
     }
 
     private func toggleTimerBar(animated: Bool) {
-        // V233 (#6): Timer ist im Handschrift-Tabs deaktiviert (stift-only).
-        guard !isActiveHandwritingTemplateTab else { return }
+        // V234 (#7b): Der Zeitmesser ist im Handschrift-Tabs ausdrücklich erlaubt.
         // V104 (#15): Toggling Timer closes any unrelated open popover/window (e.g. Lasso settings).
         if !(penPanel is TimerSettingsPopoverViewController) {
             dismissAllOpenPopovers(animated: true, restorePreparedTool: false)
@@ -36260,7 +36342,8 @@ extension NotebookView: UITextViewDelegate {
             self.zoomViewState.clamp(aspect: self.zoomAreaAspect,
                                      docHeightNorm: self.zoomDocHeightNorm,
                                      docMinX: boundsX.minX, docMaxX: boundsX.maxX,
-                                     maxWidthNorm: self.zoomMaxPageWidthNorm)
+                                     maxWidthNorm: self.zoomMaxPageWidthNorm,
+                                     minWidthNorm: self.zoomAreaWidthLimits().min)
             self.syncZoomOverviewOverlay()
             self.refreshZoomViewSlice(immediate: false)
         }
@@ -36579,7 +36662,8 @@ extension NotebookView: UITextViewDelegate {
                 let boundsX = zoomDocBoundsX
                 zoomViewState.clamp(aspect: aspect, docHeightNorm: zoomDocHeightNorm,
                                     docMinX: boundsX.minX, docMaxX: boundsX.maxX,
-                                    maxWidthNorm: zoomMaxPageWidthNorm)
+                                    maxWidthNorm: zoomMaxPageWidthNorm,
+                                    minWidthNorm: zoomAreaWidthLimits().min)
                 hasZoomViewBeenActivated = true
             } else {
                 lastZoomViewPageID = nil
@@ -36737,7 +36821,8 @@ extension NotebookView: UITextViewDelegate {
             let boundsX = zoomDocBoundsX
             zoomViewState.clamp(aspect: newAspect, docHeightNorm: zoomDocHeightNorm,
                                 docMinX: boundsX.minX, docMaxX: boundsX.maxX,
-                                maxWidthNorm: zoomMaxPageWidthNorm)
+                                maxWidthNorm: zoomMaxPageWidthNorm,
+                                minWidthNorm: zoomAreaWidthLimits().min)
         }
         zoomOverviewOverlay.frame = bounds
         syncZoomOverviewOverlay()
@@ -36829,7 +36914,8 @@ extension NotebookView: UITextViewDelegate {
         } else {
             zoomViewState.clamp(aspect: aspect, docHeightNorm: zoomDocHeightNorm,
                                 docMinX: boundsX.minX, docMaxX: boundsX.maxX,
-                                maxWidthNorm: zoomMaxPageWidthNorm)
+                                maxWidthNorm: zoomMaxPageWidthNorm,
+                                minWidthNorm: zoomAreaWidthLimits().min)
         }
     }
 
@@ -37009,7 +37095,8 @@ extension NotebookView: UITextViewDelegate {
                             docHeightNorm: zoomDocHeightNorm,
                             docMinX: boundsX.minX,
                             docMaxX: boundsX.maxX,
-                            maxWidthNorm: zoomMaxPageWidthNorm)
+                            maxWidthNorm: zoomMaxPageWidthNorm,
+                            minWidthNorm: zoomAreaWidthLimits().min)
     }
 
     /// V110 (#4b) / V164: When the green zoom box lies wholly or partially outside the visible upper
@@ -37307,9 +37394,38 @@ extension NotebookView: UITextViewDelegate {
     private func zoomAreaWidthLimits() -> (min: CGFloat, max: CGFloat) {
         let span = max(0.2, zoomDocBoundsX.maxX - zoomDocBoundsX.minX)
         let pageCap = zoomMaxPageWidthNorm
-        let maxWidth = min(ZoomViewState.maxBoxWidthNorm * pageCap, span, pageCap,
-                           max(ZoomViewState.minBoxWidthNorm, zoomDocHeightNorm * max(0.25, zoomAreaAspect)))
-        return (min(ZoomViewState.minBoxWidthNorm, maxWidth), maxWidth)
+        // V234 (#4): Die Zoom-Limits im Zoom-Bereich sind EXAKT die des normalen
+        // Sichtbereichs (`effectiveMaximumZoom`/`effectiveMinimumZoom`) — keine
+        // eigenen Konstanten mehr. Die Boxbreite ist invers zum Zoom: Die aktive
+        // Seite wird im Zoom-Bereich `areaW * activeNormW / boxW` Punkte breit
+        // dargestellt, im Haupt-Canvas hat dieselbe Seite bei Zoom z die Breite
+        // `activePagePtW * z`. Gleichsetzen → boxW(z) = areaW*activeNormW/(z*activePagePtW).
+        let areaW = zoomViewPanel.zoomArea.bounds.width > 1
+            ? zoomViewPanel.zoomArea.bounds.width : canvasRect.width
+        let rects = zoomPageDocRects
+        let activeNormW = rects.indices.contains(activePageIndex) ? rects[activePageIndex].width : 1.0
+        let activePagePtW = documentLayout.pageCount > activePageIndex
+            ? documentLayout.localRect(forPage: activePageIndex).width : basePageWidth
+        let derivedMin: CGFloat
+        let derivedMax: CGFloat
+        if areaW > 1, activePagePtW > 1, activeNormW > 0.01 {
+            func boxWidth(forZoom z: CGFloat) -> CGFloat {
+                areaW * activeNormW / max(0.0001, z * activePagePtW)
+            }
+            derivedMin = boxWidth(forZoom: effectiveMaximumZoom)
+            derivedMax = boxWidth(forZoom: effectiveMinimumZoom)
+        } else {
+            derivedMin = ZoomViewState.minBoxWidthNorm
+            derivedMax = .greatestFiniteMagnitude
+        }
+        // Strukturelle Deckel (Box nie breiter als Seite/Span/Höhe) bleiben als
+        // harte Obergrenze bestehen; das abgeleitete Zoom-Out-Limit (aus
+        // `effectiveMinimumZoom`) kann die Box zusätzlich enger begrenzen.
+        let structuralMax = min(ZoomViewState.maxBoxWidthNorm * pageCap, span, pageCap,
+                                max(derivedMin, zoomDocHeightNorm * max(0.25, zoomAreaAspect)))
+        var maxWidth = min(derivedMax, structuralMax)
+        if maxWidth < derivedMin { maxWidth = structuralMax }
+        return (min(derivedMin, maxWidth), maxWidth)
     }
 
     // The zoom ratio is inverse box width. Use the same rubber-band curves as
@@ -37449,7 +37565,8 @@ extension NotebookView: UITextViewDelegate {
                                         width: width, height: height)
         let bx = zoomDocBoundsX
         targetState.clamp(aspect: zoomAreaAspect, docHeightNorm: zoomDocHeightNorm,
-                          docMinX: bx.minX, docMaxX: bx.maxX)
+                          docMinX: bx.minX, docMaxX: bx.maxX,
+                          minWidthNorm: limits.min)
         zoomAreaSettleTarget = targetState.zoomRectDoc
         func resistedVelocity(_ v: CGFloat, rawValue: CGFloat, lower: CGFloat,
                               upper: CGFloat, dimension: CGFloat) -> CGFloat {
@@ -37489,7 +37606,8 @@ extension NotebookView: UITextViewDelegate {
         var legal = zoomViewState
         let bx = zoomDocBoundsX
         legal.clamp(aspect: zoomAreaAspect, docHeightNorm: zoomDocHeightNorm,
-                    docMinX: bx.minX, docMaxX: bx.maxX)
+                    docMinX: bx.minX, docMaxX: bx.maxX,
+                    minWidthNorm: zoomAreaWidthLimits().min)
         let rect = zoomViewState.zoomRectDoc
         let out = abs(rect.minX - legal.zoomRectDoc.minX) > 0.00001 ||
             abs(rect.minY - legal.zoomRectDoc.minY) > 0.00001 ||
@@ -37530,7 +37648,8 @@ extension NotebookView: UITextViewDelegate {
         var legal = zoomViewState
         legal.zoomRectDoc = rect
         legal.clamp(aspect: zoomAreaAspect, docHeightNorm: zoomDocHeightNorm,
-                    docMinX: bx.minX, docMaxX: bx.maxX)
+                    docMinX: bx.minX, docMaxX: bx.maxX,
+                    minWidthNorm: zoomAreaWidthLimits().min)
         let decay = CGFloat(pow(0.9965, Double(dt) * 1000))
         let k = CGFloat(-1000 * log(0.9965))
         if abs(rect.minX - legal.zoomRectDoc.minX) > 0.000001 {
@@ -37561,7 +37680,8 @@ extension NotebookView: UITextViewDelegate {
             zoomViewState.zoomRectDoc = rect
             zoomViewState.clamp(aspect: zoomAreaAspect, docHeightNorm: zoomDocHeightNorm,
                                 docMinX: bx.minX, docMaxX: bx.maxX,
-                                maxWidthNorm: zoomMaxPageWidthNorm)
+                                maxWidthNorm: zoomMaxPageWidthNorm,
+                                minWidthNorm: zoomAreaWidthLimits().min)
             stopZoomAreaSettle()
         } else { zoomViewState.zoomRectDoc = rect }
         syncZoomOverviewOverlay()
@@ -38827,6 +38947,7 @@ extension NotebookView: UITextViewDelegate {
         editingTextWasNewlyCreated = newlyCreated
         activeTextFormatting = data.formatting
         activeTypingFormatting = data.formatting
+        caretTypingOverride = nil
         // V186 (#5): Opening an existing text box must NOT overwrite Text Tool defaults.
 
         // Enter Mode 1 ("Text bearbeiten"): solid frame + Selection Bar, no handles/rotation.
@@ -39037,6 +39158,7 @@ extension NotebookView: UITextViewDelegate {
         editingTextBeforeStrokes = nil
         editingTextWasNewlyCreated = false
         textEditorIsAutoGrowing = false
+        caretTypingOverride = nil
         textEditorView.resignFirstResponder()
         textEditorContainer.isHidden = true
         textEditorContainer.transform = .identity
@@ -39376,18 +39498,28 @@ extension NotebookView: UITextViewDelegate {
         }
         let totalLen = (data.text as NSString).length
         if sel.length == 0 {
-            // Sync active typing formatting from the character immediately preceding the caret.
-            var nextTyping = data.formatting
-            if totalLen > 0 {
-                let probeLoc = max(0, min(totalLen - 1, sel.location > 0 ? sel.location - 1 : 0))
-                let probeRange = NSRange(location: probeLoc, length: 1)
-                let flags = data.effectiveFlags(in: probeRange)
-                nextTyping.isBold = flags.bold ?? data.formatting.isBold
-                nextTyping.isItalic = flags.italic ?? data.formatting.isItalic
-                nextTyping.isUnderline = flags.underline ?? data.formatting.isUnderline
-                nextTyping.isStrikethrough = flags.strikethrough ?? data.formatting.isStrikethrough
-                if let c = data.colorHexes(in: probeRange).first {
-                    nextTyping.colorHex = c
+            // V234 (#5b): Frisch explizit gewählte Caret-Formatierung (Dock) hat
+            // Vorrang, solange der Caret am selben Ort steht — sonst würde das
+            // Zurücktippen in den Editor die Wahl aus dem vorherigen Zeichen
+            // zurücksetzen. Bei Ortswechsel gilt wieder die Ableitung unten.
+            var nextTyping: TextFormatting
+            if let ov = caretTypingOverride, ov.location == sel.location {
+                nextTyping = ov.formatting
+            } else {
+                caretTypingOverride = nil
+                // Sync active typing formatting from the character immediately preceding the caret.
+                nextTyping = data.formatting
+                if totalLen > 0 {
+                    let probeLoc = max(0, min(totalLen - 1, sel.location > 0 ? sel.location - 1 : 0))
+                    let probeRange = NSRange(location: probeLoc, length: 1)
+                    let flags = data.effectiveFlags(in: probeRange)
+                    nextTyping.isBold = flags.bold ?? data.formatting.isBold
+                    nextTyping.isItalic = flags.italic ?? data.formatting.isItalic
+                    nextTyping.isUnderline = flags.underline ?? data.formatting.isUnderline
+                    nextTyping.isStrikethrough = flags.strikethrough ?? data.formatting.isStrikethrough
+                    if let c = data.colorHexes(in: probeRange).first {
+                        nextTyping.colorHex = c
+                    }
                 }
             }
             activeTypingFormatting = nextTyping
@@ -41080,15 +41212,40 @@ extension NotebookView: UITextViewDelegate {
         // V226 (#5): Ab jetzt repräsentiert der Arbeits-Viewport DIESEN Tab —
         // erst danach darf `saveActiveBar1TabState` den Zustand speichern.
         appliedViewportTabID = item.id
-        // V233 (#6): Handschrift-Tabs sind stift-only — das Werkzeug wird hart auf
-        // den Fineliner gezwungen (alle anderen Tools/Overlays sind abgeriegelt).
+        // V234 (#7b): Handschrift-Tabs — nur verbotene Werkzeuge werden auf den
+        // Fineliner zurückgesetzt (Lasso/Haupt-Stifte/Radierer bleiben erlaubt).
         if item.isHandwritingTemplateTab {
             forceHandwritingPenTool()
         }
+        // V234 (#7a): Gesperrte Chrome-Elemente im Handschrift-Tabs transluzent
+        // darstellen (in normalen Tabs wieder volle Deckkraft).
+        updateHandwritingChrome()
+    }
+
+    /// V234 (#7a): Chrome-Zustand im Handschrift-Tabs — gesperrte Elemente
+    /// (Seitenleiste, Suche, Seite hinzufügen, Teilen, Lineal, Zoomansicht,
+    /// alle Prepared-Tools, Tape/Draw Shape im Stift-Dock) sind transluzent
+    /// (Alpha 0,4 — über die Hälfte transparent, aber sichtbar) und nicht
+    /// interaktiv, damit sie beim Tippen auch keinerlei Animation auslösen.
+    /// Erlaubt bleiben: Lasso/Stift/Radierer, die Haupt-Stifte, der
+    /// Zeitmesser, die Weltkugel, der Lesen-Modus und das „Mehr“-Fenster.
+    private func updateHandwritingChrome() {
+        let hw = isActiveHandwritingTemplateTab
+        func setDimmed(_ view: UIView, dimmed: Bool) {
+            view.alpha = dimmed ? 0.4 : 1.0
+            view.isUserInteractionEnabled = !dimmed
+        }
+        if bar2Left.indices.contains(0) { setDimmed(bar2Left[0], dimmed: hw) }
+        if bar2Left.indices.contains(1) { setDimmed(bar2Left[1], dimmed: hw) }
+        if bar2Right.indices.contains(0) { setDimmed(bar2Right[0], dimmed: hw) }
+        if bar2Right.indices.contains(1) { setDimmed(bar2Right[1], dimmed: hw) }
+        for (_, button) in preparedButtons { setDimmed(button, dimmed: hw) }
+        for (kind, button) in bar2UtilityButtons where kind != .timer { setDimmed(button, dimmed: hw) }
+        penDock.restrictedFamilies = hw ? [.tape, .shape] : []
     }
 
     /// V233 (#6): Erzeugt einen NICHT gespeicherten Handschrift-Sondertabs ganz
-    /// rechts (eine Übungsseite mit Karoraster + Zeichenfeldern, nur Stift) und
+    /// rechts (eine Querformat-Übungsseite mit Buchstaben-Raster) und
     /// wechselt sofort zu ihm. Aufruf aus beiden Settings-Hosts (Editor + Home).
     /// Die `documentID` ist eine Zufalls-UUID ohne Store-Dokument — sämtliche
     /// Persistenz-/Sync-Pfade sind für diesen Tab per Guard deaktiviert.
@@ -41101,6 +41258,11 @@ extension NotebookView: UITextViewDelegate {
         let name = DocumentLibraryStore.shared.sanitizeName(rawName)
         var descriptor = PageTemplateDescriptor.defaultBlankA5
         descriptor.pattern = .handwritingPractice
+        // V234 (#7c): Das Übungsblatt ist ein Querformat-Tutorial (A5 quer:
+        // Titel + Anweisung oben, Buchstaben-Raster darunter).
+        descriptor.orientation = .landscape
+        descriptor.widthMillimeters = 210
+        descriptor.heightMillimeters = 148
         let practicePage = NotebookPage.make(from: descriptor)
         var item = Bar1TabItem(
             id: UUID(),
@@ -41120,12 +41282,13 @@ extension NotebookView: UITextViewDelegate {
         switchBar1Tab(to: item.id)
     }
 
-    /// V233 (#6): Im Handschrift-Tabs zählt AUSSCHLIESSLICH der Stift — alle
-    /// anderen Werkzeuge/Overlays werden hart auf den Fineliner zurückgesetzt.
+    /// V234 (#7b): Im Handschrift-Tabs sind Lasso, Haupt-Stifte, Radiergummi und
+    /// der Zeitmesser erlaubt — nur verbotene Werkzeuge (Tape/Draw Shape/
+    /// PreparedTools) werden beim Betreten auf den Fineliner zurückgesetzt.
+    /// Die Zeitmesser-Sichtbarkeit bleibt unangetastet (kein Persistenz-Eingriff).
     private func forceHandwritingPenTool() {
         hideSqueezeRing()
-        if isTimerBarVisible { setTimerBarVisible(false, animated: false) }
-        if preparedTool != nil || tool != .fineliner {
+        if preparedTool != nil || !Self.handwritingAllowedTools.contains(tool) {
             select(.fineliner, from: nil, pencilGesture: false)
         }
         if openPopover != nil { closePopover(animated: false) }
@@ -41520,52 +41683,152 @@ extension NotebookView: UITextViewDelegate {
         presentNotebookAlert(alert)
     }
 
-    /// V233 (#6): Entfernt einen Handschrift-Tabs OHNE jede Store-Berdrahtung
-    /// (kein `updateLastClosedPageIndex`, kein `removeOpenTab`, kein Autosave).
+    /// V234 (#7f): Schließt einen Handschrift-Tabs mit DERSELBEN Animation wie
+    /// normale Tabs (Fade + Scale der geschlossenen Ansicht, dann Spring-Slide
+    /// der übrigen Tabs) — aber komplett ohne Store-Verdrahtung (kein
+    /// `updateLastClosedPageIndex`, kein `removeOpenTab`, kein Autosave).
     private func closeHandwritingTemplateTab(_ tabID: UUID) {
         guard let idx = bar1Tabs.firstIndex(where: { $0.id == tabID }),
               bar1Tabs[idx].isHandwritingTemplateTab else { return }
         let wasActive = (tabID == activeBar1TabID)
         bar1Tabs.remove(at: idx)
-        rebuildBar1TabViews()
-        persistTabSessionToStore(broadcast: true, immediate: true)
-        if wasActive {
-            if bar1Tabs.isEmpty {
-                onAllTabsClosed?()
+        let closing = bar1TabViews[idx]
+        bar1TabViews.remove(at: idx)
+        let dividerIdx = idx == 0 ? 0 : idx - 1
+        if bar1TabDividers.indices.contains(dividerIdx) {
+            bar1TabDividers.remove(at: dividerIdx).removeFromSuperview()
+        }
+
+        // Layout wie in `closeBar1Tab` während der Fade-Animation verriegeln.
+        bar1TabLayoutHold = true
+        closing.isUserInteractionEnabled = false
+
+        let isClosingLastTab = bar1Tabs.isEmpty
+        var lazyTargetID: UUID? = nil
+
+        if !isClosingLastTab && wasActive {
+            let newIdx = min(idx, bar1Tabs.count - 1)
+            let target = bar1Tabs[newIdx]
+            if target.hasLoadedPages && !target.pages.isEmpty {
+                activeBar1TabID = target.id
+                UIView.performWithoutAnimation {
+                    isApplyingTabRestore = true
+                    pagesSidebar.restoreSearchState(query: target.searchSidebarQuery)
+                    restoreBar1TabSidebarState(target.sidebarVisible, search: target.searchSidebarVisible)
+                    applyBar1TabState(target)
+                    restoreBar1TabToolOverlays(from: target)
+                    isApplyingTabRestore = false
+                }
             } else {
-                let neighborIdx = min(idx, bar1Tabs.count - 1)
-                switchBar1Tab(to: bar1Tabs[neighborIdx].id)
+                // Lazy-Nachbar: der Wechsel läuft nach der Fade-Animation über
+                // den normalen `switchBar1Tab` (inkl. Lade-Blocker).
+                lazyTargetID = target.id
             }
-        } else {
-            let upperHeight = upperGreenBaseHeight + resolvedStatusInset()
-            layoutBar1Tabs(tabHeight: min(34, max(26, upperHeight - 4)))
+        }
+
+        persistTabSessionToStore(broadcast: true, immediate: true)
+
+        for v in bar1TabViews {
+            v.isActive = (v.itemID == activeBar1TabID)
+            v.showsCloseButton = true
+        }
+        let upperHeight = upperGreenBaseHeight + resolvedStatusInset()
+        let tabH: CGFloat = min(34, max(26, upperHeight - 4))
+
+        // Gleiche Schließ-Animation wie normale Tabs: Fade + dezente Skalierung,
+        // dann Spring-Slide der verbleibenden Tabs.
+        UIView.animate(withDuration: 0.22, delay: 0,
+                       options: [.curveEaseInOut, .allowUserInteraction]) {
+            closing.alpha = 0
+            closing.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+        } completion: { _ in
+            closing.removeFromSuperview()
+            self.bar1TabLayoutHold = false
+            if isClosingLastTab {
+                self.onAllTabsClosed?()
+                return
+            }
+            UIView.animate(withDuration: 0.30, delay: 0,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction]) {
+                self.layoutBar1Tabs(tabHeight: tabH)
+                if let activeView = self.bar1TabViews.first(where: { $0.itemID == self.activeBar1TabID }) {
+                    self.bar1TabsScrollView.scrollRectToVisible(activeView.frame.insetBy(dx: -16, dy: 0), animated: false)
+                }
+            }
+            if let tID = lazyTargetID {
+                self.switchBar1Tab(to: tID)
+            }
         }
     }
 
-    /// V233 (#6): Reduziertes Tab-Menü für Handschrift-Tabs — kein Store-Rename und
-    /// kein „In neuem Fenster öffnen“ (das Dokument existiert im Store nicht).
-    private func presentHandwritingTabMenu(for tabID: UUID, from sourceView: UIView) {
-        guard let idx = bar1Tabs.firstIndex(where: { $0.id == tabID }),
-              bar1Tabs[idx].isHandwritingTemplateTab else { return }
-        let alert = UIAlertController(
-            title: bar1Tabs[idx].title,
-            message: "Handschrift — wird nicht gespeichert.",
-            preferredStyle: .actionSheet)
-        alert.addAction(UIAlertAction(title: "Umbenennen", style: .default) { [weak self] _ in
-            self?.presentHandwritingRenameAlert(for: tabID)
-        })
-        if bar1Tabs.count > 1 {
-            alert.addAction(UIAlertAction(title: "Andere Tabs schließen", style: .default) { [weak self] _ in
-                self?.closeOtherBar1Tabs(keeping: tabID)
-            })
+    /// V234 (#7e): „Handschrift fertig stellen“ — Glyphen aus den Schreibfeldern
+    /// des Übungsblatts extrahieren (ein Strich gehört zum Feld, in dem sein
+    /// Mittelpunkt liegt), im `HandwritingFontStore` persistieren (die Samples
+    /// werden zell-relativ gespeichert) und den Sondertabs mit der normalen
+    /// Schließ-Animation entfernen. Leere Blätter werden abgewiesen, teil-
+    /// gefüllte nur nach Rückfrage fertiggestellt.
+    private func finishHandwritingTemplateTab() {
+        guard isActiveHandwritingTemplateTab,
+              let tabIdx = bar1Tabs.firstIndex(where: { $0.id == activeBar1TabID }) else { return }
+        let tabTitle = bar1Tabs[tabIdx].title
+        let tabID = activeBar1TabID
+        let tpl = page.template
+        let layout = PageTemplateRenderer.handwritingPracticeLayout(
+            widthMM: CGFloat(tpl.widthMillimeters), heightMM: CGFloat(tpl.heightMillimeters))
+        let wMM = max(1, CGFloat(tpl.widthMillimeters))
+
+        var glyphs: [StoredHandwritingGlyph] = []
+        for (index, ch) in PageTemplateRenderer.handwritingPracticeCharacters.enumerated()
+        where layout.cellRectsMM.indices.contains(index) {
+            let cellMM = layout.cellRectsMM[index]
+            // Vom mm-Raster in den seiten-normalisierten Raum (x/y in Breiten-Einheiten).
+            let cell = CGRect(x: cellMM.minX / wMM, y: cellMM.minY / wMM,
+                              width: cellMM.width / wMM, height: cellMM.height / wMM)
+            var strokes: [InkStroke] = []
+            for stroke in page.strokes
+            where !stroke.isText && !stroke.isImage && !stroke.isNote && stroke.noteParent == nil {
+                guard let bounds = SelectionGeometry.bounds(of: [stroke], visualTextBounds: false) else { continue }
+                guard cell.contains(CGPoint(x: bounds.midX, y: bounds.midY)) else { continue }
+                var copy = stroke
+                copy.samples = stroke.samples.map { sample in
+                    var rel = sample
+                    rel.x = (sample.x - Double(cell.minX)) / Double(max(0.0001, cell.width))
+                    rel.y = (sample.y - Double(cell.minY)) / Double(max(0.0001, cell.width))
+                    return rel
+                }
+                strokes.append(copy)
+            }
+            glyphs.append(StoredHandwritingGlyph(character: String(ch), strokes: strokes))
         }
-        alert.addAction(UIAlertAction(title: "Handschrift verwerfen", style: .destructive) { [weak self] _ in
-            self?.presentHandwritingDiscardConfirmation(for: tabID)
-        })
-        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
-        alert.popoverPresentationController?.sourceView = sourceView
-        alert.popoverPresentationController?.sourceRect = sourceView.bounds
-        presentNotebookAlert(alert)
+        let filled = glyphs.filter { !$0.strokes.isEmpty }.count
+        let total = glyphs.count
+        guard filled > 0 else {
+            let alert = UIAlertController(
+                title: "Handschrift fertig stellen",
+                message: "Es wurden noch keine Buchstaben in die Felder geschrieben. Zeichne zuerst deine Buchstaben ein.",
+                preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Okay", style: .default))
+            presentNotebookAlert(alert)
+            return
+        }
+        let proceed = { [weak self] in
+            guard let self else { return }
+            HandwritingFontStore.shared.add(name: tabTitle, glyphs: glyphs.filter { !$0.strokes.isEmpty })
+            self.closeHandwritingTemplateTab(tabID)
+            self.showNotice("„\(tabTitle)“ gespeichert")
+        }
+        if filled < total {
+            let alert = UIAlertController(
+                title: "Handschrift fertig stellen",
+                message: "Erst \(filled) von \(total) Buchstaben wurden geschrieben. Trotzdem fertig stellen?",
+                preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+            alert.addAction(UIAlertAction(title: "Fertig stellen", style: .default) { _ in proceed() })
+            presentNotebookAlert(alert)
+        } else {
+            proceed()
+        }
     }
 
     /// V233 (#6): Umbenennen nur lokal (Tab-Titel + Ansicht) — kein Store-Schreibzugriff.
@@ -41597,12 +41860,11 @@ extension NotebookView: UITextViewDelegate {
 
     private func presentBar1TabMenu(for tabID: UUID, from sourceView: UIView) {
         guard let idx = bar1Tabs.firstIndex(where: { $0.id == tabID }) else { return }
-        // V233 (#6): Handschrift-Tabs haben kein Store-Dokument — reduziertes Menü
-        // statt des normalen Tab-Menüs (Store-Rename/Fenster-Öffnen sind sinnlos).
-        if bar1Tabs[idx].isHandwritingTemplateTab {
-            presentHandwritingTabMenu(for: tabID, from: sourceView)
-            return
-        }
+        // V234 (#7d): Der Tab-Pfeil zeigt für JEDEN Tab das normale Auswahl-Menü —
+        // keine Sonder-Auswahl mehr für Handschrift-Tabs. Unterschiede nur in den
+        // Aktionen: kein Store-Rename und kein „In neuem Fenster öffnen“ (der
+        // Sondertabs hat kein Store-Dokument; die Zeile wird ausgeblendet).
+        let isHandwriting = bar1Tabs[idx].isHandwritingTemplateTab
         if penPanel is Bar1TabMenuPopoverViewController, penSource === sourceView {
             closePenPanel(animated: true)
             return
@@ -41611,7 +41873,8 @@ extension NotebookView: UITextViewDelegate {
         closePopover(animated: false)
         closeArrowheadBar(animated: false)
         let panel = Bar1TabMenuPopoverViewController(tabTitle: bar1Tabs[idx].title,
-                                                     closeOthersEnabled: bar1Tabs.count > 1)
+                                                     closeOthersEnabled: bar1Tabs.count > 1,
+                                                     showsOpenInNewWindow: !isHandwriting)
         panel.onFeedback = { [weak self] v, pencil in
             self?.interactionFeedback(v, pencil: pencil)
         }
@@ -41621,7 +41884,8 @@ extension NotebookView: UITextViewDelegate {
         // V203 (#5d): "In neuem Fenster öffnen" opens a real iPadOS window with this tab's document.
         panel.onOpenInNewWindow = { [weak self] in
             guard let self,
-                  let targetIdx = self.bar1Tabs.firstIndex(where: { $0.id == tabID }) else { return }
+                  let targetIdx = self.bar1Tabs.firstIndex(where: { $0.id == tabID }),
+                  !self.bar1Tabs[targetIdx].isHandwritingTemplateTab else { return }
             _ = OpenInNewWindow.request(documentID: self.bar1Tabs[targetIdx].documentID)
         }
         panel.onLiveTitleChange = { [weak self] newTitle in
@@ -41632,6 +41896,9 @@ extension NotebookView: UITextViewDelegate {
             if self.bar1TabViews.indices.contains(targetIdx) {
                 self.bar1TabViews[targetIdx].setTitle(clean)
             }
+            // V234 (#7d): Store-Rename nur für echte Dokumente — Handschrift-Tabs
+            // sind nicht gespeichert (rein lokaler Titel).
+            guard !self.bar1Tabs[targetIdx].isHandwritingTemplateTab else { return }
             DocumentLibraryStore.shared.renameDocument(
                 id: self.bar1Tabs[targetIdx].documentID,
                 to: clean,
