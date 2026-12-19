@@ -19,6 +19,10 @@ struct StoredHandwriting: Codable, Equatable, Identifiable {
     var name: String
     var createdAt: Date
     var glyphs: [StoredHandwritingGlyph]
+    /// V235 (#3e/g): Verknüpftes Store-Dokument des Übungsblatts (echtes
+    /// Dokument statt flüchtigem Sondertabs) — „Bearbeiten“ öffnet es als
+    /// oberen Tab. Ältere Einträge ohne Verknüpfung bleiben lesbar (nil).
+    var documentID: UUID? = nil
 
     var filledGlyphCount: Int { glyphs.filter { !$0.strokes.isEmpty }.count }
 }
@@ -41,8 +45,9 @@ final class HandwritingFontStore {
     }
 
     @discardableResult
-    func add(name: String, glyphs: [StoredHandwritingGlyph]) -> StoredHandwriting {
-        let entry = StoredHandwriting(id: UUID(), name: name, createdAt: Date(), glyphs: glyphs)
+    func add(name: String, glyphs: [StoredHandwritingGlyph], documentID: UUID? = nil) -> StoredHandwriting {
+        let entry = StoredHandwriting(id: UUID(), name: name, createdAt: Date(),
+                                      glyphs: glyphs, documentID: documentID)
         handwritings.insert(entry, at: 0)
         save()
         return entry
@@ -51,6 +56,26 @@ final class HandwritingFontStore {
     func delete(id: UUID) {
         handwritings.removeAll { $0.id == id }
         save()
+    }
+
+    /// V235 (#3g): Handschrift umbenennen (Settings-Liste).
+    func rename(id: UUID, to newName: String) {
+        guard let idx = handwritings.firstIndex(where: { $0.id == id }) else { return }
+        handwritings[idx].name = newName
+        save()
+    }
+
+    /// V235 (#3g): Reihenfolge in der Settings-Liste per Drag & Drop ändern.
+    func move(from source: Int, to destination: Int) {
+        guard handwritings.indices.contains(source),
+              handwritings.indices.contains(destination), source != destination else { return }
+        let item = handwritings.remove(at: source)
+        handwritings.insert(item, at: destination)
+        save()
+    }
+
+    func handwriting(forDocumentID documentID: UUID) -> StoredHandwriting? {
+        handwritings.first(where: { $0.documentID == documentID })
     }
 
     private func load() {

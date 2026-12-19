@@ -156,6 +156,9 @@ struct PersistedBar1Tab: Codable, Equatable {
     var rulerAngle: CGFloat
     var zoomViewActive: Bool
     var zoomRectDoc: CGRect?
+    /// V235 (#3e): Handschrift-Übungsdokument — der Tab bleibt nach einem
+    /// Neustart als solcher erhalten (eingeschränkte Werkzeuge/Chrome).
+    var isHandwritingTemplateTab: Bool = false
 
     init(id: UUID = UUID(),
          documentID: UUID,
@@ -173,7 +176,8 @@ struct PersistedBar1Tab: Codable, Equatable {
          rulerCenterNormY: CGFloat = 0.5,
          rulerAngle: CGFloat = 0,
          zoomViewActive: Bool = false,
-         zoomRectDoc: CGRect? = nil) {
+         zoomRectDoc: CGRect? = nil,
+         isHandwritingTemplateTab: Bool = false) {
         self.id = id
         self.documentID = documentID
         self.title = title
@@ -191,6 +195,7 @@ struct PersistedBar1Tab: Codable, Equatable {
         self.rulerAngle = rulerAngle
         self.zoomViewActive = zoomViewActive
         self.zoomRectDoc = zoomRectDoc
+        self.isHandwritingTemplateTab = isHandwritingTemplateTab
     }
 
     /// V215 (#10): Abwärtskompatibles Decoding — ältere Tab-Dateien kennen
@@ -199,7 +204,7 @@ struct PersistedBar1Tab: Codable, Equatable {
         case id, documentID, title, activePageIndex, zoomScale, contentOffsetX,
              contentOffsetY, hasCustomViewport, sidebarVisible, searchSidebarVisible, searchSidebarQuery,
              rulerVisible, rulerCenterNormX, rulerCenterNormY, rulerAngle,
-             zoomViewActive, zoomRectDoc
+             zoomViewActive, zoomRectDoc, isHandwritingTemplateTab
     }
 
     init(from decoder: Decoder) throws {
@@ -226,7 +231,9 @@ struct PersistedBar1Tab: Codable, Equatable {
             rulerCenterNormY: try c.decodeIfPresent(CGFloat.self, forKey: .rulerCenterNormY) ?? 0.5,
             rulerAngle: try c.decodeIfPresent(CGFloat.self, forKey: .rulerAngle) ?? 0,
             zoomViewActive: try c.decodeIfPresent(Bool.self, forKey: .zoomViewActive) ?? false,
-            zoomRectDoc: try c.decodeIfPresent(CGRect.self, forKey: .zoomRectDoc)
+            zoomRectDoc: try c.decodeIfPresent(CGRect.self, forKey: .zoomRectDoc),
+            // V235 (#3e): Ältere Sitzungen kennen das Flag noch nicht.
+            isHandwritingTemplateTab: try c.decodeIfPresent(Bool.self, forKey: .isHandwritingTemplateTab) ?? false
         )
     }
 }

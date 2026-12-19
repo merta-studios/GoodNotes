@@ -7,6 +7,9 @@ import UIKit
 /// umbrechen immer mehrzeilig).
 final class ChatSelectableTextView: UITextView, UITextViewDelegate {
     var onOpenLink: ((URL) -> Void)?
+    /// V235 (#1): Long-Press auf dieser Nachricht → Host aktiviert den
+    /// Gesamt-Auswahlmodus und markiert den Text dieser View komplett.
+    var onLongPressSelectAll: ((ChatSelectableTextView) -> Void)?
     // V234 (#3d): Die Auswahl bleibt immer IN dieser TextView (In-Place-
     // Markierung wie in anderen KI-Apps) — kein Umschalten auf eine
     // Gesamt-Transkript-Ansicht mehr. Deshalb kein onSelectionChange-Hook.
@@ -28,7 +31,11 @@ final class ChatSelectableTextView: UITextView, UITextViewDelegate {
 
     private func configureSelectable() {
         isEditable = false
-        isSelectable = true
+        // V235 (#1): Standardmäßig NICHT selektierbar — sonst stört die
+        // System-Textauswahl das Scrollen. Erst der Long-Press schaltet den
+        // Gesamt-Auswahlmodus ein (Host setzt `isSelectable = true` und
+        // markiert diese View komplett; „Fertig“ beendet den Modus wieder).
+        isSelectable = false
         isScrollEnabled = false
         backgroundColor = .clear
         textContainerInset = .zero
@@ -38,6 +45,16 @@ final class ChatSelectableTextView: UITextView, UITextViewDelegate {
         adjustsFontForContentSizeCategory = false
         // V228 (#5d): KEIN `.staticText`-Trait — der behinderte die
         // Textauswahl-Gesten (Markieren/Kopieren) spürbar.
+        let press = UILongPressGestureRecognizer(target: self,
+                                                 action: #selector(handleSelectAllLongPress(_:)))
+        press.minimumPressDuration = 0.35
+        press.cancelsTouchesInView = false
+        addGestureRecognizer(press)
+    }
+
+    @objc private func handleSelectAllLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began else { return }
+        onLongPressSelectAll?(self)
     }
 
     // V227: Moderne UITextItem-API (iOS 17+) statt des deprecated
@@ -386,6 +403,9 @@ enum MathTypesetter {
 /// natürliche Breite; nur wenn sie zusammen breiter als der Chat sind, wird
 /// seitlich gescrollt (vertikal bleibt der Chat-Scroll verantwortlich).
 final class MarkdownTableView: UIScrollView {
+    /// V235 (#1): Long-Press auf der Tabelle → Host aktiviert den
+    /// Gesamt-Auswahlmodus (alle Zellen werden markiert).
+    var onLongPressSelectAll: ((MarkdownTableView) -> Void)?
     private var cellLabels: [ChatSelectableTextView] = []
     private var colWidths: [CGFloat] = []
     private var rowHeights: [CGFloat] = []
@@ -402,15 +422,24 @@ final class MarkdownTableView: UIScrollView {
         super.init(frame: .zero)
         backgroundColor = UIColor.white.withAlphaComponent(0.05)
         layer.cornerRadius = 8
-        layer.borderWidth = 1
+        // V235 (#1): Schmalerer Rahmen (0,6 pt) — die Gitterlinien innen
+        // tragen jetzt die Struktur.
+        layer.borderWidth = 0.6
         layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
         clipsToBounds = true
         showsHorizontalScrollIndicator = true
         showsVerticalScrollIndicator = false
         alwaysBounceHorizontal = true
         bounces = true
+        // V235 (#1): Long-Press muss sofort greifen (kein Touch-Verzögern).
+        delaysContentTouches = false
         contentInsetAdjustmentBehavior = .never
         decelerationRate = .fast
+        let press = UILongPressGestureRecognizer(target: self,
+                                                 action: #selector(handleSelectAllLongPress(_:)))
+        press.minimumPressDuration = 0.35
+        press.cancelsTouchesInView = false
+        addGestureRecognizer(press)
         let cols = headers.count
         for (ri, row) in ([headers] + rows).enumerated() {
             // IMMER `cols` Zellen pro Zeile (unvollständige Zeilen mit "" auffüllen)
@@ -421,9 +450,41 @@ final class MarkdownTableView: UIScrollView {
                     ? UIFont.boldSystemFont(ofSize: fontSize)
                     : UIFont.systemFont(ofSize: fontSize)
                 l.textColor = .white
+                // V235 (#1): Kopfzeile mit leichtem Hintergrund abgesetzt.
+                l.backgroundColor = ri == 0
+                    ? UIColor.white.withAlphaComponent(0.10)
+                    : .clear
                 l.attributedText = ci < row.count ? row[ci] : NSAttributedString(string: "")
                 addSubview(l)
                 cellLabels.append(l)
+            }
+        }
+    }
+
+    @objc private func handleSelectAllLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began else { return }
+        onLongPressSelectAll?(self)
+    }
+
+    /// V235 (#1): Gesamter Tabellentext (Zellen mit „ | “, Zeilen mit
+    /// Zeilenumbruch) für die Zwischenablage im Auswahlmodus.
+    func allTextForCopy() -> String {
+        ([headers] + rows).map { row in
+            row.map { $0.string }.joined(separator: " | ")
+        }.joined(separator: "\n")
+    }
+
+    /// V235 (#1): Auswahl-Hervorhebung aller Zellen (Gesamt-Auswahlmodus).
+    /// Kopfzellen behalten ihre Basis-Tönung darunter.
+    func setSelectionHighlighted(_ highlighted: Bool) {
+        let cols = headers.count
+        for (idx, label) in cellLabels.enumerated() {
+            if highlighted {
+                label.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.28)
+            } else {
+                label.backgroundColor = (idx < cols)
+                    ? UIColor.white.withAlphaComponent(0.10)
+                    : .clear
             }
         }
     }
@@ -440,13 +501,14 @@ final class MarkdownTableView: UIScrollView {
         let cols = headers.count
         guard cols > 0 else { return 0 }
         let allRows = [headers] + rows
-        let hPad: CGFloat = 8
-        let vPad: CGFloat = 5
-        let border: CGFloat = 1
+        // V235 (#1): Einheitliches großzügiges Zell-Padding.
+        let hPad: CGFloat = 12
+        let vPad: CGFloat = 8
+        let border: CGFloat = 0.6
 
         // Natürliche Spaltenbreiten (einzeilig gemessen, inkl. Mathe-Attachments)
         // je Spalte.
-        let minColW: CGFloat = 44
+        let minColW: CGFloat = 56
         var natural: [CGFloat] = Array(repeating: minColW, count: cols)
         for row in allRows {
             for ci in 0..<cols {
@@ -485,7 +547,8 @@ final class MarkdownTableView: UIScrollView {
                     context: nil)
                 h = max(h, ceil(sz.height) + vPad * 2)
             }
-            rowHeights.append(max(22, h))
+            // V235 (#1): Mindest-Zeilenhöhe ~34 pt.
+            rowHeights.append(max(34, h))
         }
 
         var y: CGFloat = border
@@ -501,17 +564,32 @@ final class MarkdownTableView: UIScrollView {
                 x += colWidths[ci]
             }
             y += rowHeights[ri]
-            if ri == 0 {
-                // Haarlinie unter dem Header (über die volle Tabellenbreite).
-                let div = viewWithTag(999) ?? {
-                    let v = UIView()
-                    v.tag = 999
-                    v.backgroundColor = UIColor.white.withAlphaComponent(0.28)
-                    addSubview(v)
-                    return v
-                }()
-                div.frame = CGRect(x: 0, y: y - 0.5, width: contentW, height: 0.8)
-            }
+        }
+        // V235 (#1): Feines Gitter — 0,6-pt-Linien (weiß 16 %) zwischen allen
+        // Spalten und Zeilen (die Linie unter dem Header bleibt kräftiger).
+        let gridColor = UIColor.white.withAlphaComponent(0.16)
+        func gridLine(tag: Int) -> UIView {
+            if let existing = viewWithTag(tag) { return existing }
+            let v = UIView()
+            v.tag = tag
+            v.backgroundColor = gridColor
+            v.isUserInteractionEnabled = false
+            addSubview(v)
+            return v
+        }
+        let totalHPreGrid = y + border
+        var gx: CGFloat = border
+        for ci in 0..<max(0, cols - 1) {
+            gx += colWidths[ci]
+            let v = gridLine(tag: 1000 + ci)
+            v.frame = CGRect(x: gx - 0.3, y: border, width: 0.6, height: max(0, totalHPreGrid - border * 2))
+        }
+        var gy: CGFloat = border
+        for ri in 0..<max(0, allRows.count - 1) {
+            gy += rowHeights[ri]
+            let v = gridLine(tag: 2000 + ri)
+            if ri == 0 { v.backgroundColor = UIColor.white.withAlphaComponent(0.28) }
+            v.frame = CGRect(x: border, y: gy - 0.3, width: max(0, contentW - border * 2), height: 0.6)
         }
         let totalH = y + border
         contentSize = CGSize(width: contentW, height: totalH)
@@ -548,6 +626,13 @@ final class MarkdownMessageView: UIView {
         didSet { propagateLinkHandler() }
     }
 
+    /// V235 (#1): Long-Press auf einem Block → Host (Weltkugel) aktiviert den
+    /// Gesamt-Auswahlmodus und markiert den angetippten Block komplett.
+    /// `anchor` ist die `ChatSelectableTextView` oder `MarkdownTableView`.
+    var onLongPressSelectAll: ((UIView) -> Void)? {
+        didSet { propagateLongPressHandler() }
+    }
+
     /// V227 (#8): Link-Taps der selektierbaren TextViews ans Host-Fenster melden.
     private func propagateLinkHandler() {
         func visit(_ view: UIView) {
@@ -557,6 +642,50 @@ final class MarkdownMessageView: UIView {
             for sub in view.subviews { visit(sub) }
         }
         for sub in subviews { visit(sub) }
+    }
+
+    private func propagateLongPressHandler() {
+        func visit(_ view: UIView) {
+            if let textView = view as? ChatSelectableTextView {
+                textView.onLongPressSelectAll = { [weak self] tv in
+                    self?.onLongPressSelectAll?(tv)
+                }
+            } else if let table = view as? MarkdownTableView {
+                table.onLongPressSelectAll = { [weak self] tb in
+                    self?.onLongPressSelectAll?(tb)
+                }
+            }
+            for sub in view.subviews { visit(sub) }
+        }
+        for sub in subviews { visit(sub) }
+    }
+
+    /// V235 (#1): Gesamt-Auswahlmodus dieser Nachricht ein-/ausschalten —
+    /// TextViews werden (de)aktiv selektierbar, Tabellen zeigen ihre
+    /// Auswahl-Hervorhebung. Ausschalten kollabiert zusätzlich alle
+    /// Markierungen (siehe `clearSelections`).
+    func setSelectionMode(_ enabled: Bool) {
+        func visit(_ view: UIView) {
+            if let textView = view as? ChatSelectableTextView {
+                textView.isSelectable = enabled
+            } else if let table = view as? MarkdownTableView {
+                table.setSelectionHighlighted(enabled)
+            }
+            for sub in view.subviews { visit(sub) }
+        }
+        for sub in subviews { visit(sub) }
+        if !enabled { clearSelections() }
+    }
+
+    /// V235 (#1): Markiert den Inhalt des Long-Press-Ankers komplett. Bei
+    /// TextViews volle Zeichenauswahl (Start am Wort unter dem Finger wird
+    /// von der System-Auswahl übernommen); Tabellen sind über den Modus
+    /// bereits hervorgehoben.
+    func selectAllText(in anchor: UIView) {
+        if let textView = anchor as? ChatSelectableTextView {
+            let len = (textView.text as NSString).length
+            textView.selectedRange = NSRange(location: 0, length: len)
+        }
     }
 
     /// V234 (#3d): Kollabiert jede aktive Textmarkierung in den Block-TextViews
@@ -677,7 +806,7 @@ final class MarkdownMessageView: UIView {
         var idx = 0
         var i = 0
         let baseColor = UIColor.white
-        let bodyFont = UIFont.systemFont(ofSize: 13.5)
+        let bodyFont = UIFont.systemFont(ofSize: 16)
 
         func inline(_ s: String, font: UIFont) -> NSAttributedString {
             return parseInline(s, font: font, color: baseColor)
@@ -709,19 +838,19 @@ final class MarkdownMessageView: UIView {
                     l.numberOfLines = 0
                     l.textAlignment = .center
                     l.attributedText = MathTypesetter.render(
-                        code.joined(separator: " "), size: 16, color: baseColor)
-                    blocks.append((wrapPad(l, pad: 10), 12))
+                        code.joined(separator: " "), size: 18, color: baseColor)
+                    blocks.append((wrapPad(l, pad: 12), 16))
                     continue
                 }
                 let l = ChatSelectableTextView()
                 l.numberOfLines = 0
-                l.font = UIFont(name: "Menlo", size: 12) ?? UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+                l.font = UIFont(name: "Menlo", size: 13.5) ?? UIFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
                 l.textColor = UIColor(white: 0.92, alpha: 1)
                 l.text = code.joined(separator: "\n")
                 l.backgroundColor = UIColor.black.withAlphaComponent(0.35)
                 l.layer.cornerRadius = 8
                 l.clipsToBounds = true
-                blocks.append((wrapPad(l, pad: 10), 10))
+                blocks.append((wrapPad(l, pad: 12), 14))
                 continue
             }
 
@@ -751,10 +880,10 @@ final class MarkdownMessageView: UIView {
                 let l = ChatSelectableTextView()
                 l.numberOfLines = 0
                 l.textAlignment = .center
-                l.attributedText = MathTypesetter.render(rest, size: 16, color: baseColor)
+                l.attributedText = MathTypesetter.render(rest, size: 18, color: baseColor)
                 // V228 (#5g): Etwas mehr Luft um den Mathe-Block, damit hohe
                 // Brüche/Wurzeln nie an den Blockrändern beschnitten werden.
-                blocks.append((wrapPad(l, pad: 10), 12))
+                blocks.append((wrapPad(l, pad: 12), 16))
                 let trail = trailing.trimmingCharacters(in: .whitespaces)
                 if !trail.isEmpty {
                     let p = ChatSelectableTextView()
@@ -762,7 +891,7 @@ final class MarkdownMessageView: UIView {
                     p.font = bodyFont
                     p.textColor = baseColor
                     p.attributedText = inline(trail, font: bodyFont)
-                    blocks.append((wrapPad(p, pad: 2), 8))
+                    blocks.append((wrapPad(p, pad: 2), 12))
                 }
                 continue
             }
@@ -790,8 +919,8 @@ final class MarkdownMessageView: UIView {
                 let l = ChatSelectableTextView()
                 l.numberOfLines = 0
                 l.textAlignment = .center
-                l.attributedText = MathTypesetter.render(rest, size: 16, color: baseColor)
-                blocks.append((wrapPad(l, pad: 10), 12))
+                l.attributedText = MathTypesetter.render(rest, size: 18, color: baseColor)
+                blocks.append((wrapPad(l, pad: 12), 16))
                 let trail = trailing.trimmingCharacters(in: .whitespaces)
                 if !trail.isEmpty {
                     let p = ChatSelectableTextView()
@@ -799,7 +928,7 @@ final class MarkdownMessageView: UIView {
                     p.font = bodyFont
                     p.textColor = baseColor
                     p.attributedText = inline(trail, font: bodyFont)
-                    blocks.append((wrapPad(p, pad: 2), 8))
+                    blocks.append((wrapPad(p, pad: 2), 12))
                 }
                 continue
             }
@@ -808,7 +937,7 @@ final class MarkdownMessageView: UIView {
             if trimmed.hasPrefix("---") || trimmed.hasPrefix("***") || trimmed.hasPrefix("___") {
                 let v = UIView()
                 v.backgroundColor = UIColor.white.withAlphaComponent(0.25)
-                blocks.append((v, 12))
+                blocks.append((v, 16))
                 i += 1
                 continue
             }
@@ -820,14 +949,14 @@ final class MarkdownMessageView: UIView {
                 level = min(4, max(1, level))
                 var text = trimmed.drop(while: { $0 == "#" })
                 if text.hasPrefix(" ") { text = text.dropFirst() }
-                let sizes: [CGFloat] = [19, 16.5, 14.5, 13.5]
+                let sizes: [CGFloat] = [22, 19, 16.5, 14.5]
                 let l = ChatSelectableTextView()
                 l.numberOfLines = 0
                 let headingFont = UIFont.boldSystemFont(ofSize: sizes[level - 1])
                 l.font = headingFont
                 l.textColor = baseColor
                 l.attributedText = inline(String(text), font: headingFont)
-                blocks.append((wrapPad(l, pad: 2), 8))
+                blocks.append((wrapPad(l, pad: 2), 12))
                 i += 1
                 continue
             }
@@ -843,8 +972,8 @@ final class MarkdownMessageView: UIView {
                         if t.hasPrefix("|") { t = String(t.dropFirst()) }
                         if t.hasSuffix("|") { t = String(t.dropLast()) }
                         let cellFont = isHeader
-                            ? UIFont.boldSystemFont(ofSize: 12.5)
-                            : UIFont.systemFont(ofSize: 12.5)
+                            ? UIFont.boldSystemFont(ofSize: 14)
+                            : UIFont.systemFont(ofSize: 14)
                         return t.components(separatedBy: "|").map {
                             parseInline($0.trimmingCharacters(in: .whitespaces),
                                         font: cellFont,
@@ -858,8 +987,8 @@ final class MarkdownMessageView: UIView {
                         rows.append(cells(lines[i], isHeader: false))
                         i += 1
                     }
-                    let tv = MarkdownTableView(headers: headers, rows: rows, fontSize: 12.5)
-                    blocks.append((tv, 12))
+                    let tv = MarkdownTableView(headers: headers, rows: rows, fontSize: 14)
+                    blocks.append((tv, 16))
                     continue
                 }
             }
@@ -880,11 +1009,11 @@ final class MarkdownMessageView: UIView {
                 l.font = bodyFont
                 l.textColor = UIColor(white: 1, alpha: 0.78)
                 l.attributedText = inline(q.joined(separator: "\n"), font: bodyFont)
-                let wrapped = wrapPad(l, pad: 8)
-                wrapped.layer.borderWidth = 2
+                let wrapped = wrapPad(l, pad: 10)
+                wrapped.layer.borderWidth = 2.5
                 wrapped.layer.borderColor = UIColor.white.withAlphaComponent(0.3).cgColor
                 wrapped.layer.cornerRadius = 4
-                blocks.append((wrapped, 10))
+                blocks.append((wrapped, 14))
                 continue
             }
 
@@ -914,7 +1043,7 @@ final class MarkdownMessageView: UIView {
                 }
                 let stack = UIStackView()
                 stack.axis = .vertical
-                stack.spacing = 3
+                stack.spacing = 5
                 var usedNumbered = false
                 for it in items {
                     let row = ChatSelectableTextView()
@@ -931,7 +1060,7 @@ final class MarkdownMessageView: UIView {
                     stack.addArrangedSubview(row)
                 }
                 _ = usedNumbered
-                blocks.append((wrapPad(stack, pad: 2), 8))
+                blocks.append((wrapPad(stack, pad: 2), 12))
                 continue
             }
 
@@ -941,7 +1070,7 @@ final class MarkdownMessageView: UIView {
             l.font = bodyFont
             l.textColor = baseColor
             l.attributedText = inline(trimmed, font: bodyFont)
-            blocks.append((wrapPad(l, pad: 2), 8))
+            blocks.append((wrapPad(l, pad: 2), 12))
             i += 1
             _ = idx
         }

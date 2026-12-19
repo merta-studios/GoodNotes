@@ -297,6 +297,9 @@ final class AppSettingsStore {
 
     private enum Keys {
         static let lassoPencilProRotation = "goodnotes.pencilRotationEnabled"
+        /// V235 (#3h): „Animierte Umrandung“ — Lasso-Umriss läuft nach dem
+        /// Loslassen (Standard: AUS).
+        static let lassoAnimatedOutline = "goodnotes.settings.lassoAnimatedOutline"
         static let stylusInputMode = "goodnotes.settings.stylusInputMode"
         static let stylusSensitivity = "goodnotes.settings.stylusSensitivity"
         static let pencilHoverToolPreviewEnabled = "goodnotes.settings.pencilHoverToolPreviewEnabled"
@@ -325,6 +328,16 @@ final class AppSettingsStore {
         didSet {
             guard oldValue != lassoPencilProRotationEnabled else { return }
             defaults.set(lassoPencilProRotationEnabled, forKey: Keys.lassoPencilProRotation)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    /// V235 (#3h): Animierte Lasso-Umrandung (laufende Strichphase nach dem
+    /// Loslassen). Standard AUS — die Umrandung bleibt ruhig statisch.
+    var lassoAnimatedOutlineEnabled: Bool {
+        didSet {
+            guard oldValue != lassoAnimatedOutlineEnabled else { return }
+            defaults.set(lassoAnimatedOutlineEnabled, forKey: Keys.lassoAnimatedOutline)
             NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         }
     }
@@ -471,6 +484,8 @@ final class AppSettingsStore {
         } else {
             self.lassoPencilProRotationEnabled = defaults.bool(forKey: Keys.lassoPencilProRotation)
         }
+        // V235 (#3h): Standard AUS.
+        self.lassoAnimatedOutlineEnabled = defaults.bool(forKey: Keys.lassoAnimatedOutline)
         if let rawSens = defaults.string(forKey: Keys.stylusSensitivity),
            let sens = StylusSensitivity(rawValue: rawSens) {
             self.stylusSensitivity = sens
@@ -567,6 +582,7 @@ final class AppSettingsStore {
         defaults.synchronize()
 
         lassoPencilProRotationEnabled = true
+        lassoAnimatedOutlineEnabled = false
         stylusSensitivity = .medium
         pencilHoverToolPreviewEnabled = true
         pencilDoubleTapAction = .switchEraserAndLastTool
