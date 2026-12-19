@@ -2127,8 +2127,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func chatSidebarDimTapped() {
-        // V223 (#8): „geschlossen werden soll diese Chat Seitenleiste nur noch mit dem
-        // Zurück Knopf da oben" — Dim-Tap schließt NICHT mehr.
+        // V232 (#3): Klick rechts außerhalb der geöffneten Seitenleiste
+        // schließt sie (Dim-Bereich). Ersetzt die V223-Entscheidung, nach der
+        // nur der Zurück-Knopf schließen durfte.
+        closeChatSidebar(animated: true)
     }
 
     @objc private func browserHideBarTapped() {
@@ -2230,8 +2232,11 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             row.backgroundColor = UIColor.white.withAlphaComponent(isActive ? 0.30 : 0.16)
             row.setTitleColor(UIColor.white.withAlphaComponent(isActive ? 1 : 0.92), for: .normal)
             row.setTitleColor(.white, for: .highlighted)
-            // Aktiver Chat: bereits gewählt — kein erneuter Tap möglich.
-            row.isEnabled = !isActive
+            // V232 (#3): Aktive Zeile bleibt aktiviert (sonst feuert die
+            // Kontextmenü-Interaktion nie → kein Gedrückt-Halten zum
+            // Umbenennen des aktuellen Chats). Der Tap auf den bereits
+            // aktiven Chat schließt nur die Sidebar (s. chatSidebarRowTapped).
+            row.isEnabled = true
             // V231 (#5b): Hover rosa / Gedrückt grau (nur aktive Zeilen animieren).
             decorateSidebarButton(row, baseWhite: isActive ? 0.30 : 0.16)
             row.addTarget(self, action: #selector(chatSidebarRowTapped(_:)), for: .touchUpInside)
@@ -2310,9 +2315,11 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         if !btn.isEnabled {
             color = UIColor(white: base.white, alpha: base.alpha)
         } else if chatSidebarPressedButton === btn {
-            color = UIColor(white: min(0.85, base.white + 0.14), alpha: max(base.alpha, 0.30))
+            // V232 (#3): Gedrückt = deutlich grauer (statt leicht heller).
+            color = UIColor(white: min(0.92, base.white + 0.34), alpha: max(base.alpha, 0.42))
         } else if chatSidebarHoverButton === btn {
-            color = UIColor(red: 0.96, green: 0.38, blue: 0.56, alpha: 0.45)
+            // V232 (#3): Hover = nur ganz leicht grauer (statt rosa).
+            color = UIColor(white: min(0.88, base.white + 0.08), alpha: max(base.alpha, 0.30))
         } else {
             color = UIColor(white: base.white, alpha: base.alpha)
         }
@@ -2329,6 +2336,12 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         guard let idStr = sender.accessibilityIdentifier,
               let id = UUID(uuidString: idStr),
               let stored = AIChatStore.shared.chat(withID: id) else { return }
+        // V232 (#3): Bereits aktiver Chat — nur die Sidebar schließen, nicht
+        // neu laden (der Verlauf bleibt unverändert stehen).
+        if id == activeChatID {
+            closeChatSidebar(animated: true)
+            return
+        }
         // V229 (#4): anderen Verlauf laden und Sidebar schließen.
         loadStoredChat(stored)
         closeChatSidebar(animated: true)
@@ -2436,17 +2449,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // Ans Ende des Verlaufs (jüngste Nachrichten zuerst sichtbar).
         let maxY = max(0, chatHistoryScroll.contentSize.height - chatHistoryScroll.bounds.height)
         chatHistoryScroll.setContentOffset(CGPoint(x: 0, y: maxY), animated: false)
-        // V230 (#5): Ältere Chats blenden beim Anklicken weiterhin ANIMIERT ein —
-        // Verlauf weich einblenden und die jüngste KI-Antwort mit dem magischen
-        // Kreis-Reveal zeigen (wie frisch gestreamt).
-        chatHistoryScroll.alpha = 0
-        UIView.animate(withDuration: 0.3, delay: 0,
-                       options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-            self.chatHistoryScroll.alpha = 1
-        }
-        if let lastMD = chatMessageViews.last(where: { $0.4 != nil })?.4 {
-            lastMD.playReveal()
-        }
+        // V232 (#3): Beim Öffnen eines Chats KEINE Einblend-Animation und kein
+        // Reveal — die kommen nur bei frisch generierten Antworten
+        // (`appendAIAnswer`). Der Verlauf erscheint sofort statisch.
+        chatHistoryScroll.alpha = 1
         refreshChatChrome()
     }
 

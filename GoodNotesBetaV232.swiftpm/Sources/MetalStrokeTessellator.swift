@@ -885,14 +885,15 @@ enum MetalStrokeTessellator {
         let headX1 = table.columnCount >= 2 ? table.columnPositions[1] * refSize.width : xMax
         let headY1 = table.rowCount >= 2 ? table.rowPositions[1] * refSize.height : yMax
 
-        @inline(__always) func addArc(_ center: CGPoint, _ r: CGFloat, _ startA: CGFloat, _ endA: CGFloat) {
+        @inline(__always) func addArc(_ center: CGPoint, _ r: CGFloat, _ startA: CGFloat, _ endA: CGFloat,
+                                      colorPacked: UInt32 = rgba8) {
             guard r > 0.2 else { return }
             let steps = 6
             var prev = CGPoint(x: center.x + r * cos(startA), y: center.y + r * sin(startA))
             for s in 1...steps {
                 let a = startA + (endA - startA) * CGFloat(s) / CGFloat(steps)
                 let next = CGPoint(x: center.x + r * cos(a), y: center.y + r * sin(a))
-                addSeg(prev, next)
+                addSeg(prev, next, colorPacked: colorPacked)
                 prev = next
             }
         }
@@ -912,28 +913,48 @@ enum MetalStrokeTessellator {
             addArc(CGPoint(x: headX1 - r, y: headY1 - r), r, .pi / 2, 0)
             addSeg(CGPoint(x: headX1, y: headY1 - r), CGPoint(x: headX1, y: yMin + r))
             addArc(CGPoint(x: headX1 + r, y: yMin + r), r, .pi, 1.5 * .pi)
+            // V232 (#2): Wiederherstellen-Vorschau — die zurückkehrenden
+            // Kopf-Linien (oben/links inkl. Ecke) gedimmt einblenden.
+            if table.dimmedHeaderLines {
+                addSeg(CGPoint(x: xMin + r, y: yMin), CGPoint(x: headX1, y: yMin), colorPacked: dimRgba8)
+                addArc(CGPoint(x: xMin + r, y: yMin + r), r, .pi, 1.5 * .pi, colorPacked: dimRgba8)
+                addSeg(CGPoint(x: xMin, y: yMin + r), CGPoint(x: xMin, y: headY1), colorPacked: dimRgba8)
+            }
         } else if cornerR > 0.2 {
             let r = cornerR
-            addSeg(CGPoint(x: xMin + r, y: yMin), CGPoint(x: xMax - r, y: yMin))
+            // V232 (#2): In der Entfernen-Vorschau fehlen die Kopf-Linien in
+            // der Haupt-Border (sie werden unten gedimmt gezeichnet) — sonst
+            // lägen sie deckend unter der Dimmschicht.
+            let headerPreview = table.dimmedHeaderLines && !table.isHeaderRemoved
+                && table.rowCount >= 2 && table.columnCount >= 2
+            addSeg(CGPoint(x: headerPreview ? headX1 : xMin + r, y: yMin), CGPoint(x: xMax - r, y: yMin))
             addArc(CGPoint(x: xMax - r, y: yMin + r), r, -.pi / 2, 0)
             addSeg(CGPoint(x: xMax, y: yMin + r), CGPoint(x: xMax, y: yMax - r))
             addArc(CGPoint(x: xMax - r, y: yMax - r), r, 0, .pi / 2)
             addSeg(CGPoint(x: xMax - r, y: yMax), CGPoint(x: xMin + r, y: yMax))
             addArc(CGPoint(x: xMin + r, y: yMax - r), r, .pi / 2, .pi)
-            addSeg(CGPoint(x: xMin, y: yMax - r), CGPoint(x: xMin, y: yMin + r))
-            addArc(CGPoint(x: xMin + r, y: yMin + r), r, .pi, 1.5 * .pi)
+            addSeg(CGPoint(x: xMin, y: yMax - r), CGPoint(x: xMin, y: headerPreview ? headY1 : yMin + r))
+            if !headerPreview {
+                addArc(CGPoint(x: xMin + r, y: yMin + r), r, .pi, 1.5 * .pi)
+            }
             // V231 (#4): Vorschau beim Entfernen-Bestätigungsfenster — normale
             // Border, die beiden Kopf-Linien gedimmt darüber.
+            // V232 (#2): Linien um die Eckenrundung gekürzt + Bogen wie die
+            // Border — vorher trafen zwei Volllinien eckig im Rundungsbereich.
             if table.dimmedHeaderLines && !table.isHeaderRemoved,
                table.rowCount >= 2, table.columnCount >= 2 {
-                addSeg(CGPoint(x: xMin, y: yMin), CGPoint(x: headX1, y: yMin), colorPacked: dimRgba8)
-                addSeg(CGPoint(x: xMin, y: yMin), CGPoint(x: xMin, y: headY1), colorPacked: dimRgba8)
+                addSeg(CGPoint(x: xMin + r, y: yMin), CGPoint(x: headX1, y: yMin), colorPacked: dimRgba8)
+                addArc(CGPoint(x: xMin + r, y: yMin + r), r, .pi, 1.5 * .pi, colorPacked: dimRgba8)
+                addSeg(CGPoint(x: xMin, y: yMin + r), CGPoint(x: xMin, y: headY1), colorPacked: dimRgba8)
             }
         } else {
-            addSeg(CGPoint(x: xMin, y: yMin), CGPoint(x: xMax, y: yMin))
+            // V232 (#2): Vorschau-Auslassung wie im gerundeten Zweig.
+            let headerPreview = table.dimmedHeaderLines && !table.isHeaderRemoved
+                && table.rowCount >= 2 && table.columnCount >= 2
+            addSeg(CGPoint(x: headerPreview ? headX1 : xMin, y: yMin), CGPoint(x: xMax, y: yMin))
             addSeg(CGPoint(x: xMax, y: yMin), CGPoint(x: xMax, y: yMax))
             addSeg(CGPoint(x: xMax, y: yMax), CGPoint(x: xMin, y: yMax))
-            addSeg(CGPoint(x: xMin, y: yMax), CGPoint(x: xMin, y: yMin))
+            addSeg(CGPoint(x: xMin, y: yMax), CGPoint(x: xMin, y: headerPreview ? headY1 : yMin))
             // V231 (#4): s. o. — Vorschau mit gedimmten Kopf-Linien.
             if table.dimmedHeaderLines && !table.isHeaderRemoved,
                table.rowCount >= 2, table.columnCount >= 2 {
@@ -949,7 +970,10 @@ enum MetalStrokeTessellator {
                 var cStart: Int? = nil
                 for c in 0..<table.columnCount {
                     let seg = TableRemovedDivider(axis: .horizontal, lineIndex: r, spanIndex: c)
+                    // V232 (#2): Segment unter (0,0) gehört bei entferntem Kopf
+                    // zur Aussparungs-Border — als Volllinie überspringen.
                     let isRemoved = table.isDividerRemoved(seg)
+                        || (headerGap && r == 1 && c == 0)
                     let isDimmed = (table.dimmedDivider == seg)
                     if !isRemoved && !isDimmed {
                         if cStart == nil { cStart = c }
@@ -978,7 +1002,9 @@ enum MetalStrokeTessellator {
                 var rStart: Int? = nil
                 for r in 0..<table.rowCount {
                     let seg = TableRemovedDivider(axis: .vertical, lineIndex: c, spanIndex: r)
+                    // V232 (#2): s. o. — Segment rechts von (0,0) überspringen.
                     let isRemoved = table.isDividerRemoved(seg)
+                        || (headerGap && c == 1 && r == 0)
                     let isDimmed = (table.dimmedDivider == seg)
                     if !isRemoved && !isDimmed {
                         if rStart == nil { rStart = r }

@@ -71,7 +71,9 @@ private final class TableVectorOverlayView: UIView {
             // V228 (#3a): Dim-Vorschau (Kopf-Linien / einzelner Divider) wie in
             // `TableGeometry.drawTable` mit 30 % Deckkraft überzeichnen.
             let dimPath = CGMutablePath()
-            if td.dimmedHeaderLines && !td.isHeaderRemoved {
+            // V232 (#2): Auch in der Wiederherstellen-Vorschau (Kopf entfernt)
+            // die zurückkehrenden Linien gedimmt einblenden.
+            if td.dimmedHeaderLines {
                 dimPath.addPath(TableGeometry.headerLinePath(for: td, in: pageBounds))
             }
             if let dimmed = td.dimmedDivider {

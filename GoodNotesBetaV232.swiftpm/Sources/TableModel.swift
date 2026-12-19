@@ -187,21 +187,23 @@ struct TableData: Codable, Equatable {
             guard r >= 1 && r < rowCount && c >= 0 && c < columnCount else { return false }
             targetCell = TableCellGroup.CellCoord(row: r, col: c)
         }
-        // V231 (#4): „Nach Entfernen des Tabellenkopfs … keine Felder mehr an
-        // Randlinien kombinieren (auch nicht vom Tabellenkopf)" — sobald der
-        // Kopf entfernt ist, darf kein Divider kombiniert werden, dessen
-        // Nachbarfelder die erste Zeile/Spalte berühren (die Abrundungen an
-        // der Aussparung wären sonst unzuverlässig). Wiederherstellen bereits
+        // V232 (#2): Der V231-Guard war zu breit (blockierte z. B. auch das
+        // Kombinieren von (1,0)+(1,1) bzw. (0,1)+(1,1), deren Verbund klar
+        // innerhalb der Tabelle bleibt). Jetzt gilt: blockiert nur, was den
+        // entfernten Kopf selbst einbeziehen würde — die beiden Divider
+        // direkt an Zelle (0,0) plus (via Simulation unten) jeder Verbund,
+        // der (0,0) enthielte. Alles andere kombiniert normal und bleibt
+        // innerhalb der Tabellenkontur. Wiederherstellen bereits
         // entfernter Linien bleibt über den isRemoved-Pfad erlaubt.
         if isHeaderRemoved {
-            let touchesHeaderBand: Bool
+            let touchesHeaderCell: Bool
             switch divider.axis {
             case .vertical:
-                touchesHeaderBand = targetCell.row == 0 || targetCell.col <= 1
+                touchesHeaderCell = divider.lineIndex == 1 && divider.spanIndex == 0
             case .horizontal:
-                touchesHeaderBand = targetCell.col == 0 || targetCell.row <= 1
+                touchesHeaderCell = divider.lineIndex == 1 && divider.spanIndex == 0
             }
-            if touchesHeaderBand { return false }
+            if touchesHeaderCell { return false }
         }
         var simulated = self
         simulated.removedDividers.append(divider)
@@ -209,6 +211,10 @@ struct TableData: Codable, Equatable {
         guard let merged = groups.first(where: { $0.cells.contains(targetCell) }) else {
             return false
         }
+        // V232 (#2): Kein Verbund darf das entfernte Kopf-Feld (0,0) umfassen
+        // (läge über der Aussparung / außerhalb der Tabellenkontur).
+        if isHeaderRemoved,
+           merged.cells.contains(TableCellGroup.CellCoord(row: 0, col: 0)) { return false }
         let isFullRect = merged.cells.count == merged.rowRange.count * merged.colRange.count
         let isLinearStrip = (merged.rowRange.count == 1) || (merged.colRange.count == 1)
         return isFullRect && isLinearStrip
@@ -727,8 +733,12 @@ enum TableGeometry {
                 let y = table.rowPositions[r]
                 var cStart: Int? = nil
                 for c in 0..<table.columnCount {
+                    // V232 (#2): Segment unter (0,0) ist bei entferntem Kopf Teil
+                    // der Aussparungs-Border (Abschnitt 1) — hier überspringen,
+                    // sonst durchschneidet die Volllinie die gerundeten Ecken.
                     let removed = table.isDividerRemoved(
                         TableRemovedDivider(axis: .horizontal, lineIndex: r, spanIndex: c))
+                        || (table.isHeaderRemoved && r == 1 && c == 0)
                     if !removed {
                         if cStart == nil { cStart = c }
                     } else if let s = cStart {
@@ -749,8 +759,11 @@ enum TableGeometry {
                 let x = table.columnPositions[c]
                 var rStart: Int? = nil
                 for r in 0..<table.rowCount {
+                    // V232 (#2): s. o. — Segment rechts von (0,0) gehört zur
+                    // Aussparungs-Border und wird hier übersprungen.
                     let removed = table.isDividerRemoved(
                         TableRemovedDivider(axis: .vertical, lineIndex: c, spanIndex: r))
+                        || (table.isHeaderRemoved && c == 1 && r == 0)
                     if !removed {
                         if rStart == nil { rStart = r }
                     } else if let s = rStart {
@@ -820,6 +833,25 @@ enum TableGeometry {
                 path.addQuadCurve(to: CGPoint(x: xC1 + cr, y: yMin),
                                   control: CGPoint(x: xC1, y: yMin))
                 path.closeSubpath()
+            } else if table.dimmedHeaderLines && table.rowCount >= 2 && table.columnCount >= 2 {
+                // V232 (#2): Entfernen-Vorschau — die Kopf-Linien (oben/links
+                // von (0,0) inkl. Ecke) fehlen in der Haupt-Border und werden
+                // separat gedimmt gezeichnet (`headerLinePath`). Vorher lagen
+                // sie deckend unter den gedimmten Linien („nicht transparent")
+                // und die Volllinien trafen im Rundungsbereich eckig aufeinander.
+                let xC1 = frame.minX + table.columnPositions[1] * frame.width
+                let yR1 = frame.minY + table.rowPositions[1] * frame.height
+                path.move(to: CGPoint(x: xC1, y: yMin))
+                path.addLine(to: CGPoint(x: xMax - cr, y: yMin))
+                path.addQuadCurve(to: CGPoint(x: xMax, y: yMin + cr),
+                                  control: CGPoint(x: xMax, y: yMin))
+                path.addLine(to: CGPoint(x: xMax, y: yMax - cr))
+                path.addQuadCurve(to: CGPoint(x: xMax - cr, y: yMax),
+                                  control: CGPoint(x: xMax, y: yMax))
+                path.addLine(to: CGPoint(x: xMin + cr, y: yMax))
+                path.addQuadCurve(to: CGPoint(x: xMin, y: yMax - cr),
+                                  control: CGPoint(x: xMin, y: yMax))
+                path.addLine(to: CGPoint(x: xMin, y: yR1))
             } else {
                 let rounded = UIBezierPath(roundedRect: outerRect, cornerRadius: cr)
                 path.addPath(rounded.cgPath)
@@ -837,7 +869,11 @@ enum TableGeometry {
                     if let target = divider {
                         skip = (seg != target)
                     } else {
+                        // V232 (#2): Bei entferntem Kopf gehört das Segment unter
+                        // (0,0) zur Aussparungs-Border (gerundete Innenecken) —
+                        // als Volllinie würde es die Rundungen eckig durchschneiden.
                         skip = table.isDividerRemoved(seg) || table.dimmedDivider == seg
+                            || (table.isHeaderRemoved && r == 1 && c == 0)
                     }
                     if !skip {
                         if cStart == nil { cStart = c }
@@ -864,7 +900,10 @@ enum TableGeometry {
                     if let target = divider {
                         skip = (seg != target)
                     } else {
+                        // V232 (#2): s. o. — Segment rechts von (0,0) ist Teil der
+                        // Aussparungs-Border, nicht der Innenlinien.
                         skip = table.isDividerRemoved(seg) || table.dimmedDivider == seg
+                            || (table.isHeaderRemoved && c == 1 && r == 0)
                     }
                     if !skip {
                         if rStart == nil { rStart = r }
@@ -908,9 +947,9 @@ enum TableGeometry {
             ctx.addPath(dimPath)
             ctx.strokePath()
         }
-        if table.dimmedHeaderLines && !table.isHeaderRemoved {
-            // Vorschau beim Entfernen-Bestätigungsfenster: obere + linke Linie
-            // des ersten Feldes werden mit Transparenz markiert.
+        // V232 (#2): Vorschau (Entfernen UND Wiederherstellen) — obere + linke
+        // Linie des ersten Feldes werden mit Transparenz markiert.
+        if table.dimmedHeaderLines {
             ctx.setStrokeColor(baseColor.withAlphaComponent(0.30).cgColor)
             ctx.addPath(headerLinePath(for: table, in: frame))
             ctx.strokePath()
@@ -930,9 +969,17 @@ enum TableGeometry {
         let yMin = frame.minY + yMinN * frame.height
         let x1 = frame.minX + table.columnPositions[1] * frame.width
         let y1 = frame.minY + table.rowPositions[1] * frame.height
-        path.move(to: CGPoint(x: xMin, y: yMin))
+        // V232 (#2): Linien um die Eckenrundung gekürzt + Bogen in der
+        // Border-Rundung — vorher trafen zwei Volllinien eckig im
+        // Rundungsbereich aufeinander (eckige transparente Linien am Eck)
+        // und standen über die Abrundung hinaus.
+        let cr = outerCornerRadius(for: table, in: frame)
+        path.move(to: CGPoint(x: xMin + cr, y: yMin))
         path.addLine(to: CGPoint(x: x1, y: yMin))
-        path.move(to: CGPoint(x: xMin, y: yMin))
+        path.move(to: CGPoint(x: xMin, y: yMin + cr))
+        path.addQuadCurve(to: CGPoint(x: xMin + cr, y: yMin),
+                          control: CGPoint(x: xMin, y: yMin))
+        path.move(to: CGPoint(x: xMin, y: yMin + cr))
         path.addLine(to: CGPoint(x: xMin, y: y1))
         return path
     }
@@ -944,7 +991,11 @@ enum TableGeometry {
                                    table: TableData,
                                    pageFrame: CGRect,
                                    tolerancePt: CGFloat = 16.0) -> CGPoint? {
+        // V232 (#2): Ist das Kopf-Feld (0,0) bereits Teil eines Verbunds
+        // (kombiniert), darf der Kopf nicht entfernt werden — die Aussparung
+        // würde den Verbund über die Kontur hinaus reißen.
         guard table.rowCount >= 2, table.columnCount >= 2, !table.isHeaderRemoved,
+              !table.isCellMerged(row: 0, column: 0),
               let xMinN = table.columnPositions.first, let yMinN = table.rowPositions.first else {
             return nil
         }
@@ -982,14 +1033,13 @@ enum TableGeometry {
         let yMin = pageFrame.minY + yMinN * pageFrame.height
         let x1 = pageFrame.minX + table.columnPositions[1] * pageFrame.width
         let y1 = pageFrame.minY + table.rowPositions[1] * pageFrame.height
-        // Vertikale Innenkante der Aussparung (x = x1, yMin...y1).
-        if abs(screenPoint.x - x1) <= tolerancePt,
+        // V232 (#2): Die GANZE fehlende Kopf-Zelle (0,0) ist die Trefferzone —
+        // nicht nur die beiden Innenkanten. Anker = nächstgelegene Innenkante.
+        if screenPoint.x >= xMin - tolerancePt, screenPoint.x <= x1 + tolerancePt,
            screenPoint.y >= yMin - tolerancePt, screenPoint.y <= y1 + tolerancePt {
-            return CGPoint(x: x1, y: min(y1, max(yMin, screenPoint.y)))
-        }
-        // Horizontale Innenkante der Aussparung (y = y1, xMin...x1).
-        if abs(screenPoint.y - y1) <= tolerancePt,
-           screenPoint.x >= xMin - tolerancePt, screenPoint.x <= x1 + tolerancePt {
+            if abs(screenPoint.x - x1) <= abs(screenPoint.y - y1) {
+                return CGPoint(x: x1, y: min(y1, max(yMin, screenPoint.y)))
+            }
             return CGPoint(x: min(x1, max(xMin, screenPoint.x)), y: y1)
         }
         return nil
