@@ -1842,8 +1842,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private static func snapshotViewImage(_ view: UIView) -> UIImage? {
         let size = view.bounds.size
         guard size.width > 2, size.height > 2 else { return nil }
-        return UIGraphicsImageRenderer(size: size).image { _ in
-            view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
+        // V231 Buildfix: `layer.render(in:)` statt `drawHierarchy`
+        // (isim-Stub-SDK kennt `drawHierarchy` nicht, s. MarkdownMessageView).
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            view.layer.render(in: ctx.cgContext)
         }
     }
 

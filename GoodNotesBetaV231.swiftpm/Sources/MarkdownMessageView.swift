@@ -679,9 +679,12 @@ final class MarkdownMessageView: UIView {
     private static func snapshotBlockImage(_ view: UIView) -> UIImage? {
         let size = view.bounds.size
         guard size.width > 4, size.height > 0.5 else { return nil }
-        let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.image { _ in
-            view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
+        // V231 Buildfix: `layer.render(in:)` statt `drawHierarchy` — der
+        // isim-Probe-Build (Stub-SDK) kennt `drawHierarchy` nicht; das
+        // klassische Render-Verfahren erfasst die Layer-Hierarchie
+        // (inkl. draw(_:)-Inhalte) identisch.
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            view.layer.render(in: ctx.cgContext)
         }
     }
 
