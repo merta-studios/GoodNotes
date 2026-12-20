@@ -9,7 +9,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV235App: App {
+struct GoodNotesBetaV236App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
@@ -38,11 +38,16 @@ struct GoodNotesBetaV235App: App {
 /// App starts on the Home Screen ("GoodNotes Advanced"); the live `NotebookView`
 /// stays resident in memory when navigating back Home so all open tabs remain untouched.
 /// Defers horizontal screen-edge gestures so iPadOS delivers Apple Pencil contact immediately (V88 #9).
-private final class NotebookHostViewController: UIViewController {
+private final class NotebookHostViewController: UIViewController, UIGestureRecognizerDelegate {
     private let rootView = UIView(frame: .zero)
     private let homeScreenView = HomeScreenView(frame: .zero)
     private let editorClipContainer = UIView(frame: .zero)
     private let notebookView = NotebookView(frame: .zero)
+    /// V236 (#4): Bleistift-Schatten auf dem Home-Bildschirm — im Editor malt
+    /// `NotebookView` seinen eigenen; hier dieselbe Overlay-Klasse mit denselben
+    /// Pose-Quellen (Kontakt: PencilPoseRecognizer, Schwebe: Hover-Recognizer).
+    private let pencilShadowOverlay = PencilHoverOverlay(frame: .zero)
+    private let pencilPoseObserver = PencilPoseRecognizer()
     private weak var homeSettingsOverlay: SettingsModalOverlayView?
     private weak var homeMoreTemplatesOverlay: MoreTemplatesOverlayView?
     private weak var homeCoverTemplatesOverlay: CoverTemplatesOverlayView?
@@ -56,6 +61,30 @@ private final class NotebookHostViewController: UIViewController {
         if let shareURLObserver {
             NotificationCenter.default.removeObserver(shareURLObserver)
         }
+    }
+
+    /// V236 (#4): Pencil-Schwebepose für den Home-Schatten (nur wenn der
+    /// Editor nicht sichtbar ist — dort malt NotebookView seinen eigenen).
+    @objc private func handlePencilHover(_ gesture: UIHoverGestureRecognizer) {
+        guard !isShowingEditor else {
+            pencilShadowOverlay.showShadow = false
+            return
+        }
+        switch gesture.state {
+        case .began, .changed:
+            pencilShadowOverlay.location = gesture.location(in: rootView)
+            pencilShadowOverlay.azimuth = gesture.azimuthAngle(in: rootView)
+            pencilShadowOverlay.altitude = gesture.altitudeAngle
+            pencilShadowOverlay.showShadow = true
+            pencilShadowOverlay.setNeedsDisplay()
+        default:
+            pencilShadowOverlay.showShadow = false
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
     }
 
     override func loadView() {
@@ -73,6 +102,33 @@ private final class NotebookHostViewController: UIViewController {
         editorClipContainer.clipsToBounds = false
         editorClipContainer.isHidden = true
         rootView.addSubview(editorClipContainer)
+
+        // V236 (#4): Schattenlage zwischen Home und Editor — auf dem Home
+        // frei sichtbar, im Editor unter dem Clip-Container verdeckt (der
+        // Editor malt seinen eigenen). Darunterliegend auch unter dem
+        // Weltkugel-Fenster, das `detachGlobeForHome` später darüber hängt.
+        pencilShadowOverlay.frame = rootView.bounds
+        pencilShadowOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        pencilShadowOverlay.isUserInteractionEnabled = false
+        pencilShadowOverlay.showShadow = false
+        rootView.insertSubview(pencilShadowOverlay, belowSubview: editorClipContainer)
+        pencilPoseObserver.cancelsTouchesInView = false
+        pencilPoseObserver.delaysTouchesBegan = false
+        pencilPoseObserver.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        pencilPoseObserver.onPose = { [weak self] touch, contacting in
+            guard let self, !self.isShowingEditor else { return }
+            self.pencilShadowOverlay.location = touch.location(in: self.rootView)
+            self.pencilShadowOverlay.azimuth = touch.azimuthAngle(in: self.rootView)
+            self.pencilShadowOverlay.altitude = touch.altitudeAngle
+            self.pencilShadowOverlay.showShadow = true
+            self.pencilShadowOverlay.setNeedsDisplay()
+            _ = contacting
+        }
+        rootView.addGestureRecognizer(pencilPoseObserver)
+        let pencilHover = UIHoverGestureRecognizer(target: self, action: #selector(handlePencilHover(_:)))
+        pencilHover.delegate = self
+        pencilHover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        rootView.addGestureRecognizer(pencilHover)
 
         notebookView.hostViewController = self
         // V224 (#7): Senden ohne Anbieter/Key im KI-Chat → KI-Anbieter-Einstellungen.
@@ -270,6 +326,7 @@ private final class NotebookHostViewController: UIViewController {
         guard full.width > 1, full.height > 1 else { return }
         isTransitioning = true
         isShowingEditor = true
+        pencilShadowOverlay.isHidden = true
 
         homeScreenView.dismissPopovers(animated: false)
         homeSettingsOverlay?.removeFromSuperview()
@@ -352,6 +409,7 @@ private final class NotebookHostViewController: UIViewController {
         guard full.width > 1, full.height > 1 else { return }
         isTransitioning = true
         isShowingEditor = false
+        pencilShadowOverlay.isHidden = false
         // V210 (#5): „das Fenster verschwindet wenn man zum Home Bildschirm geht fixe
         // das" — das Weltkugel-Fenster bleibt über dem Home sichtbar.
         notebookView.detachGlobeForHome(into: view)

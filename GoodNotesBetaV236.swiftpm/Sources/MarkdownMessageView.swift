@@ -10,6 +10,9 @@ final class ChatSelectableTextView: UITextView, UITextViewDelegate {
     /// V235 (#1): Long-Press auf dieser Nachricht → Host aktiviert den
     /// Gesamt-Auswahlmodus und markiert den Text dieser View komplett.
     var onLongPressSelectAll: ((ChatSelectableTextView) -> Void)?
+    /// V236 (#1): Host zeigt den „Fertig“-Knopf, solange irgendwo im Chat
+    /// eine Markierung existiert (native System-Markierung, immer aktiv).
+    var onSelectionChange: ((ChatSelectableTextView) -> Void)?
     // V234 (#3d): Die Auswahl bleibt immer IN dieser TextView (In-Place-
     // Markierung wie in anderen KI-Apps) — kein Umschalten auf eine
     // Gesamt-Transkript-Ansicht mehr. Deshalb kein onSelectionChange-Hook.
@@ -31,11 +34,14 @@ final class ChatSelectableTextView: UITextView, UITextViewDelegate {
 
     private func configureSelectable() {
         isEditable = false
-        // V235 (#1): Standardmäßig NICHT selektierbar — sonst stört die
-        // System-Textauswahl das Scrollen. Erst der Long-Press schaltet den
-        // Gesamt-Auswahlmodus ein (Host setzt `isSelectable = true` und
-        // markiert diese View komplett; „Fertig“ beendet den Modus wieder).
-        isSelectable = false
+        // V236 (#1): IMMER selektierbar — die native System-Markierung
+        // (Lupe, Griffe, Ziehen zum Erweitern) ist der zuverlässige Weg. Der
+        // V235-Ansatz (erst Long-Press schaltet selektierbar) scheiterte im
+        // Test: Scroll-Pan fraß die Geste, bevor der Modus je griff. Der
+        // eigene Long-Press markiert zusätzlich die GANZE Nachricht
+        // (Komfort); Scrollen bleibt Sache des Chat-ScrollView-Pans, dessen
+        // `delaysContentTouches` dem Inhalt Vorrang gibt (Standard-iOS).
+        isSelectable = true
         isScrollEnabled = false
         backgroundColor = .clear
         textContainerInset = .zero
@@ -55,6 +61,11 @@ final class ChatSelectableTextView: UITextView, UITextViewDelegate {
     @objc private func handleSelectAllLongPress(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began else { return }
         onLongPressSelectAll?(self)
+    }
+
+    /// V236 (#1): „Fertig“-Knopf des Hosts an Auswahländerungen koppeln.
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        onSelectionChange?(self)
     }
 
     // V227: Moderne UITextItem-API (iOS 17+) statt des deprecated
@@ -406,6 +417,8 @@ final class MarkdownTableView: UIScrollView {
     /// V235 (#1): Long-Press auf der Tabelle → Host aktiviert den
     /// Gesamt-Auswahlmodus (alle Zellen werden markiert).
     var onLongPressSelectAll: ((MarkdownTableView) -> Void)?
+    /// V236 (#1): Weiterleitung der Zellen-Auswahl an den Host („Fertig“).
+    var onSelectionChange: ((MarkdownTableView) -> Void)?
     private var cellLabels: [ChatSelectableTextView] = []
     private var colWidths: [CGFloat] = []
     private var rowHeights: [CGFloat] = []
@@ -431,8 +444,10 @@ final class MarkdownTableView: UIScrollView {
         showsVerticalScrollIndicator = false
         alwaysBounceHorizontal = true
         bounces = true
-        // V235 (#1): Long-Press muss sofort greifen (kein Touch-Verzögern).
-        delaysContentTouches = false
+        // V236 (#1): Standard (true) — der ScrollView wartet, bis der Pan
+        // scheitert, damit die native Textauswahl in den Zellen zuverlässig
+        // greift (V235s `false` ließ den Pan jede Markierung stehlen).
+        delaysContentTouches = true
         contentInsetAdjustmentBehavior = .never
         decelerationRate = .fast
         let press = UILongPressGestureRecognizer(target: self,
@@ -455,6 +470,10 @@ final class MarkdownTableView: UIScrollView {
                     ? UIColor.white.withAlphaComponent(0.10)
                     : .clear
                 l.attributedText = ci < row.count ? row[ci] : NSAttributedString(string: "")
+                l.onSelectionChange = { [weak self] _ in
+                    guard let self else { return }
+                    self.onSelectionChange?(self)
+                }
                 addSubview(l)
                 cellLabels.append(l)
             }
@@ -664,17 +683,45 @@ final class MarkdownMessageView: UIView {
     /// TextViews werden (de)aktiv selektierbar, Tabellen zeigen ihre
     /// Auswahl-Hervorhebung. Ausschalten kollabiert zusätzlich alle
     /// Markierungen (siehe `clearSelections`).
-    func setSelectionMode(_ enabled: Bool) {
+    /// V236 (#1): Sobald irgendwo in dieser Nachricht eine Markierung
+    /// entsteht/vergeht, meldet sich die View beim Host („Fertig“-Sichtbarkeit).
+    var onSelectionChange: (() -> Void)? {
+        didSet { wireSelectionCallbacks() }
+    }
+
+    private func wireSelectionCallbacks() {
         func visit(_ view: UIView) {
-            if let textView = view as? ChatSelectableTextView {
-                textView.isSelectable = enabled
+            if let tv = view as? ChatSelectableTextView {
+                tv.onSelectionChange = { [weak self] _ in self?.onSelectionChange?() }
             } else if let table = view as? MarkdownTableView {
+                table.onSelectionChange = { [weak self] _ in self?.onSelectionChange?() }
+            }
+            for sub in view.subviews { visit(sub) }
+        }
+        for sub in subviews { visit(sub) }
+    }
+
+    func setSelectionMode(_ enabled: Bool) {
+        // V236 (#1): TextViews sind IMMER selektierbar (native Markierung);
+        // der Modus steuert nur noch Tabellen-Hervorhebung + „Fertig“.
+        func visit(_ view: UIView) {
+            if let table = view as? MarkdownTableView {
                 table.setSelectionHighlighted(enabled)
             }
             for sub in view.subviews { visit(sub) }
         }
         for sub in subviews { visit(sub) }
         if !enabled { clearSelections() }
+    }
+
+    /// V236 (#1): Existiert in dieser Nachricht irgendwo eine Markierung?
+    func hasActiveSelection() -> Bool {
+        func visit(_ view: UIView) -> Bool {
+            if let textView = view as? ChatSelectableTextView,
+               textView.selectedRange.length > 0 { return true }
+            return view.subviews.contains(where: visit)
+        }
+        return subviews.contains(where: visit)
     }
 
     /// V235 (#1): Markiert den Inhalt des Long-Press-Ankers komplett. Bei

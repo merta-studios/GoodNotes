@@ -2115,6 +2115,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// Sticky-Ableitung in `textViewDidChangeSelection` (gleiche Position =
     /// Live-`typingAttributes` gewinnen, Ortswechsel = Modell-Ableitung).
     private var lastTextEditorCaretLocation: Int = -1
+    /// V236 (#2): Die letzte Selection-Meldung war Folge einer Textänderung
+    /// (Tippen/Scribble-Wort/Paste) — die explizite Tipp-Formatierung bleibt
+    /// dann unangetastet bestehen (keine Nachbar-Ableitung mitten im Tippen).
+    private var editorSelectionFromTextChange = false
     private var activeTextPopoverControl: TextDockView.Control?
     private var activeSelectionTextAction: SelectionAction?
     private var textSelectionMode: TextSelectionMode = .none
@@ -3494,6 +3498,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             if !contacting && self.suppressHoverUntilLift {
                 self.windowDismissalLiftObserved = true
+            }
+            // V236 (#2): Bleistift abgehoben → ggf. aufgeschobenes Caret-Follow
+            // (während der Eingabe unterdrückt) jetzt nachholen.
+            if !contacting, self.editingTextStrokeID != nil {
+                self.scheduleEditingCaretEnsure()
             }
             let location = touch.location(in: self)
             // V93: Never latch `pencilOnAccessory` during an active canvas stroke (e.g. dragging
@@ -11075,7 +11084,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         case .convertMenu:
             break
         case .convertToHandwriting:
-            presentConvertToHandwritingNotice()
+            // V236 (#3): Handschrift-EXPERIMENT — Durchschnitts-Glyphen aus
+            // allen Dokumenten via Vision (statt „in Entwicklung"-Hinweis).
+            presentAverageHandwritingExperiment()
         case .convertToText:
             presentHandwritingConvertOverlay()
         case .convertToMath:
@@ -12082,14 +12093,128 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         host.present(alert, animated: true)
     }
 
-    private func presentConvertToHandwritingNotice() {
-        guard let host = nearestViewController() ?? window?.rootViewController else { return }
-        let alert = UIAlertController(
-            title: "In Handschrift umwandeln",
-            message: "Diese Funktion befindet sich noch in Entwicklung und steht in einer zukünftigen Version zur Verfügung.",
-            preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Okay", style: .default))
-        host.present(alert, animated: true)
+    /// V236 (#3): EXPERIMENT „In Handschrift umwandeln". Das alte
+    /// Glyphen-Bibliothek-System (eigene Handschrift-Tabs) bleibt ungenutzt
+    /// liegen. Stattdessen: Vision erkennt Zeichen + Bounding Boxes auf
+    /// gerenderten Seiten ALLER Dokumente, die echten Strokes werden pro
+    /// Zeichen zugeordnet, normiert und gemittelt; der Zieltext wird mit den
+    /// Durchschnittsformen als neue Strokes zurückgeschrieben. Ladebildschirm
+    /// über die ganze Dauer (V228-Overlay).
+    private func presentAverageHandwritingExperiment() {
+        let textStrokes = selectedStrokes.filter { $0.isText }
+        let boxTexts = textStrokes.compactMap { $0.textData?.text }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !selectedIDs.isEmpty,
+              let bounds = SelectionGeometry.bounds(of: selectedStrokes, visualTextBounds: true)
+                ?? SelectionGeometry.bounds(of: selectedStrokes) else { return }
+        let sourceIDs = Set(selectedStrokes.map(\.id))
+        beginGlobalLoadingOverlay()
+        let build = { [weak self] (targetText: String) in
+            guard let self else { return }
+            self.buildAverageHandwriting(text: targetText, bounds: bounds, sourceIDs: sourceIDs)
+        }
+        if !boxTexts.isEmpty {
+            build(boxTexts.joined(separator: "\n"))
+        } else {
+            // Freihand-Auswahl: Zieltext per Vision aus der Auswahl selbst holen.
+            let convertible = selectedConvertibleMainPenStrokes()
+            let padX = max(0.018, bounds.width * 0.06)
+            let padY = max(0.018 / InkGeometry.pageAspect, bounds.height * 0.08)
+            let renderBounds = CGRect(
+                x: max(0, bounds.minX - padX), y: max(0, bounds.minY - padY),
+                width: min(1, bounds.maxX + padX) - max(0, bounds.minX - padX),
+                height: min(1, bounds.maxY + padY) - max(0, bounds.minY - padY))
+            guard let image = renderMainPenStrokesOnPaperBackground(
+                convertible, paddedBounds: renderBounds, maxPixelDimension: 1400,
+                asUniformBallpoint: true) else {
+                endGlobalLoadingOverlay()
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let recognized = HandwritingAverageExperiment.recognizeText(in: image)
+                DispatchQueue.main.async { build(recognized ?? "") }
+            }
+        }
+    }
+
+    /// Lädt alle Dokumente (gedeckelt), baut daraus die Durchschnitts-TEMPLATES
+    /// im Hintergrund und übergibt an `finishAverageHandwriting`.
+    private func buildAverageHandwriting(text: String, bounds: CGRect, sourceIDs: Set<UUID>) {
+        var collected: [[NotebookPage]] = []
+        if !page.strokes.isEmpty { collected.append([page]) }
+        let lock = NSLock()
+        let group = DispatchGroup()
+        let docs = DocumentLibraryStore.shared.documents.filter { !$0.isTrashed }
+        for doc in docs.prefix(60) {
+            group.enter()
+            DocumentLibraryStore.shared.loadDocumentPages(for: doc.id) { pages in
+                lock.lock()
+                collected.append(pages)
+                lock.unlock()
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { [weak self] in
+            guard let self else { return }
+            let allPages = collected.flatMap { $0 }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = HandwritingAverageExperiment.buildTemplates(pages: allPages)
+                DispatchQueue.main.async {
+                    self.endGlobalLoadingOverlay()
+                    self.finishAverageHandwriting(text: text, bounds: bounds,
+                                                  sourceIDs: sourceIDs, result: result)
+                }
+            }
+        }
+    }
+
+    /// Schreibt den Zieltext mit den Durchschnitts-Glyphen als neue Strokes an
+    /// die Stelle der Auswahl (ersetzt die Quell-Strokes, Undo-fähig).
+    private func finishAverageHandwriting(text: String, bounds: CGRect, sourceIDs: Set<UUID>,
+                                          result: HandwritingAverageExperiment.Result?) {
+        func fail(_ message: String) {
+            let alert = UIAlertController(
+                title: "In Handschrift umwandeln",
+                message: message,
+                preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Okay", style: .default))
+            (nearestViewController() ?? window?.rootViewController)?.present(alert, animated: true)
+        }
+        guard let result, !result.templates.isEmpty else {
+            fail("Es wurden keine brauchbaren Handschrift-Beispiele in deinen Dokumenten gefunden. Schreibe ein paar Seiten mit Zeichen, für die das Experiment Beispiele sammeln kann.")
+            return
+        }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            fail("Der ausgewählte Text konnte nicht erkannt werden. Stelle sicher, dass die Auswahl lesbare Buchstaben enthält.")
+            return
+        }
+        let lineCount = max(1, text.components(separatedBy: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count)
+        let emHeight = min(0.22, max(0.018, bounds.height / CGFloat(lineCount) * 0.62))
+        let newStrokes = HandwritingAverageExperiment.makeStrokes(
+            text: text,
+            templates: result.templates,
+            origin: CGPoint(x: bounds.minX, y: bounds.minY),
+            maxX: min(1, bounds.maxX),
+            emHeight: emHeight,
+            pageHeightMM: CGFloat(page.heightMillimeters))
+        guard !newStrokes.isEmpty else {
+            fail("Aus den gefundenen Beispielen konnte kein Text in Handschrift gesetzt werden.")
+            return
+        }
+        let before = page.strokes
+        page.strokes.removeAll { sourceIDs.contains($0.id) }
+        page.strokes.append(contentsOf: newStrokes)
+        rebuildStrokeIndex()
+        commitSelectionMutation(before)
+        select(.lasso)
+        selectSingleStroke(newStrokes[0].id)
+        if newStrokes.count > 1 {
+            selectedIDs.formUnion(newStrokes.dropFirst().map(\.id))
+            updateSelectionOverlay()
+        }
+        updateHistoryButtons()
     }
 
     private func presentHandwritingConvertOverlay() {
@@ -29504,6 +29629,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // V99 (#7): Completely block all background canvas & tool touches while any large modal window is open.
         if hasActiveModalWindow { return }
+        // V236 (#1): Auch bei offenem Weltkugel-Fenster KEINE Canvas-Touches:
+        // `hasActiveModalWindow` zählt das Fenster nicht, dadurch entstanden
+        // „Strichlein" hinter dem Fenster. Finger-Navigation (Pan/Pinch auf
+        // dem Papier neben dem Fenster) läuft über eigene Recognizer und
+        // bleibt unberührt.
+        if globeWindow != nil { return }
         // V184 (#2) / V186 (#7): Pure `.pencil`-only routing while Apple Pencil is connected.
         // When Apple Pencil is explicitly disconnected (`stylusInputMode == .otherStylus`),
         // classify single fine/medium capacitive touches via `CapacitiveTouchClassifier` so
@@ -29961,6 +30092,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
             }
         }
+        // V236 (#1): Wird das Weltkugel-Fenster während eines Strichs geöffnet,
+        // wird der Strich sofort verworfen — nichts zeichnet hinter das Fenster.
+        if globeWindow != nil, let active = activePencil, touches.contains(active) {
+            finishTouches(touches, event: event, cancelled: true)
+            return
+        }
         for touch in touches {
             // V232 (#5): Aufgeschobener Canvas-Finger-Commit — wird aus dem
             // Tippen ein Zug (Objekt ziehen/Lasso), jetzt committen, damit der
@@ -30307,8 +30444,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private var laserWindowOpen: Bool {
+        // V236 (#1): Auch das Weltkugel-Fenster blockiert den Laser (keine
+        // Laser-„Strichlein" hinter dem Fenster).
         penPanel != nil || openPopover != nil || preparedPanelKind != nil ||
-            !activeTextInputFrames().isEmpty
+            globeWindow != nil || !activeTextInputFrames().isEmpty
     }
 
     private func laserOcclusionRects() -> [CGRect] {
@@ -32189,7 +32328,8 @@ extension NotebookView: UIPencilInteractionDelegate {
     func pencilInteraction(_ interaction: UIPencilInteraction,
                            didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
         // V99 (#7): Never open or interact with the Squeeze Bar while a large modal window is open.
-        guard !isReadOnlyMode, !hasActiveModalWindow else { return }
+        // V236 (#1): Das Weltkugel-Fenster zählt ausdrücklich mit.
+        guard !isReadOnlyMode, !hasActiveModalWindow, globeWindow == nil else { return }
         AppSettingsStore.shared.recordApplePencilInputIfNeeded()
         if squeeze.phase == .began { squeezeArmed = true }
         else if squeeze.phase == .ended {
@@ -32730,7 +32870,9 @@ private final class ToolPreviewOverlay: UIView {
 // A separate, pass-through overlay keeps the projected shadow above every toolbar.
 // Renders the silhouette into a compact cached sprite layer and updates position
 // and rotation on the GPU with zero full-screen backing store or per-frame redraw.
-private final class PencilHoverOverlay: UIView {
+/// V236 (#4): Modulweite Klasse — der Home-Bildschirm nutzt denselben
+/// Schatten wie der Editor (eigenes Overlay im App-Host).
+final class PencilHoverOverlay: UIView {
     var location: CGPoint = .zero
     var azimuth: CGFloat = 0
     var altitude: CGFloat = .pi / 2
@@ -39154,17 +39296,12 @@ extension NotebookView: UITextViewDelegate {
         let refBox = TextBoxGeometry.referenceBox(of: page.strokes[idx])
         let innerWRef = max(2, refBox.widthRef - insetRef * 2)
         let editorMultiLine = TextBoxGeometry.isMultiLine(data: data, innerWidthRef: innerWRef)
-        let currentPara: NSParagraphStyle? = {
-            if let attrText = textEditorView.attributedText, attrText.length > 0 {
-                return attrText.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
-            }
-            return textEditorView.typingAttributes[.paragraphStyle] as? NSParagraphStyle
-        }()
-        let mult = TextToolPreferences.lineHeightMultiple(for: data.formatting.lineSpacing)
-        let hasActiveSpacing = ((currentPara?.lineSpacing ?? 0) > 0.01) ||
-            ((currentPara?.lineHeightMultiple ?? 0) > 0.01 && abs((currentPara?.lineHeightMultiple ?? 1) - 1) > 0.005)
-        let wantsActiveSpacing = editorMultiLine && abs(mult - 1.0) > 0.005
-        if (abs(scale - textEditorLastAppliedScale) > 0.01 || hasActiveSpacing != wantsActiveSpacing),
+        // V236 (#2): Der Spacing-Vergleich als Auslöser ist RAUS — er flackerte
+        // pro Zeichen und baute `attributedText` mitten im Tippen/Scribble neu
+        // auf (Auswahl- und Formatverlust). Neuaufbau jetzt nur noch bei
+        // echtem Maßstabswechsel (Zoom); Abstands-Modi greifen über
+        // `syncLiveTextEditorStyle` (Format-Änderungen) und beim Öffnen.
+        if abs(scale - textEditorLastAppliedScale) > 0.01,
            textEditorView.markedTextRange == nil {
             let prevRange = textEditorView.selectedRange
             textEditorLastAppliedScale = scale
@@ -39195,6 +39332,7 @@ extension NotebookView: UITextViewDelegate {
         textEditorIsAutoGrowing = false
         caretTypingOverride = nil
         lastTextEditorCaretLocation = -1
+        editorSelectionFromTextChange = false
         textEditorView.resignFirstResponder()
         textEditorContainer.isHidden = true
         textEditorContainer.transform = .identity
@@ -39419,9 +39557,14 @@ extension NotebookView: UITextViewDelegate {
     /// typing cursor (caret) remains comfortably inside the visible unobstructed
     /// viewport on every keystroke, deletion, or selection move.
     private func ensureEditingCaretVisible(animated: Bool) {
+        // V236 (#2): Nie scrollen, während der Bleistift schreibt (Kontakt)
+        // oder IME/Scribble zusammensetzt — die Leinwand wanderte sonst unter
+        // der Spitze weg und Scribble verlor die Auswahl. Nachgeholt wird
+        // beim Abheben (Pose-Observer) bzw. nächsten Änderungslauf.
         guard let id = editingTextStrokeID,
               indexOfStroke(withID: id) != nil,
               !textEditorContainer.isHidden,
+              textEditorView.markedTextRange == nil, !shadowContact,
               pageSize.width > 0, canvasRect.height > 0 else { return }
         textEditorContainer.layoutIfNeeded()
         textEditorView.layoutIfNeeded()
@@ -39506,6 +39649,14 @@ extension NotebookView: UITextViewDelegate {
 
     func textViewDidChange(_ textView: UITextView) {
         guard textView === textEditorView else { return }
+        // V236 (#2): Diese Textänderung markieren — das folgende
+        // `textViewDidChangeSelection` darf die Tipp-Formatierung NICHT aus
+        // dem Modell neu ableiten (das erzeugte das Dünn/Dick-Stroben).
+        editorSelectionFromTextChange = true
+        // V236 (#2): Während IME/Scribble-Zusammensetzung weder Geometrie
+        // noch Rahmen anfassen — Rahmen-Sprünge unter der Bleistiftspitze
+        // ließen Scribble die Auswahl verlieren. Holt beim Wort-Commit nach.
+        guard textView.markedTextRange == nil else { return }
         recomputeEditingTextBoxGeometry()
         layoutActiveTextEditor()
         selectionBar.setColors(selectedColorsForSelectionBar())
@@ -39551,6 +39702,11 @@ extension NotebookView: UITextViewDelegate {
               let id = editingTextStrokeID, let idx = indexOfStroke(withID: id),
               let data = page.strokes[idx].textData else { return }
         let sel = textView.selectedRange
+        // V236 (#2): Stammt diese Meldung aus einer Textänderung (Tippen /
+        // Scribble-Wort / Paste), bleibt die explizite Tipp-Formatierung
+        // unangetastet — Ableitung nur bei echter Navigation (siehe unten).
+        let selectionFromTextChange = editorSelectionFromTextChange
+        editorSelectionFromTextChange = false
         if sel.length == 0 {
             ensureEditingCaretVisible(animated: true)
         }
@@ -39567,7 +39723,13 @@ extension NotebookView: UITextViewDelegate {
             // kurz aus den Modell-Attributen zurück. Erst Ortswechsel leitet
             // aus dem Nachbarzeichen ab.
             var nextTyping: TextFormatting
-            if sel.location == lastTextEditorCaretLocation {
+            if selectionFromTextChange {
+                // V236 (#2) TIPP-FOLGE: Format bleibt exakt, wie es der Nutzer
+                // (Dock/Caret-Wahl) eingestellt hat — nie gegen das Modell
+                // ableiten. Nur die typingAttributes aus ihr neu schreiben,
+                // damit UIKit-Drift (z. B. nach Scribble-Commits) nicht greift.
+                nextTyping = activeTypingFormatting
+            } else if sel.location == lastTextEditorCaretLocation {
                 nextTyping = data.formatting
                 applyLiveTypingAttributes(textView.typingAttributes, to: &nextTyping)
             } else if let ov = caretTypingOverride, ov.location == sel.location {

@@ -543,7 +543,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatHistoryScroll.backgroundColor = .clear
         chatHistoryScroll.alwaysBounceVertical = true
         // V235 (#1): Kein Touch-Verzögern — Long-Press (Gesamt-Auswahl) greift sofort.
-        chatHistoryScroll.delaysContentTouches = false
+        // V236 (#1): Standard (true) — der ScrollView wartet, bis sein Pan
+        // scheitert, und gibt der nativen Textauswahl Vorrang. V235s `false`
+        // ließ den Pan jede Markierungs-Geste stehlen („keine Markierung").
+        chatHistoryScroll.delaysContentTouches = true
         chatHistoryScroll.showsVerticalScrollIndicator = true
         detailView.addSubview(chatHistoryScroll)
 
@@ -1189,6 +1192,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // MARK: - V213 (#4): YouTube-Wiedergabe im Weltkugel-Fenster
 
     @objc private func playTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeImpactHaptic()
         guard let text = videoLinkField.text, !text.trimmingCharacters(in: .whitespaces).isEmpty,
               let videoID = Self.youtubeVideoID(from: text) else {
             // Ungültiger Link — Feld kurz visuell anmahnen.
@@ -1286,10 +1291,14 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func browserGoTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeSelectionHaptic()
         browserLoadFromAddressField()
     }
 
     @objc private func browserReloadTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeSelectionHaptic()
         if browserWebView.url != nil {
             browserWebView.reload()
         } else {
@@ -1298,12 +1307,16 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func browserBackTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeSelectionHaptic()
         if browserWebView.canGoBack {
             browserWebView.goBack()
         }
     }
 
     @objc private func browserForwardTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeSelectionHaptic()
         if browserWebView.canGoForward {
             browserWebView.goForward()
         }
@@ -1363,6 +1376,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // MARK: - V215 (#3): KI-Chat
 
     @objc private func chatPlusTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeImpactHaptic()
         // Plus-Button → Foto-Galerie, max. 3 Bilder insgesamt.
         guard chatAttachments.count < 3 else { return }
         var config = PHPickerConfiguration(photoLibrary: .shared())
@@ -1444,6 +1459,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func chatChipCloseTapped(_ sender: UIButton) {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeSelectionHaptic()
         // Kleines ✕ am Vorschau-Feld löscht genau dieses Bild.
         let index = sender.tag
         guard index >= 0 && index < chatAttachments.count else { return }
@@ -1598,6 +1615,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         label.textColor = .white
         label.text = text
         label.onLongPressSelectAll = { [weak self] tv in self?.enterChatSelectionMode(anchor: tv) }
+        label.onSelectionChange = { [weak self] _ in self?.refreshChatSelectionDoneVisibility() }
         container.addSubview(label)
         // V226 (#7f): gesendete Bildanhänge als Vorschau in der Nutzer-Nachricht.
         var imageViews: [UIImageView] = []
@@ -1669,6 +1687,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         label.textColor = .white
         label.text = message
         label.onLongPressSelectAll = { [weak self] tv in self?.enterChatSelectionMode(anchor: tv) }
+        label.onSelectionChange = { [weak self] _ in self?.refreshChatSelectionDoneVisibility() }
         container.addSubview(label)
         chatHistoryScroll.addSubview(container)
         chatMessageViews.append((container, label, "error", [iconView], nil))
@@ -1691,6 +1710,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         mdView.onLongPressSelectAll = { [weak self] anchor in
             self?.enterChatSelectionMode(anchor: anchor)
         }
+        mdView.onSelectionChange = { [weak self] in self?.refreshChatSelectionDoneVisibility() }
         container.addSubview(mdView)
         chatHistoryScroll.addSubview(container)
         chatMessageViews.append((container, nil, "assistant", [], mdView))
@@ -1715,10 +1735,18 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         isChatSelectionMode = false
         for entry in chatMessageViews {
             entry.label?.selectedRange = NSRange(location: 0, length: 0)
-            entry.label?.isSelectable = false
             entry.markdown?.setSelectionMode(false)
         }
         chatSelectionDoneButton.isHidden = true
+    }
+
+    /// V236 (#1): „Fertig" ist sichtbar, solange der Gesamt-Auswahlmodus
+    /// läuft ODER irgendwo eine native Markierung existiert; sonst versteckt.
+    private func refreshChatSelectionDoneVisibility() {
+        let anySelection = chatMessageViews.contains {
+            ($0.label?.selectedRange.length ?? 0) > 0 || ($0.markdown?.hasActiveSelection() ?? false)
+        }
+        chatSelectionDoneButton.isHidden = !(isChatSelectionMode || anySelection)
     }
 
     /// V235 (#1): Gesamt-Auswahlmodus nach einem Long-Press auf eine
@@ -1731,11 +1759,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         isChatSelectionMode = true
         for entry in chatMessageViews {
             entry.markdown?.setSelectionMode(true)
-            if let label = entry.label {
-                label.isSelectable = true
-                if label === anchor {
-                    label.selectedRange = NSRange(location: 0, length: (label.text as NSString).length)
-                }
+            if let label = entry.label, label === anchor {
+                label.selectedRange = NSRange(location: 0, length: (label.text as NSString).length)
             }
         }
         if let table = anchor as? MarkdownTableView {
@@ -1790,6 +1815,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // Das Overlay bleibt als unsichtbarer Platzhalter im Layout liegen.
 
     @objc private func chatErrorTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeSelectionHaptic()
         UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseIn]) {
             self.chatErrorOverlay.alpha = 0
@@ -2058,6 +2085,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func chatSidebarDimTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeSelectionHaptic()
         // V232 (#3): Klick rechts außerhalb der geöffneten Seitenleiste
         // schließt sie (Dim-Bereich). Ersetzt die V223-Entscheidung, nach der
         // nur der Zurück-Knopf schließen durfte.
@@ -2065,6 +2094,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func browserHideBarTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeSelectionHaptic()
         // V218 (#9): Pfeil-nach-oben blendet die Link-Zeile aus (mehr Platz).
         browserBarHidden = true
         browserAddressField.resignFirstResponder()
@@ -2076,6 +2107,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func browserShowBarTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeSelectionHaptic()
         // V218 (#9): Pfeil-nach-unten mittig oben blendet die Link-Zeile wieder ein.
         browserBarHidden = false
         UIView.animate(withDuration: 0.22, delay: 0,
@@ -2088,6 +2121,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // V221 (#6): „Pfeil-nach-oben mittig über Video (Klick → Ränder direkt ans Video,
     // oben eingeklappt mit Pfeil-nach-unten)".
     @objc private func videoCollapseTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeSelectionHaptic()
         guard !videoCollapsed else { return }
         // V222 (#4c): „Klick auf den Knopf: Fenster bitte nicht verkleinern, sondern
         // das Video wachsen lassen bis an die Ränder." — das FENSTER bleibt wie es
@@ -2101,6 +2136,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func videoExpandTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeSelectionHaptic()
         guard videoCollapsed else { return }
         videoCollapsed = false
         // V222 (#4c): Keine Fenster-Geometrie mehr — nur das Layout zurückschalten.
@@ -2274,6 +2311,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func chatSidebarRowTapped(_ sender: UIButton) {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeSelectionHaptic()
         // V230 (#5): Tippen direkt nach der Anzeige des Kontextmenüs ignorieren
         // (Loslassen des langen Drucks darf den Chat nicht versehentlich öffnen).
         if CACurrentMediaTime() - chatContextMenuEndedAt < 1.2 { return }
@@ -2292,6 +2331,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func chatSidebarNewChatTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeImpactHaptic()
         // V229 (#4): Seitenleiste schließen + neuen (leeren) Chat beginnen.
         // Der Store-Eintrag entsteht beim ersten Senden (`ensureActiveChat`).
         startNewChat()
@@ -2299,6 +2340,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func chatSidebarSettingsTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeSelectionHaptic()
         // V229 (#4): Einstellungen-Knopf unten → KI-Anbieter-Einstellungen.
         closeChatSidebar(animated: true)
         onOpenAISettings?()
@@ -2360,6 +2403,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 label.textColor = .white
                 label.text = message.content
                 label.onLongPressSelectAll = { [weak self] tv in self?.enterChatSelectionMode(anchor: tv) }
+        label.onSelectionChange = { [weak self] _ in self?.refreshChatSelectionDoneVisibility() }
                 container.addSubview(label)
                 var imageViews: [UIImageView] = []
                 for data in message.images {
@@ -2383,6 +2427,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 mdView.onLongPressSelectAll = { [weak self] anchor in
                     self?.enterChatSelectionMode(anchor: anchor)
                 }
+                mdView.onSelectionChange = { [weak self] in self?.refreshChatSelectionDoneVisibility() }
                 container.addSubview(mdView)
                 chatHistoryScroll.addSubview(container)
                 chatMessageViews.append((container, nil, "assistant", [], mdView))
@@ -2497,6 +2542,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func chatSidebarCloseTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeSelectionHaptic()
         closeChatSidebar(animated: true)
     }
 
@@ -2621,6 +2668,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func backTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeSelectionHaptic()
         guard detailVisible else { return }
         // V216 (G3): „mit dem Zurück Button oben links macht man die Seitenleiste wieder
         // weg" — solange die „Chats:"-Seite offen ist, schließt NUR sie.
@@ -2671,6 +2720,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // MARK: - Close
 
     @objc private func closeTapped() {
+        // V236 (#1): Haptik an jedem Element des Fensters.
+        globeImpactHaptic()
         // V223 (#8): „Tastatur bleibt auch nach Schließen des Globe-Fensters offen"
         // — beim Schließen wird IMMER die Texteingabe beendet.
         endEditing(true)
