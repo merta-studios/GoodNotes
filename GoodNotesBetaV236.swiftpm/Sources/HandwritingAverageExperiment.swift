@@ -307,8 +307,13 @@ enum HandwritingAverageExperiment {
             for idx in text.indices {
                 let ch = text[idx]
                 guard ch != " ", ch != "\t" else { continue }
-                guard let rectObservation = candidate.boundingBox(for: idx..<text.index(after: idx))
-                else { continue }
+                let rectObservation: VNRectangleObservation?
+                do {
+                    rectObservation = try candidate.boundingBox(for: idx..<text.index(after: idx))
+                } catch {
+                    rectObservation = nil
+                }
+                guard let rectObservation else { continue }
                 let bb = rectObservation.boundingBox
                 // Vision: normiert, Ursprung LINKS-UNTEN → Seite: y von oben.
                 let rect = CGRect(x: bb.minX, y: 1 - bb.maxY,

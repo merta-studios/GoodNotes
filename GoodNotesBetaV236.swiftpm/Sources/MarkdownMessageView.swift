@@ -470,7 +470,10 @@ final class MarkdownTableView: UIScrollView {
                     ? UIColor.white.withAlphaComponent(0.10)
                     : .clear
                 l.attributedText = ci < row.count ? row[ci] : NSAttributedString(string: "")
-                l.onSelectionChange = { [weak self] _ in self?.onSelectionChange?(self) }
+                l.onSelectionChange = { [weak self] _ in
+                    guard let self else { return }
+                    self.onSelectionChange?(self)
+                }
                 addSubview(l)
                 cellLabels.append(l)
             }
