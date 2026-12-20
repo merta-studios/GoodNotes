@@ -27,7 +27,8 @@ enum HandwritingAverageExperiment {
     /// Eine gemittelte Glyphe: Strokes als resampelte Punktfolgen im
     /// Einheitskasten [0,1]×[0,1] (x nach rechts, y nach unten).
     struct Glyph {
-        var strokes: [[[CGPoint]]]
+        /// Je Stroke eine resampelte Punktfolge.
+        var strokes: [[CGPoint]]
         var widthMM: CGFloat
         var heightMM: CGFloat
         var strokeWidthMM: CGFloat
@@ -144,7 +145,7 @@ enum HandwritingAverageExperiment {
         let pool = poolAll.filter { $0.strokes.count == modal }
         guard !pool.isEmpty else { return nil }
 
-        var accumulated: [[[CGPoint]]]? = nil
+        var accumulated: [[CGPoint]]? = nil
         var widthSum: CGFloat = 0
         var heightSum: CGFloat = 0
         var strokeWSum: CGFloat = 0
@@ -306,8 +307,9 @@ enum HandwritingAverageExperiment {
             for idx in text.indices {
                 let ch = text[idx]
                 guard ch != " ", ch != "\t" else { continue }
-                guard let bb = candidate.boundingBox(for: idx..<text.index(after: idx))
+                guard let rectObservation = candidate.boundingBox(for: idx..<text.index(after: idx))
                 else { continue }
+                let bb = rectObservation.boundingBox
                 // Vision: normiert, Ursprung LINKS-UNTEN → Seite: y von oben.
                 let rect = CGRect(x: bb.minX, y: 1 - bb.maxY,
                                   width: bb.width, height: bb.height)
