@@ -620,34 +620,11 @@ final class MarkdownMessageView: UIView {
         didSet { propagateLinkHandler() }
     }
 
-    /// V235 (#1): Long-Press auf einem Block → Host (Weltkugel) aktiviert den
-    /// Gesamt-Auswahlmodus und markiert den angetippten Block komplett.
-    /// `anchor` ist die `ChatSelectableTextView` oder `MarkdownTableView`.
-    var onLongPressSelectAll: ((UIView) -> Void)? {
-        didSet { propagateLongPressHandler() }
-    }
-
     /// V227 (#8): Link-Taps der selektierbaren TextViews ans Host-Fenster melden.
     private func propagateLinkHandler() {
         func visit(_ view: UIView) {
             if let textView = view as? ChatSelectableTextView {
                 textView.onOpenLink = onOpenLink
-            }
-            for sub in view.subviews { visit(sub) }
-        }
-        for sub in subviews { visit(sub) }
-    }
-
-    private func propagateLongPressHandler() {
-        func visit(_ view: UIView) {
-            if let textView = view as? ChatSelectableTextView {
-                textView.onLongPressSelectAll = { [weak self] tv in
-                    self?.onLongPressSelectAll?(tv)
-                }
-            } else if let table = view as? MarkdownTableView {
-                table.onLongPressSelectAll = { [weak self] tb in
-                    self?.onLongPressSelectAll?(tb)
-                }
             }
             for sub in view.subviews { visit(sub) }
         }
