@@ -776,6 +776,13 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             var v: UIView? = hitTest(pt, with: nil)
             while let cur = v, cur !== self {
                 if cur is UIControl { return false }
+                // V237 (#1): Scroll-/Text-/Web-Inhalte gehören NIE dem Fenster-
+                // Drag: TextViews (UIScrollView-Subklasse!), Chat-/Sidebar-/
+                // Raster-ScrollViews und die WebView bekamen sonst den Pan
+                // geklaut — genau deshalb war keine Textmarkierung möglich und
+                // die Sidebar ließ sich nicht scrollen. Ziehen bleibt über
+                // Kopfband + Randstreifen (oben) zuverlässig möglich.
+                if cur is UIScrollView || cur is WKWebView { return false }
                 if cur === resizeGrabber { return false }
                 v = cur.superview
             }
@@ -1614,7 +1621,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         label.font = UIFont.systemFont(ofSize: 16)
         label.textColor = .white
         label.text = text
-        label.onLongPressSelectAll = { [weak self] tv in self?.enterChatSelectionMode(anchor: tv) }
         label.onSelectionChange = { [weak self] _ in self?.refreshChatSelectionDoneVisibility() }
         container.addSubview(label)
         // V226 (#7f): gesendete Bildanhänge als Vorschau in der Nutzer-Nachricht.
@@ -1686,7 +1692,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         label.font = UIFont.systemFont(ofSize: 12.5)
         label.textColor = .white
         label.text = message
-        label.onLongPressSelectAll = { [weak self] tv in self?.enterChatSelectionMode(anchor: tv) }
         label.onSelectionChange = { [weak self] _ in self?.refreshChatSelectionDoneVisibility() }
         container.addSubview(label)
         chatHistoryScroll.addSubview(container)
@@ -1706,9 +1711,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         mdView.defersContentLayout = isResizing
         mdView.onOpenLink = { url in
             UIApplication.shared.open(url)
-        }
-        mdView.onLongPressSelectAll = { [weak self] anchor in
-            self?.enterChatSelectionMode(anchor: anchor)
         }
         mdView.onSelectionChange = { [weak self] in self?.refreshChatSelectionDoneVisibility() }
         container.addSubview(mdView)
@@ -1746,37 +1748,17 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         let anySelection = chatMessageViews.contains {
             ($0.label?.selectedRange.length ?? 0) > 0 || ($0.markdown?.hasActiveSelection() ?? false)
         }
-        chatSelectionDoneButton.isHidden = !(isChatSelectionMode || anySelection)
+        let show = isChatSelectionMode || anySelection
+        // V237 (#1): Dezente Auswahl-Haptik, sobald eine Markierung entsteht.
+        if show && chatSelectionDoneButton.isHidden { globeSelectionHaptic() }
+        chatSelectionDoneButton.isHidden = !show
     }
 
-    /// V235 (#1): Gesamt-Auswahlmodus nach einem Long-Press auf eine
-    /// Nachricht: Jede Nachricht wird selektierbar, der angetippte Block
-    /// komplett markiert (TextViews über ihre volle Auswahl, Tabellen über
-    /// die Hervorhebung + Zwischenablage). Die Anzeige bleibt unverändert
-    /// (kein Scrollen, kein Layoutwechsel) — beenden per „Fertig“ oben rechts.
-    private func enterChatSelectionMode(anchor: UIView) {
-        globeSelectionHaptic()
-        isChatSelectionMode = true
-        for entry in chatMessageViews {
-            entry.markdown?.setSelectionMode(true)
-            if let label = entry.label, label === anchor {
-                label.selectedRange = NSRange(location: 0, length: (label.text as NSString).length)
-            }
-        }
-        if let table = anchor as? MarkdownTableView {
-            UIPasteboard.general.string = table.allTextForCopy()
-        } else {
-            var cursor: UIView? = anchor
-            while let v = cursor {
-                if let md = v as? MarkdownMessageView {
-                    md.selectAllText(in: anchor)
-                    break
-                }
-                cursor = v.superview
-            }
-        }
-        setNeedsLayout()
-    }
+    // V237 (#1): `enterChatSelectionMode` (Long-Press-Select-All) ist entfernt —
+    // die native Textauswahl der Views ist allein zuständig (zuverlässiger).
+    // „Fertig“ erscheint per `refreshChatSelectionDoneVisibility` mit jeder
+    // Markierung und löscht sie per `exitChatSelectionMode` wieder.
+
 
     @objc private func chatSelectionDoneTapped() {
         globeImpactHaptic()
@@ -2402,8 +2384,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 label.font = UIFont.systemFont(ofSize: 16)
                 label.textColor = .white
                 label.text = message.content
-                label.onLongPressSelectAll = { [weak self] tv in self?.enterChatSelectionMode(anchor: tv) }
-        label.onSelectionChange = { [weak self] _ in self?.refreshChatSelectionDoneVisibility() }
+                label.onSelectionChange = { [weak self] _ in self?.refreshChatSelectionDoneVisibility() }
                 container.addSubview(label)
                 var imageViews: [UIImageView] = []
                 for data in message.images {
@@ -2424,9 +2405,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 container.layer.cornerCurve = .continuous
                 let mdView = MarkdownMessageView(markdown: message.content)
                 mdView.defersContentLayout = isResizing
-                mdView.onLongPressSelectAll = { [weak self] anchor in
-                    self?.enterChatSelectionMode(anchor: anchor)
-                }
                 mdView.onSelectionChange = { [weak self] in self?.refreshChatSelectionDoneVisibility() }
                 container.addSubview(mdView)
                 chatHistoryScroll.addSubview(container)
@@ -2838,6 +2816,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 // MARK: - V210 (#5): Raster-Button (quadratisch, Titel UNTEN, kein Icon)
 
 final class GlobeGridButton: UIControl {
+    /// V237 (#1): Haptik an JEDEM Element — auch an den Raster-Kacheln selbst.
+    private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
     private let box = UIView()
     private let titleLabel = UILabel()
     private var isHovering = false
@@ -2870,6 +2850,8 @@ final class GlobeGridButton: UIControl {
     required init?(coder: NSCoder) { return nil }
 
     @objc private func tapped() {
+        tapFeedback.prepare()
+        tapFeedback.impactOccurred()
         onTap?()
     }
 

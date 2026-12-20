@@ -241,7 +241,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         // touchesBegan fallengelassen). Bewusste Pencil-Taps
                         // weiter weg committen wie bisher.
                         let pencilRecentlyActive = pencilWasDown || pencilIntentFresh || pencilRecentlyLifted
-                        if !(isPointNearTextEditor(point, margin: 56) && pencilRecentlyActive),
+                        if !(isPointNearTextEditor(point, margin: 120) && pencilRecentlyActive),
                            let committingID = editingTextStrokeID {
                             pendingTextCommitTap = (id: committingID, at: CACurrentMediaTime(),
                                                     start: point, deferred: false)
@@ -1134,11 +1134,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lastMultiTouchZoomOffset: CGPoint?
     private var lastMultiTouchZoomScale: CGFloat?
     private var sidebarAnimToken: UInt64 = 0
-    private var zoomOutFloorRatchet: CGFloat = 1.0
-    /// V233 (#3): Durch die ZoomView-Coverage (Panel bedeckt >50 %) gesenkter
-    /// Zoom-Out-Floor — wird beim Schließen der Zoom-Ansicht wiederhergestellt,
-    /// damit der Floor nicht dauerhaft auf dem Coverage-Ziel kleben bleibt.
-    private var zoomOutFloorRatchetBeforeZoomCoverage: CGFloat?
+    /// V237 (#4): Dokument-weiter Zoom-Out-Floor (aus der GRÖSSTEN Seite des
+    /// Dokuments) — nur in `syncFingerScrollViewGeometry` neu berechnet. Ersetzt
+    /// die alte Ratsche, die beim Seitenwechsel den Zoom automatisch mitzog.
+    private var documentMinimumZoom: CGFloat = 1.0
+    /// V233 (#3) / V237 (#4): Temporärer Floor NUR, solange die Zoom-Ansicht
+    /// die Hauptansicht abdeckt (Coverage-Ziel) — wird beim Schließen gelöscht.
+    private var zoomCoverageFloor: CGFloat?
     /// V231 (#6): Eingefrorener Zoom-out-Floor für die Dauer einer Pinch-
     /// Geste inkl. Settle-Motion (Wert bei Gestenbeginn, s. `handleOwnedPinch`).
     private var frozenZoomOutFloor: CGFloat? = nil
@@ -1877,28 +1879,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return max(1 / 0.14, canvasRect.width / (referenceWidth * 0.14))
     }
 
-    private func visibleFitMinimumZoom(forZoom z: CGFloat? = nil, offsetY: CGFloat? = nil) -> CGFloat {
+    /// V237 (#4): Der Zoom-Out-Floor ist eine reine DOKUMENT-Eigenschaft: die
+    /// größte Seite des ganzen Dokuments muss herausgezoomt in die Ansicht
+    /// passen. Er wird NUR bei Dokument-/Fensterwechseln (in
+    /// `syncFingerScrollViewGeometry`) berechnet — niemals aus dem sichtbaren
+    /// Band. Vorher folgte er den sichtbaren Seiten: beim Scrollen von einer
+    /// breiten auf eine dünne Seite stieg der Floor, klemmte die Geometrie
+    /// über der echten `zoomScale` und der Zoom „ging automatisch wieder rein“
+    /// (inkl. falscher Text-Layouts bis zum manuellen Re-Zoom).
+    private func visibleFitMinimumZoom() -> CGFloat {
         let layout = documentLayout
         guard layout.pageCount > 0, canvasRect.width > 40, canvasRect.height > 40 else { return 1.0 }
-        let activeZ = max(0.15, z ?? fingerScrollView.zoomScale)
-        let offY = offsetY ?? fingerScrollView.contentOffset.y
-        let visMinY = offY / activeZ
-        let visMaxY = (offY + canvasRect.height) / activeZ
         var maxW: CGFloat = 0
         var maxH: CGFloat = 0
-        var found = false
         for i in 0..<layout.pageCount {
             let r = layout.localRect(forPage: i)
-            if r.maxY >= visMinY && r.minY <= visMaxY {
-                maxW = max(maxW, r.width)
-                maxH = max(maxH, r.height)
-                found = true
-            }
-        }
-        if !found {
-            let r = layout.localRect(forPage: max(0, min(layout.pageCount - 1, activePageIndex)))
-            maxW = r.width
-            maxH = r.height
+            maxW = max(maxW, r.width)
+            maxH = max(maxH, r.height)
         }
         guard maxW > 1, maxH > 1 else { return 1.0 }
         let fitW = (canvasRect.width - 24) / maxW
@@ -1906,27 +1903,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return max(0.18, min(1.0, min(fitW, fitH)))
     }
 
-    /// Dynamic zoom-out floor: scales down so large formats (up to 50×50 cm) fit centered
-    /// in the viewport, while never auto-zooming in when scrolling onto smaller pages;
-    /// ratchets back up to 1.0 only as the user manually zooms back in.
+    /// V237 (#4): Zoom-Out-Floor als Dokument-Konstante. Priorität: während
+    /// einer Pinch-Geste der eingefrorene Wert, sonst der temporäre
+    /// Coverage-Floor der offenen Zoom-Ansicht, sonst der Dokument-Floor.
+    /// Der Floor ändert sich beim Scrollen/Seitenwechsel NIE — der Zoom folgt
+    /// ausschließlich der Hand des Nutzers.
     private var effectiveMinimumZoom: CGFloat {
-        // V231 (#6): Während Pinch + Settle-Motion liefert der EINGEFRORENE
-        // Floor (Wert bei Gestenbeginn). Vorher wurde `visibleFitMinimumZoom`
-        // pro Frame live neu berechnet — das Sichtband ändert sich beim
-        // Zoomen selbst (andere Seiten → anderes maxW/maxH → unstetiger
-        // Floor), und der Ratchet lief mitten in der Geste hinterher: Zoom,
-        // RubberBand und Settle-Ziel widersprachen sich → sichtbare Sprünge.
         if let frozenZoomOutFloor { return frozenZoomOutFloor }
-        return min(visibleFitMinimumZoom(), zoomOutFloorRatchet)
-    }
-
-    private func updateZoomOutFloorRatchet(forSettledOrRisingZoom z: CGFloat) {
-        let visMin = visibleFitMinimumZoom(forZoom: z)
-        if visMin < zoomOutFloorRatchet {
-            zoomOutFloorRatchet = max(visMin, min(1.0, z))
-        } else if z > zoomOutFloorRatchet {
-            zoomOutFloorRatchet = min(1.0, z)
-        }
+        if let zoomCoverageFloor { return zoomCoverageFloor }
+        return documentMinimumZoom
     }
     private var pan: CGPoint = .zero {
         didSet { if !syncingFingerScrollView && canvasGeometryLayoutDepth == 0 { updatePencilKitSurfaceGeometry() } }
@@ -12198,6 +12183,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             origin: CGPoint(x: bounds.minX, y: bounds.minY),
             maxX: min(1, bounds.maxX),
             emHeight: emHeight,
+            pageWidthMM: CGFloat(page.widthMillimeters),
             pageHeightMM: CGFloat(page.heightMillimeters))
         guard !newStrokes.isEmpty else {
             fail("Aus den gefundenen Beispielen konnte kein Text in Handschrift gesetzt werden.")
@@ -21837,6 +21823,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if lastFingerCanvasRect != canvasRect || lastFingerContentSize != docSize {
             lastVisibleBandKey = -1
         }
+        // V237 (#4): Dokument-Zoom-Floor NUR hier neu berechnen (Dokument-/
+        // Fensterwechsel) — der Zoom darf sich beim Scrollen nie verändern.
+        documentMinimumZoom = visibleFitMinimumZoom()
         // Reconfigure UIScrollView geometry only when canvasRect, pageSize, pageCount, or template
         // genuinely changes (launch, rotation, split view, add page, template change), never mid-gesture.
         syncingFingerScrollView = true
@@ -23353,9 +23342,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // bleibt für die folgende Settle-Motion gültig (Freigabe in
             // `stopOwnedMotion`), `startOwnedMotion` zielt damit exakt auf
             // dieselbe Grenze, gegen die die Geste elastisch war.
-            if actualZoom >= minZ - 0.0005 {
-                updateZoomOutFloorRatchet(forSettledOrRisingZoom: actualZoom)
-            }
+            // V237 (#4): Keine Ratsche mehr nachführen — der Floor ist
+            // dokumentweit konstant; der Zoom folgt nur der Hand des Nutzers.
             startOwnedMotion()
         default: break
         }
@@ -36758,14 +36746,10 @@ extension NotebookView: UITextViewDelegate {
         isZoomViewActive = active
         isZoomAreaDrawing = false
         if !active {
-            // V233 (#3): Den durch die Coverage gesenkten Zoom-Out-Floor
-            // wiederherstellen (höheren, manuellen Stand nie absenken) —
-            // sonst bleibt der Floor nach dem Schließen dauerhaft unten und
-            // der Nutzer zoomt danach viel zu weit heraus.
-            if let savedFloor = zoomOutFloorRatchetBeforeZoomCoverage {
-                zoomOutFloorRatchet = max(zoomOutFloorRatchet, savedFloor)
-                zoomOutFloorRatchetBeforeZoomCoverage = nil
-            }
+            // V237 (#4): Temporären Coverage-Floor löschen — der Dokument-Floor
+            // gilt wieder (vorher wurde eine Ratsche restauriert, die den Zoom
+            // beim Seitenwechsel mitzog).
+            zoomCoverageFloor = nil
             // V188 (#7) / V189 (#6): Remember exact Zoom View position + zoom level in RAM ONLY
             // for the page that the Zoom Box is actually sitting on right now!
             let zIdx = zoomPrimaryPageIndex()
@@ -37173,14 +37157,11 @@ extension NotebookView: UITextViewDelegate {
         let targetCoverage: CGFloat = 0.45
         let k = sqrt(visArea * targetCoverage / boxArea)
         let targetZoom = max(0.15, zoom * min(1, k))
-        if targetZoom < zoomOutFloorRatchet {
-            // V233 (#3): Vorherigen Floor merken — er wird beim Schließen der
-            // Zoom-Ansicht wiederhergestellt (die Senkung gilt nur, solange
-            // das Panel die Hauptansicht abdeckt).
-            if zoomOutFloorRatchetBeforeZoomCoverage == nil {
-                zoomOutFloorRatchetBeforeZoomCoverage = zoomOutFloorRatchet
-            }
-            zoomOutFloorRatchet = targetZoom
+        if targetZoom < effectiveMinimumZoom {
+            // V237 (#4): Temporärer Coverage-Floor — gilt nur, solange die
+            // Zoom-Ansicht die Hauptansicht abdeckt; wird beim Schließen
+            // gelöscht (kein dauerhafter Ratchet mehr).
+            zoomCoverageFloor = targetZoom
         }
 
         let targetCenter = CGPoint(x: upperRect.midX, y: upperRect.midY)
@@ -39155,6 +39136,15 @@ extension NotebookView: UITextViewDelegate {
         } else {
             textEditorView.selectedRange = NSRange(location: textLen, length: 0)
         }
+        // V237 (#2): Frisch geöffnet → Tipp-Format IMMER aus dem Zeichen VOR
+        // dem Caret ableiten (Format + Farbe des letzten Buchstabens) — nie
+        // aus Alt-Werten einer früheren Editor-Session oder dem Dock-Stand.
+        // `lastTextEditorCaretLocation = -1` verhindert zugleich, dass der
+        // erste Selection-Lauf in den Sticky-Zweig läuft.
+        lastTextEditorCaretLocation = -1
+        caretTypingOverride = nil
+        editorSelectionFromTextChange = false
+        deriveTypingFormattingFromCaret()
 
         // V92: Creating (or opening) a text box from `.text` ALWAYS switches active tool
         // to `.lasso` in `.textEdit` mode (preserving `isTextToolPinned` & `returnToTextToolWhenCleared`!).
@@ -39653,10 +39643,19 @@ extension NotebookView: UITextViewDelegate {
         // `textViewDidChangeSelection` darf die Tipp-Formatierung NICHT aus
         // dem Modell neu ableiten (das erzeugte das Dünn/Dick-Stroben).
         editorSelectionFromTextChange = true
-        // V236 (#2): Während IME/Scribble-Zusammensetzung weder Geometrie
-        // noch Rahmen anfassen — Rahmen-Sprünge unter der Bleistiftspitze
-        // ließen Scribble die Auswahl verlieren. Holt beim Wort-Commit nach.
-        guard textView.markedTextRange == nil else { return }
+        // V237 (#2): Während IME/Scribble die Box MITWACHSEN lassen — sonst
+        // schreibt der Pencil unterhalb der Box, der Host-Touch committet die
+        // Eingabe und es flippt ständig in den .textBoxEdit-Modus. Ausnahme:
+        // boden-verankerte Boxen pausieren (dort würde Wachstum die Glyphen
+        // unter der Spitze verschieben); der attributedText-Neuaufbau bleibt
+        // per Guard im Layout ohnehin gesperrt.
+        guard textView.markedTextRange == nil else {
+            if !shouldAnchorTextBoxBottom {
+                recomputeEditingTextBoxGeometry()
+                layoutActiveTextEditor()
+            }
+            return
+        }
         recomputeEditingTextBoxGeometry()
         layoutActiveTextEditor()
         selectionBar.setColors(selectedColorsForSelectionBar())
@@ -39696,17 +39695,56 @@ extension NotebookView: UITextViewDelegate {
         }
     }
 
+    /// V237 (#2): Tipp-Format aus dem Zeichen unmittelbar VOR dem Caret
+    /// ableiten (inkl. Farbe) — die eine Regel fürs Weiter­schreiben beim
+    /// Neu-Hineintippen. Bei Caret an Position 0 gilt das erste Zeichen.
+    private func deriveTypingFormattingFromCaret() {
+        guard let id = editingTextStrokeID, let idx = indexOfStroke(withID: id),
+              let data = page.strokes[idx].textData else { return }
+        let sel = textEditorView.selectedRange
+        guard sel.length == 0 else { return }
+        var next = data.formatting
+        let totalLen = (data.text as NSString).length
+        if totalLen > 0 {
+            let probeLoc = max(0, min(totalLen - 1, sel.location > 0 ? sel.location - 1 : 0))
+            let probeRange = NSRange(location: probeLoc, length: 1)
+            let flags = data.effectiveFlags(in: probeRange)
+            next.isBold = flags.bold ?? data.formatting.isBold
+            next.isItalic = flags.italic ?? data.formatting.isItalic
+            next.isUnderline = flags.underline ?? data.formatting.isUnderline
+            next.isStrikethrough = flags.strikethrough ?? data.formatting.isStrikethrough
+            if let c = data.colorHexes(in: probeRange).first {
+                next.colorHex = c
+            }
+        }
+        activeTypingFormatting = next
+        activeTextFormatting.colorHex = next.colorHex
+        let scale = max(0.25, pageFrame.width / TextBoxGeometry.referenceWidth)
+        let refBox = TextBoxGeometry.referenceBox(of: page.strokes[idx])
+        let insetRef = TextBoxGeometry.uniformInsetRef(for: data.formatting)
+        let innerW = max(2, refBox.widthRef - insetRef * 2)
+        let multi = !data.text.isEmpty && TextBoxGeometry.isMultiLine(data: data, innerWidthRef: innerW)
+        textEditorView.typingAttributes = TextToolPreferences.attributes(
+            for: next, scale: scale, applyLineSpacing: multi)
+        refreshTextDock()
+    }
+
     func textViewDidChangeSelection(_ textView: UITextView) {
+        // V237 (#2): Das Textänderungs-Flag IMMER zuerst konsumieren — sonst
+        // leakt es über die markedTextRange-Sperre hinweg in eine spätere
+        // Navigation und die Ableitung aus dem letzten Buchstaben wird
+        // übersprungen (Format/Farbe blieben vom alten Stand stehen).
+        let selectionFromTextChange = editorSelectionFromTextChange
+        editorSelectionFromTextChange = false
         guard textView === textEditorView,
               textView.markedTextRange == nil,
               let id = editingTextStrokeID, let idx = indexOfStroke(withID: id),
               let data = page.strokes[idx].textData else { return }
         let sel = textView.selectedRange
-        // V236 (#2): Stammt diese Meldung aus einer Textänderung (Tippen /
-        // Scribble-Wort / Paste), bleibt die explizite Tipp-Formatierung
-        // unangetastet — Ableitung nur bei echter Navigation (siehe unten).
-        let selectionFromTextChange = editorSelectionFromTextChange
-        editorSelectionFromTextChange = false
+        // V236 (#2) / V237 (#2): Stammt diese Meldung aus einer Textänderung
+        // (Tippen / Scribble-Wort / Paste), bleibt die explizite
+        // Tipp-Formatierung unangetastet — Ableitung aus dem letzten
+        // Buchstaben nur bei echter Navigation (siehe unten).
         if sel.length == 0 {
             ensureEditingCaretVisible(animated: true)
         }
@@ -39728,6 +39766,7 @@ extension NotebookView: UITextViewDelegate {
                 // (Dock/Caret-Wahl) eingestellt hat — nie gegen das Modell
                 // ableiten. Nur die typingAttributes aus ihr neu schreiben,
                 // damit UIKit-Drift (z. B. nach Scribble-Commits) nicht greift.
+                caretTypingOverride = nil
                 nextTyping = activeTypingFormatting
             } else if sel.location == lastTextEditorCaretLocation {
                 nextTyping = data.formatting

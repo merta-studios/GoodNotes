@@ -7,9 +7,6 @@ import UIKit
 /// umbrechen immer mehrzeilig).
 final class ChatSelectableTextView: UITextView, UITextViewDelegate {
     var onOpenLink: ((URL) -> Void)?
-    /// V235 (#1): Long-Press auf dieser Nachricht → Host aktiviert den
-    /// Gesamt-Auswahlmodus und markiert den Text dieser View komplett.
-    var onLongPressSelectAll: ((ChatSelectableTextView) -> Void)?
     /// V236 (#1): Host zeigt den „Fertig“-Knopf, solange irgendwo im Chat
     /// eine Markierung existiert (native System-Markierung, immer aktiv).
     var onSelectionChange: ((ChatSelectableTextView) -> Void)?
@@ -34,12 +31,11 @@ final class ChatSelectableTextView: UITextView, UITextViewDelegate {
 
     private func configureSelectable() {
         isEditable = false
-        // V236 (#1): IMMER selektierbar — die native System-Markierung
-        // (Lupe, Griffe, Ziehen zum Erweitern) ist der zuverlässige Weg. Der
-        // V235-Ansatz (erst Long-Press schaltet selektierbar) scheiterte im
-        // Test: Scroll-Pan fraß die Geste, bevor der Modus je griff. Der
-        // eigene Long-Press markiert zusätzlich die GANZE Nachricht
-        // (Komfort); Scrollen bleibt Sache des Chat-ScrollView-Pans, dessen
+        // V236 (#1) / V237 (#1): IMMER selektierbar — die native System-
+        // Markierung (Lupe, Griffe, Ziehen zum Erweitern) ist der
+        // zuverlässige Weg. Der eigene Long-Press-Select-All (V235/V236)
+        // kollidierte mit der nativen Geste und ist entfernt (V237);
+        // Scrollen bleibt Sache des Chat-ScrollView-Pans, dessen
         // `delaysContentTouches` dem Inhalt Vorrang gibt (Standard-iOS).
         isSelectable = true
         isScrollEnabled = false
@@ -51,16 +47,8 @@ final class ChatSelectableTextView: UITextView, UITextViewDelegate {
         adjustsFontForContentSizeCategory = false
         // V228 (#5d): KEIN `.staticText`-Trait — der behinderte die
         // Textauswahl-Gesten (Markieren/Kopieren) spürbar.
-        let press = UILongPressGestureRecognizer(target: self,
-                                                 action: #selector(handleSelectAllLongPress(_:)))
-        press.minimumPressDuration = 0.35
-        press.cancelsTouchesInView = false
-        addGestureRecognizer(press)
-    }
-
-    @objc private func handleSelectAllLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began else { return }
-        onLongPressSelectAll?(self)
+        // V237 (#1): Bewusst KEIN eigener Long-Press-Recognizer — die native
+        // Auswahl-Geste der TextView bleibt allein zuständig.
     }
 
     /// V236 (#1): „Fertig“-Knopf des Hosts an Auswahländerungen koppeln.
@@ -414,9 +402,6 @@ enum MathTypesetter {
 /// natürliche Breite; nur wenn sie zusammen breiter als der Chat sind, wird
 /// seitlich gescrollt (vertikal bleibt der Chat-Scroll verantwortlich).
 final class MarkdownTableView: UIScrollView {
-    /// V235 (#1): Long-Press auf der Tabelle → Host aktiviert den
-    /// Gesamt-Auswahlmodus (alle Zellen werden markiert).
-    var onLongPressSelectAll: ((MarkdownTableView) -> Void)?
     /// V236 (#1): Weiterleitung der Zellen-Auswahl an den Host („Fertig“).
     var onSelectionChange: ((MarkdownTableView) -> Void)?
     private var cellLabels: [ChatSelectableTextView] = []
@@ -450,11 +435,6 @@ final class MarkdownTableView: UIScrollView {
         delaysContentTouches = true
         contentInsetAdjustmentBehavior = .never
         decelerationRate = .fast
-        let press = UILongPressGestureRecognizer(target: self,
-                                                 action: #selector(handleSelectAllLongPress(_:)))
-        press.minimumPressDuration = 0.35
-        press.cancelsTouchesInView = false
-        addGestureRecognizer(press)
         let cols = headers.count
         for (ri, row) in ([headers] + rows).enumerated() {
             // IMMER `cols` Zellen pro Zeile (unvollständige Zeilen mit "" auffüllen)
@@ -480,12 +460,7 @@ final class MarkdownTableView: UIScrollView {
         }
     }
 
-    @objc private func handleSelectAllLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began else { return }
-        onLongPressSelectAll?(self)
-    }
-
-    /// V235 (#1): Gesamter Tabellentext (Zellen mit „ | “, Zeilen mit
+    /// V236 (#1): Gesamter Tabellentext (Zellen mit „ | “, Zeilen mit
     /// Zeilenumbruch) für die Zwischenablage im Auswahlmodus.
     func allTextForCopy() -> String {
         ([headers] + rows).map { row in
@@ -645,34 +620,11 @@ final class MarkdownMessageView: UIView {
         didSet { propagateLinkHandler() }
     }
 
-    /// V235 (#1): Long-Press auf einem Block → Host (Weltkugel) aktiviert den
-    /// Gesamt-Auswahlmodus und markiert den angetippten Block komplett.
-    /// `anchor` ist die `ChatSelectableTextView` oder `MarkdownTableView`.
-    var onLongPressSelectAll: ((UIView) -> Void)? {
-        didSet { propagateLongPressHandler() }
-    }
-
     /// V227 (#8): Link-Taps der selektierbaren TextViews ans Host-Fenster melden.
     private func propagateLinkHandler() {
         func visit(_ view: UIView) {
             if let textView = view as? ChatSelectableTextView {
                 textView.onOpenLink = onOpenLink
-            }
-            for sub in view.subviews { visit(sub) }
-        }
-        for sub in subviews { visit(sub) }
-    }
-
-    private func propagateLongPressHandler() {
-        func visit(_ view: UIView) {
-            if let textView = view as? ChatSelectableTextView {
-                textView.onLongPressSelectAll = { [weak self] tv in
-                    self?.onLongPressSelectAll?(tv)
-                }
-            } else if let table = view as? MarkdownTableView {
-                table.onLongPressSelectAll = { [weak self] tb in
-                    self?.onLongPressSelectAll?(tb)
-                }
             }
             for sub in view.subviews { visit(sub) }
         }
