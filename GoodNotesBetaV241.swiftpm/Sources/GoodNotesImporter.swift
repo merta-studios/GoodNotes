@@ -692,7 +692,7 @@ enum GoodNotesImporter {
     }
 
     static func u32ToFloat32(_ v: Int64) -> Float {
-        Float(bitPattern: UInt32(bitPattern: Int32(truncating: v)))
+        Float(bitPattern: UInt32(bitPattern: Int32(truncatingIfNeeded: v)))
     }
     static func tplNumber(_ v: TplValue) -> Double? {
         switch v {
