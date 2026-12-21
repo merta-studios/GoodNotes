@@ -9388,7 +9388,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         guard let name = sender.accessibilityLabel, !name.isEmpty else { return }
         let alert = UIAlertController(
             title: "Key umbenennen",
-            message: "Neuer Name für den Key \u201e\(name)\u201c:",
+            message: "Neuer Name für den Key „\(name)“:",
             preferredStyle: .alert)
         alert.addTextField { tf in
             tf.text = name
@@ -9405,7 +9405,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
             if AIProviderKeyStore.keyNames().contains(raw) {
                 let dup = UIAlertController(
                     title: "Name bereits vergeben",
-                    message: "Es existiert bereits ein Key mit dem Namen \u201e\(raw)\u201c. Bitte einen anderen Namen wählen.",
+                    message: "Es existiert bereits ein Key mit dem Namen „\(raw)“. Bitte einen anderen Namen wählen.",
                     preferredStyle: .alert)
                 dup.addAction(UIAlertAction(title: "OK", style: .default))
                 self?.presentHostedAlert(dup)
@@ -9424,7 +9424,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         onInteraction?(row, row.wasPressedByPencil)
         let alert = UIAlertController(
             title: "Key löschen?",
-            message: "Der Key \u201e\(name)\u201c wird dauerhaft entfernt. Das kann nicht rückgängig gemacht werden.",
+            message: "Der Key „\(name)“ wird dauerhaft entfernt. Das kann nicht rückgängig gemacht werden.",
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
         alert.addAction(UIAlertAction(title: "Löschen", style: .destructive) { [weak self] _ in
