@@ -1555,7 +1555,18 @@ enum PageTemplateRenderer {
             if let img = PageTemplateImageCache.shared.imageForDrawing(
                 for: template.importedImageID, maxPixel: destPixel) {
                 UIGraphicsPushContext(ctx)
-                img.draw(in: frame)
+                // V240 (#5): Seitenverhältnis behalten (nie dehnen) — das
+                // Bild wird passend in den Frame gelegt; die vorher gefüllte
+                // Papierfarbe (Weiß bei Importen) zeigt als Letterbox.
+                let imgSize = img.size
+                let fitScale = min(frame.width / max(1, imgSize.width),
+                                   frame.height / max(1, imgSize.height))
+                let drawSize = CGSize(width: imgSize.width * fitScale,
+                                      height: imgSize.height * fitScale)
+                let drawRect = CGRect(x: frame.minX + (frame.width - drawSize.width) * 0.5,
+                                      y: frame.minY + (frame.height - drawSize.height) * 0.5,
+                                      width: drawSize.width, height: drawSize.height)
+                img.draw(in: drawRect)
                 UIGraphicsPopContext()
                 return
             }
@@ -2262,7 +2273,12 @@ final class PageTemplateBackgroundView: UIView {
             tiled.levelsOfDetailBias = 5
             tiled.tileSize = CGSize(width: 512, height: 512)
         }
-        importedImageView.contentMode = .scaleToFill
+        // V240 (#5): Importiertes behält sein Seitenverhältnis — es wird
+        // passend auf die Seite gelegt statt gedehnt (Letterbox zeigt die
+        // weiße Papierfarbe dahinter), exakt wie beim Template-Import.
+        // Vorher .scaleToFill: jede Größen-/Ausrichtungs-Änderung einer
+        // importierten Seite verzerrte das Bild.
+        importedImageView.contentMode = .scaleAspectFit
         importedImageView.isUserInteractionEnabled = false
         importedImageView.isHidden = true
         importedImageView.isOpaque = true

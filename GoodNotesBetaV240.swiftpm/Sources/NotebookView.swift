@@ -271,7 +271,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                             pendingTextCommitTap = (id: committingID, at: CACurrentMediaTime(),
                                                     start: point, deferred: true)
                         }
-                    } else if let committingID = editingTextStrokeID {
+                    } else if let committingID = editingTextStrokeID,
+                              // V240 (#1): Handballen committet NIE sofort — am .began
+                              // ist der Radius oft noch klein (wächst erst zur ruhenden
+                              // Hand); >17 pt (Fingerspitze ≈8–15) oder gesehenes
+                              // Palm-Maximum sperren den Sofort-Commit auf den Leisten.
+                              !beganTouches.contains(where: { $0.type != .pencil && ($0.majorRadius > 17 || isPalmLikeTouch($0)) }) {
                         // V231 (#7): Diesen EINEN Tap als verbraucht vormerken — sein
                         // Touch-Up (finishLasso/handleFingerCanvasTap) darf ihn nicht
                         // noch einmal als „öffnen" oder „deselektieren" verarbeiten.
@@ -1960,6 +1965,32 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return max(0.15, min(1.0, min(fitW, fitH) * 0.85))
     }
 
+    /// V240 (#4): Rauszoom-Floor aus den Seiten IM SICHTBEREICH statt
+    /// dokumentweit. Auf der 50×50-cm-Seite → weit raus erlaubt; auf den
+    /// A5-Seiten oben stoppt die Geste an der A5-Passform (statt wieder bis
+    /// zum 50-cm-Floor durchzufallen). Gelesen wird er nur beim Freeze am
+    /// Pinch-Beginn — der Floor hebt den Zoom nie selbst an.
+    private func viewportFitMinimumZoom() -> CGFloat {
+        let layout = documentLayout
+        guard layout.pageCount > 0, canvasRect.width > 40, canvasRect.height > 40 else {
+            return documentMinimumZoom
+        }
+        let doc = documentFrame
+        let invZoom = 1 / max(0.01, zoom)
+        let visMinY = (canvasRect.minY - doc.minY) * invZoom
+        let visMaxY = (canvasRect.maxY - doc.minY) * invZoom
+        let range = layout.visiblePageRange(minY: visMinY, maxY: visMaxY, prefetch: 0)
+        var widest: CGRect?
+        for i in range {
+            let r = layout.localRect(forPage: i)
+            if widest == nil || r.width > widest!.width { widest = r }
+        }
+        guard let widest, widest.width > 1, widest.height > 1 else { return documentMinimumZoom }
+        let fitW = (canvasRect.width - 24) / widest.width
+        let fitH = (canvasRect.height - 24) / widest.height
+        return max(0.15, min(1.0, min(fitW, fitH) * 0.85))
+    }
+
     /// V237 (#4): Zoom-Out-Floor als Dokument-Konstante. Priorität: während
     /// einer Pinch-Geste der eingefrorene Wert, sonst der temporäre
     /// Coverage-Floor der offenen Zoom-Ansicht, sonst der Dokument-Floor.
@@ -3611,7 +3642,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V239 (#2): Während eines Pencil-Strichs (oder direkt nach einem
         // Handballen-Kontakt) beendet ein Tap die Eingabe NICHT — die
         // ruhende Hand feuert sonst beim Abheben genau diesen Recognizer.
-        if activePencil != nil || palmRecentlySeen() { return }
+        if activePencil != nil || palmRecentlySeen()
+            || CACurrentMediaTime() < pencilIntentUntil
+            || CACurrentMediaTime() - lastPencilLiftTime < 0.9 { return } // V240 (#1)
         // V238 (#1): Taps IM Weltkugel-Fenster gehören dem Fenster — sie dürfen
         // weder die Eingabe beenden (Fokus-Verhalten regelt `hitTest`/der Chat
         // selbst) noch sonst eine Seite-Aktion auslösen. Nur der Fokus der
@@ -15759,9 +15792,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if hidden { closePopover() } else {
             floatingBar.isHidden = false
             // V238 (#7): Einblenden sortiert Bar 3 wieder unter Bar 2 ein.
+            // V240 (#3): Maske auf die Dock-ZIEL-Lage — die Slide-Animation
+            // unten fährt dorthin; die Pre-Animations-Lage wäre falsch.
             if !compactStickyActive, floatingBar.superview === self {
                 insertSubview(floatingBar, belowSubview: barContainer)
-                updateBar3CornerClips()
+                let tc = dockCenter(floatingDock)
+                updateBar3CornerClips(targetFrame: CGRect(
+                    x: tc.x - floatingBar.bounds.width * 0.5,
+                    y: tc.y - floatingBar.bounds.height * 0.5,
+                    width: floatingBar.bounds.width,
+                    height: floatingBar.bounds.height))
             }
         }
         if compactStickyActive {
@@ -15927,7 +15967,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// Kastens wurden mit weggeschnitten (2 Kreuzungen → Kreis-Loch). Jetzt maskieren
     /// BEIDE Balken einfach mit `dockedBar3TopClippedPath` (oben r=23, unten r=12) —
     /// keine Subtraktion, kein Loch, exakt die gewünschte Kontur.
-    private func updateBar3CornerClips() {
+    private func updateBar3CornerClips(targetFrame: CGRect? = nil) { // V240 (#3): optionale Ziel-Lage für Slide-Starts.
         // V211 (#2): „KEINEN grauen Rand mehr in der Abrundung … ZU VIEL ABRUNDUNG …
         // NIMM EXAKT DIE ALTE ABRUNDUNG WIEDER WIE VON UNTEN" — KEINE Maske (sie fraß
         // den Rand in den oberen Ecken) und KEIN Stroke-Ersatz (falsche Optik). Jetzt:
@@ -15956,7 +15996,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V231 (#8): Während der Settle-Morph (s. dragFloating .ended) den
             // morphen­den Pfad nicht durch einen statischen ersetzen.
             if !bar2MaskMorphActive {
-                floatingBar.layer.mask = bar2ClippedMaskForFloatingBar()
+                // V240 (#3): Mit Ziel-Frame rechnen, wenn der Aufrufer gerade
+                // eine Slide-Animation zur Dock-Position startet — sonst wird
+                // die Maske aus der PRE-Animations-Lage gebaut (falsche oder
+                // fehlende Clip-Linie) und Bar 3 ragt sichtbar ÜBER Bar 2,
+                // bis irgendein Layout-Pass zufällig nachsynct.
+                if let targetFrame,
+                   let path = bar2ClippedMaskPathForFloatingBar(frame: targetFrame, bounds: floatingBar.bounds) {
+                    let m = CAShapeLayer()
+                    m.path = path
+                    m.fillRule = .evenOdd
+                    m.frame = floatingBar.bounds
+                    floatingBar.layer.mask = m
+                } else if targetFrame != nil {
+                    floatingBar.layer.mask = nil
+                } else {
+                    floatingBar.layer.mask = bar2ClippedMaskForFloatingBar()
+                }
             }
             floatingBar.layer.cornerRadius = 12
             floatingBar.layer.borderWidth = 1
@@ -18729,15 +18785,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 insertSubview(floatingBar, belowSubview: barContainer)
             }
             floatingBar.layer.removeAllAnimations()
+            let targetCenter = dockCenter(floatingDock)
+            let targetFrame = CGRect(x: targetCenter.x - floatingBar.bounds.width * 0.5,
+                                     y: targetCenter.y - floatingBar.bounds.height * 0.5,
+                                     width: floatingBar.bounds.width,
+                                     height: floatingBar.bounds.height)
             UIView.animate(withDuration: 0.22, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: {
                 self.floatingBar.alpha = 1
-                self.floatingBar.center = self.dockCenter(self.floatingDock)
-            }
-            // V230 (#3/#8/#10): Modell-Frame ist jetzt das Dock-Ziel — Maske sofort
-            // auf die Zielposition synchronisieren (die Maske reist lokal mit der
-            // Bar; am Ziel stimmt sie exakt, unterwegs verdeckt Bar 2 die Mitte).
-            updateBar3CornerClips()
+                self.floatingBar.center = targetCenter
+            }, completion: { _ in
+                // V240 (#3): Nach der Fahrt die Maske final an der Ziel-Lage
+                // synchronisieren — Bar 3 bleibt eingerastet UNTER Bar 2.
+                self.updateBar3CornerClips()
+            })
+            // V230 (#3/#8/#10) + V240 (#3): Maske SOFORT auf die ZIEL-Lage
+            // synchronisieren (nicht auf die Pre-Animations-Position!).
+            updateBar3CornerClips(targetFrame: targetFrame)
         } else {
             UIView.animate(withDuration: 0.16, delay: 0,
                            options: [.beginFromCurrentState]) {
@@ -23576,7 +23641,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // zöge die Settle-Feder den Zoom selbsttätig nach oben, wenn der
             // Nutzer nur kurz ein-/ausgezoomt hat. Erst die eigene Geste
             // des Nutzers lässt den Limit greifen.
-            frozenZoomOutFloor = min(effectiveMinimumZoom, max(0.15, fingerScrollView.zoomScale))
+            // V240 (#4): Floor aus den Seiten im Sichtbereich (nicht mehr
+            // dokumentweit) — die A5-Seiten oben begrenzen das Rauszoomen,
+            // auch wenn es anderswo eine 50×50-cm-Seite gibt.
+            frozenZoomOutFloor = min(max(0.15, viewportFitMinimumZoom()), max(0.15, fingerScrollView.zoomScale))
             rebaseOwnedPinch(gesture)
         case .changed:
             hidePullToAddOverlay(animated: false)
@@ -30406,8 +30474,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V239 (#2): Handballen-Wachstum (per-Touch-Maximum) verwirft das
             // Pending jetzt UNBEDINGT — die Hand ruht oft ohne frische
             // Pencil-Intention auf der Canvas, während geschrieben wird.
-            if pendingTextCommitTap?.deferred == true,
-               touch.type == .direct, isPalmLikeTouch(touch) {
+            if let pending0 = pendingTextCommitTap, pending0.deferred,
+               touch.type == .direct,
+               isPalmLikeTouch(touch) || CACurrentMediaTime() - pending0.at > 0.9 { // V240 (#1): Dauer statt nur Radius.
                 pendingTextCommitTap = nil
             }
             // V234 (#5): während aktiver Eingabe feuert KEIN Deferred-Commit beim
@@ -30415,6 +30484,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // Zoomen) entpuppen, ohne die Eingabe zu beenden (Tap-Up committet).
             if let pending = pendingTextCommitTap, pending.deferred,
                editingTextStrokeID == pending.id, touch.type == .direct,
+               CACurrentMediaTime() - pending.at <= 0.9, // V240 (#1): ruhende Hand (lang) committet nie beim Rutschen.
                textSelectionMode != .textEdit,
                touch === transformTouch || touch === activeTableTouch || touch === lassoTouch,
                !ownedNavigationActive, !fingerScrollView.isDragging, !fingerScrollView.isZooming {
@@ -34042,6 +34112,10 @@ extension NotebookView: UITextViewDelegate {
         // Commit selbst („ALLE Fälle in den normalen Textfeld-Modus") ist IMMER erlaubt.
         if !fromCommit {
             guard Date().timeIntervalSince(textEditingLastCommitAt) > 0.5 else { return }
+            // V240 (#1): Handballen-/Pencil-Kontext-Taps öffnen die Box nicht —
+            // die ruhende Hand landete sonst als „Tap auf der Box“ und flippt
+            // mitten im Schreiben in den Box-Modus.
+            if palmRecentlySeen() || CACurrentMediaTime() - lastPencilLiftTime < 0.9 { return }
         }
         guard let stroke = indexedStroke(withID: id), stroke.isText else { return }
         if editingTextStrokeID != nil {
@@ -34070,7 +34144,8 @@ extension NotebookView: UITextViewDelegate {
         // (kein Flip in .textBoxEdit), keine Canvas-Aktion.
         if pending.deferred, palmRecentlySeen()
             || CACurrentMediaTime() < pencilIntentUntil
-            || CACurrentMediaTime() - lastPencilLiftTime < 0.9 {
+            || CACurrentMediaTime() - lastPencilLiftTime < 0.9
+            || CACurrentMediaTime() - pending.at > 0.9 { // V240 (#1): ruhende Hand hält lange — kein Tap.
             return true
         }
         // V232 (#5): Aufgeschobener Canvas-Finger-Tap — die Eingabe läuft beim

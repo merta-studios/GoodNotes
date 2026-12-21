@@ -97,9 +97,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private var crossSelectionCopiedText = ""
     private var crossSelectionLastPoint: CGPoint = .zero
     private var crossAutoScrollTimer: Timer?
-    /// V239 (#1): „Text kopiert“-Toast statt der Kopier-Leiste.
-    private let chatCopyToastLabel = UILabel()
-    private var crossSelectionToastWork: DispatchWorkItem?
+    /// V240 (#2): Kein Kopier-Toast mehr (Nutzer-Vorgabe: „WEG DAMIT“) —
+    /// das Loslassen kopiert still; die stehende Markierung ist Feedback.
     /// V239 (#1): Während der Verlauf-Auswahl deaktivierte native Gesten
     /// (TextView-Lupe/Pan + Scroll-Pan) — danach wieder aktiviert.
     private var crossDisabledRecognizers: [UIGestureRecognizer] = []
@@ -109,8 +108,22 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private weak var chatImageViewerSourceView: UIImageView?
     /// V235 (#1): Dezente Haptik an den zentralen Stellen (Kacheln, Sidebar,
     /// Menü, Senden) — wie auf den übrigen Seiten der App.
-    private let globeSelectionFeedback = UISelectionFeedbackGenerator()
-    private let globeImpactFeedback = UIImpactFeedbackGenerator(style: .light)
+    /// V240 (#1): Canvas-Feedback (iOS 17.5+) als EINZIGER Haptik-Kanal im
+    /// Globe-Fenster — view-gebunden am Fenster, Punkte in Fenster-
+    /// Koordinaten. Die view-basierten Standard-Generatoren (V239) liefen
+    /// auf dem iPad ins Leere (keine Taptic Engine; ohne Punkt kein
+    /// Pencil-Routing) — komplett entfernt.
+    private lazy var globeCanvasFeedback: UIFeedbackGenerator? = {
+        if #available(iOS 17.5, *) {
+            return UICanvasFeedbackGenerator(view: self)
+        }
+        return nil
+    }()
+    /// Letzter Pencil-Kontakt (vom passiven Beobachter-Recognizer) — die
+    /// Handler-Haptiken feuern nur im frischen Pencil-Kontext (≈1,5 s),
+    /// weil Canvas-Feedback nur mit Pencil-Kontakt im Pencil buzzed.
+    private var globeLastPencilPoint: CGPoint = .zero
+    private var globeLastPencilAt: TimeInterval = -10
     private let chatPlusButton = UIButton(type: .system)
     private let chatInputTextView = UITextView()
     private let chatHelpLabel = UILabel()
@@ -470,18 +483,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatMenuButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         chatMenuButton.addTarget(self, action: #selector(chatMenuTapped), for: .touchUpInside)
         detailView.addSubview(chatMenuButton)
-        // V239 (#1): Kein Kopier-Button mehr — Loslassen kopiert direkt in
-        // die Zwischenablage, ein dezentes Toast bestätigt. (Die V238-Leiste
-        // wurde als hässlich empfunden und ist ersatzlos entfernt.)
-        chatCopyToastLabel.text = "Text kopiert"
-        chatCopyToastLabel.textAlignment = .center
-        chatCopyToastLabel.font = AppTheme.futuraMedium(12.5)
-        chatCopyToastLabel.textColor = .white
-        chatCopyToastLabel.backgroundColor = UIColor.black.withAlphaComponent(0.55)
-        chatCopyToastLabel.layer.cornerRadius = 14
-        chatCopyToastLabel.clipsToBounds = true
-        chatCopyToastLabel.isHidden = true
-        detailView.addSubview(chatCopyToastLabel)
+        // V240 (#2): Weder Leiste noch Toast — Loslassen kopiert still.
         // V219 (#5): ✕ in der Seitenleiste selbst (vierter, GARANTIERter Close-Weg).
         chatSidebarCloseButton.setTitle("✕", for: .normal)
         chatSidebarCloseButton.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
@@ -763,9 +765,14 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // die native In-Nachricht-Markierung; wer hält und dann zieht,
         // bekommt die Auswahl über den ganzen Verlauf.
         let crossSel = UILongPressGestureRecognizer(target: self, action: #selector(handleCrossChatSelection(_:)))
-        crossSel.minimumPressDuration = 0.4
-        crossSel.allowableMovement = 12
-        crossSel.cancelsTouchesInView = false
+        // V240 (#2): Press-and-Drag muss zuverlässig greifen — 0,28 s Halten
+        // (schneller als die native Auswahl ≈0,5 s) + 60 pt Toleranz davor.
+        // Vorher: 0,4 s/12 pt → jeder sofortige Zug ließ die Geste scheitern
+        // („gar kein Text markierbar“). Nach dem Erkennen besitzt sie den
+        // Touch exklusiv (kein Scroll-/Native-Kampf, s. Delegate unten).
+        crossSel.minimumPressDuration = 0.28
+        crossSel.allowableMovement = 60
+        crossSel.cancelsTouchesInView = true
         crossSel.delaysTouchesBegan = false
         crossSel.delegate = self
         chatHistoryScroll.addGestureRecognizer(crossSel)
@@ -779,16 +786,32 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatHistoryScroll.addGestureRecognizer(clearTap)
         crossClearTapGesture = clearTap
 
-        // V238 (#1): ZENTRALES Press-Feedback für JEDES Element des Fensters —
-        // Touch-Down-Haptik + sichtbares Press-Skalieren an der getroffenen
-        // UIControl, egal ob Knopf, Kachel, Zeile oder Chip. (Die einzelnen
-        // Handler-Haptiken bleiben als Up-Feedback zusätzlich bestehen.)
+        // V240 (#1): PASSIVER Pencil-Beobachter statt V238-Press-Feedback —
+        // der Recognizer erkennt NIE (bleibt in .possible): keine Skalierung,
+        // keine Touch-Interferenz. Er bereitet nur die Canvas-Haptik beim
+        // Pencil-Down vor und feuert sie beim Tap-Up auf derselben Kontrolle.
+        // („Buttons komisch gemacht“ → komplett rückgängig gemacht.)
         let pressFeedback = GlobePressFeedbackGestureRecognizer()
         pressFeedback.cancelsTouchesInView = false
         pressFeedback.delaysTouchesBegan = false
         pressFeedback.delegate = self
-        pressFeedback.onPress = { [weak self] point in
-            self?.handleGlobePressFeedback(at: point)
+        pressFeedback.onPencilDown = { [weak self] point in
+            guard let self else { return }
+            globeLastPencilPoint = point
+            globeLastPencilAt = CACurrentMediaTime()
+            if #available(iOS 17.5, *),
+               let gen = globeCanvasFeedback as? UICanvasFeedbackGenerator {
+                gen.prepare()
+            }
+        }
+        pressFeedback.onPencilTap = { [weak self] point in
+            guard let self else { return }
+            globeLastPencilPoint = point
+            globeLastPencilAt = CACurrentMediaTime()
+            if #available(iOS 17.5, *),
+               let gen = globeCanvasFeedback as? UICanvasFeedbackGenerator {
+                gen.pathCompleted(at: point)
+            }
         }
         addGestureRecognizer(pressFeedback)
 
@@ -866,8 +889,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is GlobePressFeedbackGestureRecognizer
             || otherGestureRecognizer is GlobePressFeedbackGestureRecognizer { return true }
-        if gestureRecognizer === crossChatSelectionGesture
-            || otherGestureRecognizer === crossChatSelectionGesture { return true }
+        // V240 (#2): Die Verlauf-Auswahl läuft EXKLUSIV (kein Parallel zum
+        // Scroll-Pan / zur nativen Auswahl) — wer zuerst erkennt, besitzt
+        // den Touch. Vorher: true → Scroll + Auswahl kämpften gleichzeitig.
         return false
     }
 
@@ -1075,14 +1099,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             detailView.bringSubviewToFront(chatPlusButton)
             detailView.bringSubviewToFront(chatInputTextView)
             detailView.bringSubviewToFront(chatSendButton)
-            if !chatCopyToastLabel.isHidden { detailView.bringSubviewToFront(chatCopyToastLabel) }
             if inputY < chatHelpLabel.frame.maxY { chatHelpLabel.isHidden = true }
             // V224 (#7): Verlauf zwischen oberer Zeile und der Limit-Zeile.
             let stackBottom = inputY - (chatAttachments.isEmpty ? 0 : (56 + 8))
-            // V239 (#1): Kopier-Toast mittig über der Eingabe (nur kurz
-            // sichtbar, sonst kein Platzbedarf).
-            chatCopyToastLabel.frame = CGRect(x: round((w - 130) * 0.5), y: max(44, stackBottom - 40),
-                                              width: 130, height: 28)
             // V225 (#6h): „Balken direkt über Eingabe, ‚Nutzungslimits: X % übrig'
             // linksbündig" — Balken direkt an der Eingabe, Textzeile darüber, darüber
             // der Min-Countdown.
@@ -1887,21 +1906,28 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             guard let off = crossOffset(at: clamped) else { return }
             crossSelectionEndOffset = off
             applyCrossSelection(start: crossSelectionStartOffset, end: off)
-        case .ended:
-            stopCrossAutoScroll()
-            setNativeSelectionGesturesEnabled(true) // V239 (#1)
-            if crossSelectionEndOffset == crossSelectionStartOffset {
-                clearCrossSelection()
-            } else if !crossSelectionCopiedText.isEmpty {
-                // V239 (#1): Loslassen kopiert direkt (keine Leiste) + Toast;
-                // die Markierung bleibt stehen, bis der Nutzer weg-tippt.
-                UIPasteboard.general.string = crossSelectionCopiedText
-                showCrossCopyToast()
-            }
+        case .ended, .cancelled, .failed:
+            // V240 (#2): EIN Abschluss für alle End-Zustände — die Geste endet
+            // immer sauber (native Gesten wieder an, Timer aus, keine
+            // hängenden deaktivierten Recognizer) und kopiert STILL
+            // (kein Toast mehr — Nutzer-Vorgabe). Die Markierung bleibt
+            // stehen, bis der Nutzer weg-tippt (crossClearTap).
+            finishCrossSelection()
         default:
-            stopCrossAutoScroll()
-            if isCrossChatSelectionActive { clearCrossSelection() }
+            break
         }
+    }
+
+    /// V240 (#2): Gemeinsamer Abschluss der Verlauf-Auswahl (s. Halter oben).
+    private func finishCrossSelection() {
+        stopCrossAutoScroll()
+        setNativeSelectionGesturesEnabled(true)
+        if isCrossChatSelectionActive,
+           crossSelectionEndOffset != crossSelectionStartOffset,
+           !crossSelectionCopiedText.isEmpty {
+            UIPasteboard.general.string = crossSelectionCopiedText
+        }
+        isCrossChatSelectionActive = false
     }
 
     private func crossClampPoint(_ p: CGPoint) -> CGPoint {
@@ -2050,22 +2076,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         crossDisabledRecognizers.append(chatHistoryScroll.panGestureRecognizer)
     }
 
-    /// V239 (#1): Dezentes „Text kopiert“-Toast (statt der entfernten Leiste).
-    private func showCrossCopyToast() {
-        chatCopyToastLabel.text = "Text kopiert"
-        chatCopyToastLabel.isHidden = false
-        chatCopyToastLabel.alpha = 1
-        detailView.bringSubviewToFront(chatCopyToastLabel)
-        crossSelectionToastWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            UIView.animate(withDuration: 0.3, animations: { self.chatCopyToastLabel.alpha = 0 },
-                           completion: { _ in self.chatCopyToastLabel.isHidden = true })
-        }
-        crossSelectionToastWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
-    }
-
     // MARK: - Image Viewer
     /// V238 (#1): Bild anklicken (Anhang oder Nachricht) → Großansicht mit
     /// abgedunkeltem Hintergrund; erneuter Klick schließt und lässt das Bild
@@ -2134,35 +2144,19 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         globeSelectionHaptic()
     }
 
-    /// V238 (#1): Zentrales Press-Feedback — Touch-Down-Haptik und sichtbares
-    /// kurzes Skalieren der getroffenen UIControl (iPads haben keine Taptic
-    /// Engine; das Skalieren ist das Feedback, das dort tatsächlich ankommt).
-    /// V239 (#1): Haptik am Apple Pencil Pro — das iPad hat keine Taptic
-    /// Engine, Generatoren ohne View verpuffen. Der view-basierte Generator
-    /// auf der getroffenen Kontrolle wird von iOS an den Pencil geroutet.
-    /// KEINE Skalierungs-Animation mehr (V238: „Buttons komisch gemacht“).
-    private func handleGlobePressFeedback(at point: CGPoint) {
-        guard let hit = hitTest(point, with: nil) else { return }
-        var view: UIView? = hit
-        while let v = view, !(v is UIControl) { view = v.superview }
-        guard let control = view as? UIControl, !control.isHidden, control.alpha > 0.01,
-              control.isUserInteractionEnabled else { return }
-        globeImpactHaptic(in: control)
-    }
-
-    /// V235 (#1): Dezente Haptik wie in der restlichen App.
-    /// V239 (#1): Generatoren MIT View — nur so routet iOS die Haptik an
-    /// den Apple Pencil Pro (das iPad selbst hat keine Taptic Engine).
-    /// Ältere Systeme (ohne View-Initialisierer): Fallback-Generatoren.
+    /// V239 (#1): view-basierte Standard-Generatoren — auf dem iPad wirkungslos
+    /// (keine Taptic Engine; ohne Punkt kein Pencil-Routing; vom Nutzer
+    /// bestätigt: „keine Sache hat haptisches Feedback“).
+    /// V240 (#1): EINZIGER Kanal = UICanvasFeedbackGenerator (iOS 17.5+) MIT
+    /// Interaktionspunkt (WWDC24: View + Punkt = Kontext fürs Routing zum
+    /// Pencil Pro). Feuert nur im frischen Pencil-Kontext — Finger-Taps
+    /// bleiben wie gehabt still (Pencil buzzed nur bei Pencil-Kontakt).
     private func globeSelectionHaptic() {
-        if #available(iOS 18.0, *) {
-            let gen = UISelectionFeedbackGenerator(view: self)
-            gen.prepare()
-            gen.selectionChanged()
-        } else {
-            globeSelectionFeedback.prepare()
-            globeSelectionFeedback.selectionChanged()
-        }
+        guard #available(iOS 17.5, *),
+              let gen = globeCanvasFeedback as? UICanvasFeedbackGenerator,
+              CACurrentMediaTime() - globeLastPencilAt < 1.5 else { return }
+        gen.prepare()
+        gen.alignmentOccurred(at: globeLastPencilPoint)
     }
 
     private func globeImpactHaptic() {
@@ -2170,14 +2164,12 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     private func globeImpactHaptic(in view: UIView) {
-        if #available(iOS 18.0, *) {
-            let gen = UIImpactFeedbackGenerator(style: .light, view: view)
-            gen.prepare()
-            gen.impactOccurred()
-        } else {
-            globeImpactFeedback.prepare()
-            globeImpactFeedback.impactOccurred()
-        }
+        guard #available(iOS 17.5, *),
+              let gen = globeCanvasFeedback as? UICanvasFeedbackGenerator,
+              CACurrentMediaTime() - globeLastPencilAt < 1.5 else { return }
+        let center = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: self)
+        gen.prepare()
+        gen.pathCompleted(at: center)
     }
 
     private func removeChatMessage(_ label: UITextView) {
@@ -3244,17 +3236,21 @@ final class GlobeGridButton: UIControl {
     init(title: String, iconName: String? = nil) {
         titleText = title
         super.init(frame: .zero)
-        // V238 (#1): Neues farbiges Icon (Blattwerk) — oben mittig, Titel darunter.
-        if let iconName, let icon = UIImage(named: iconName, in: .module, compatibleWith: nil) { // V239 (#1): .module-Bundle (SwiftPM-Assets), sonst nil.
+        box.backgroundColor = UIColor(white: 0.30, alpha: 1)
+        box.layer.cornerRadius = 0
+        box.isUserInteractionEnabled = false
+        addSubview(box)
+        // V238 (#1): Farbiges Blattwerk-Icon oben mittig, Titel darunter.
+        // V240 (#3): Icon wird NACH der Box eingehängt — vorher lag die opake
+        // Box (frame = bounds) ÜBER dem Icon und deckte es komplett zu
+        // („Icons im Raster nicht sichtbar“, seit V238; Assets + .module
+        // waren die ganze Zeit korrekt).
+        if let iconName, let icon = UIImage(named: iconName, in: .module, compatibleWith: nil) {
             iconView.image = icon
             iconView.contentMode = .scaleAspectFit
             iconView.isUserInteractionEnabled = false
             addSubview(iconView)
         }
-        box.backgroundColor = UIColor(white: 0.30, alpha: 1)
-        box.layer.cornerRadius = 0
-        box.isUserInteractionEnabled = false
-        addSubview(box)
         // V211 (#5): „der Text soll im Feld sein und der Titel auch passend skaliert"
         // — Label mittig INNEN, skaliert auf die Feldbreite.
         titleLabel.text = title
@@ -3323,38 +3319,76 @@ final class GlobeGridButton: UIControl {
     }
 }
 
-/// V238 (#1): Erkennt jeden Touch-Down im Globe-Fenster (ohne Touches zu
-/// schlucken) und meldet ihn an die zentrale Press-Feedback-Behandlung
-/// (Haptik + sichtbares Press-Skalieren). Bewusst kein UIKit-Pan/Tap —
-/// die echten Aktionen der Controls laufen unverändert weiter.
+/// V240 (#1): PASSIVER Pencil-Beobachter (ersetzt das V238-Press-Feedback).
+/// Erkennt NIE — bleibt dauerhaft in `.possible` und verändert nichts an
+/// den Controls (kein Skalieren, kein Schlucken; die echten Aktionen
+/// laufen unverändert). Meldet nur Pencil-Down und Pencil-Tap
+/// (Down + Up auf derselben UIControl) für die Canvas-Haptik.
 final class GlobePressFeedbackGestureRecognizer: UIGestureRecognizer {
-    var onPress: ((CGPoint) -> Void)?
+    var onPencilDown: ((CGPoint) -> Void)?
+    var onPencilTap: ((CGPoint) -> Void)?
+
+    private var trackedTouch: UITouch?
+    private var startPoint: CGPoint = .zero
+    private var startControl: UIControl?
+
+    private func control(at point: CGPoint) -> UIControl? {
+        guard let v = view, let hit = v.hitTest(point, with: nil) else { return nil }
+        var cur: UIView? = hit
+        while let c = cur {
+            if let ctrl = c as? UIControl, !ctrl.isHidden, ctrl.alpha > 0.01,
+               ctrl.isUserInteractionEnabled {
+                return ctrl
+            }
+            cur = c.superview
+        }
+        return nil
+    }
+
+    private func clearTracking() {
+        trackedTouch = nil
+        startControl = nil
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
-        if let touch = touches.first {
-            state = .recognized
-            onPress?(touch.location(in: view))
-        }
+        guard let touch = touches.first, touch.type == .pencil, let view else { return }
+        trackedTouch = touch
+        startPoint = touch.location(in: view)
+        startControl = control(at: startPoint)
+        onPencilDown?(startPoint)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesMoved(touches, with: event)
-        state = .failed
+        guard let touch = trackedTouch, touches.contains(touch), let view else { return }
+        let p = touch.location(in: view)
+        if hypot(p.x - startPoint.x, p.y - startPoint.y) > 12 {
+            startControl = nil // Ziehen statt Tippen — kein Tap-Feedback.
+        }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesEnded(touches, with: event)
-        state = .failed
+        guard let touch = trackedTouch, touches.contains(touch), let view,
+              let beginControl = startControl else {
+            clearTracking()
+            return
+        }
+        let end = touch.location(in: view)
+        if control(at: end) === beginControl {
+            onPencilTap?(end)
+        }
+        clearTracking()
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesCancelled(touches, with: event)
-        state = .failed
+        clearTracking()
     }
 
     override func reset() {
         super.reset()
-        state = .possible
+        clearTracking()
     }
 }

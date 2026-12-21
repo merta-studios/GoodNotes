@@ -6056,6 +6056,9 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     /// V235 (#3i): Alle übrigen Werkzeuge/Zubehör als Einträge unter „Lasso“.
     private var docEditToolRows: [RoundedActionButton] = []
     private var docEditToolDividers: [UIView] = []
+    /// V240 (#2): Trennlinie zwischen Lasso-Kopf und erstem Werkzeug-Eintrag
+    /// (die Eintrags-Divider liegen nur UNTER den Einträgen selbst).
+    private let docEditLassoDivider = UIView()
 
     // Werkzeugleiste Customization Page Views
     private let toolbarScroll = BubbleScrollView()
@@ -6932,6 +6935,9 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
                                maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
         lassoRowButton.addTarget(self, action: #selector(openLassoSettings), for: .touchUpInside)
         docEditScroll.addSubview(lassoRowButton)
+        docEditLassoDivider.backgroundColor = AppTheme.border
+        docEditLassoDivider.isUserInteractionEnabled = false
+        docEditScroll.addSubview(docEditLassoDivider)
 
         // V235 (#3i): Alle übrigen Werkzeuge + alles Zubehör als Einträge
         // unter „Lasso“ — verbundene Karte (Lasso = Kopf), Tippen führt in die
@@ -8511,6 +8517,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         toolsSectionLabel.frame = CGRect(x: pad + 12, y: pullToAddCard.frame.maxY + 22, width: max(40, listW - 24), height: 18)
         let lassoY = toolsSectionLabel.frame.maxY + 8
         lassoRowButton.setRestingFrame(CGRect(x: pad, y: lassoY, width: listW, height: rowH))
+        docEditLassoDivider.frame = CGRect(x: pad, y: lassoY + rowH - 0.5, width: listW, height: 0.6) // V240 (#2)
         // V235 (#3i): Alle übrigen Werkzeuge/Zubehör als Einträge unter „Lasso“.
         var toolY = lassoY + rowH
         for (idx, btn) in docEditToolRows.enumerated() {
