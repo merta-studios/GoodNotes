@@ -2045,10 +2045,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 crossDisabledRecognizers.append(r)
             }
         }
-        if let pan = chatHistoryScroll.panGestureRecognizer {
-            pan.isEnabled = false
-            crossDisabledRecognizers.append(pan)
-        }
+        // panGestureRecognizer ist non-optional (UIScrollView) — direkt setzen.
+        chatHistoryScroll.panGestureRecognizer.isEnabled = false
+        crossDisabledRecognizers.append(chatHistoryScroll.panGestureRecognizer)
     }
 
     /// V239 (#1): Dezentes „Text kopiert“-Toast (statt der entfernten Leiste).
