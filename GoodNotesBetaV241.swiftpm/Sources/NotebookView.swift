@@ -252,11 +252,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         // touchesBegan fallengelassen). Bewusste Pencil-Taps
                         // weiter weg committen wie bisher.
                         let pencilRecentlyActive = pencilWasDown || pencilIntentFresh || pencilRecentlyLifted
-                        if !(isPointNearTextEditor(point, margin: 120) && pencilRecentlyActive),
-                           let committingID = editingTextStrokeID {
+                        // V241 (#2): Spiegel zu touchesBegan — nur einen laufenden
+                        // Scribble-Strich schützen (Abheben < 0,25 s). Schreibt
+                        // der Nutzer danach mit Zeichen-Werkzeug, endet die
+                        // Eingabe OHNE Box-Edit-Wiedereintritt und der Strich
+                        // zeichnet (statt Moduswechsel + Touch-Verlust, sobald
+                        // der Schatten hinter der Box schwebt).
+                        let scribbleNear = isPointNearTextEditor(point, margin: 120) && pencilRecentlyActive
+                        let scribbleContinuation = scribbleNear
+                            && CACurrentMediaTime() - lastPencilLiftTime < 0.25
+                        if !scribbleContinuation, let committingID = editingTextStrokeID {
                             pendingTextCommitTap = (id: committingID, at: CACurrentMediaTime(),
                                                     start: point, deferred: false)
-                            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+                            if tool != .lasso {
+                                commitActiveTextEditing(returnIfUnpinned: false)
+                            } else {
+                                commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+                            }
                         }
                     } else if beganDirect && !beganPencil && !onBarChrome,
                               !beganTouches.contains(where: { isPalmLikeTouch($0) }) { // V239 (#2): Handballen-Taps nie als Commit vormerken.
@@ -15921,15 +15933,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let r = barCornerRadius
         let totalW = bounds.width
         func bottomY(_ gx: CGFloat) -> CGFloat {
+            // V241 (#3): ECHTE Unterkanten-Geometrie von Bar 2 — Mitte bei
+            // flatY + r (Rahmenunterkante von lowerBar), an den Ecken als
+            // Viertelkreis dorthin ansteigend (bei x=0/x=W auf flatY).
+            // Die alte Formel war invertiert (flatY Mitte / flatY+r Ränder):
+            // die Clip-Linie lag falsch und Bar 3 stand in den
+            // Schulter-Ausschnitten sichtbar ÜBER Bar 2.
             if r > 0.2, gx < r {
                 let dx = gx - r
-                return flatY + r - sqrt(max(0, r * r - dx * dx))
+                return flatY + sqrt(max(0, r * r - dx * dx))
             }
             if r > 0.2, gx > totalW - r {
                 let dx = gx - (totalW - r)
-                return flatY + r - sqrt(max(0, r * r - dx * dx))
+                return flatY + sqrt(max(0, r * r - dx * dx))
             }
-            return flatY
+            return flatY + r
         }
         // Reicht Bar 2 überhaupt in Bar 3 hinein? (Sonst keine Maske nötig.)
         var minLocalY = CGFloat.greatestFiniteMagnitude
@@ -16008,8 +16026,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     m.fillRule = .evenOdd
                     m.frame = floatingBar.bounds
                     floatingBar.layer.mask = m
-                } else if targetFrame != nil {
-                    floatingBar.layer.mask = nil
+                } else if targetFrame == nil {
+                    // V241 (#3): Ziel-Frame ohne Clip-Pfad (z. B. Bars kurz
+                    // versteckt) — die vorhandene Maske STEHEN lassen statt
+                    // sie zu löschen; sonst steht Bar 3 ungeschnitten über
+                    // Bar 2, bis das nächste Layout nachsynct. Die Completion
+                    // synct den finalen Zustand ohnehin nach.
+                    floatingBar.layer.mask = bar2ClippedMaskForFloatingBar()
                 } else {
                     floatingBar.layer.mask = bar2ClippedMaskForFloatingBar()
                 }
@@ -18800,9 +18823,34 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 // synchronisieren — Bar 3 bleibt eingerastet UNTER Bar 2.
                 self.updateBar3CornerClips()
             })
-            // V230 (#3/#8/#10) + V240 (#3): Maske SOFORT auf die ZIEL-Lage
-            // synchronisieren (nicht auf die Pre-Animations-Position!).
-            updateBar3CornerClips(targetFrame: targetFrame)
+            // V230 (#3/#8/#10) + V240 (#3) + V241 (#3): Maske WÄHREND der
+            // Fahrt morphen (Start-Lage → Ziel-Lage) statt statisch auf der
+            // Ziel-Lage zu stehen — sonst fährt die Clip-Linie mit der Bar
+            // mit und Bar 3 rutscht sichtbar ÜBER Bar 2 („wenn man eine
+            // Sache anklickt"). Start ohne Clip morpht aus der vollen
+            // Rundung (gleiche Pfadstruktur via weit unten liegendem
+            // Probe-Frame); ohne Ziel-Clip bleibt die alte Maske stehen
+            // (Completion oben synct final nach).
+            if let targetPath = bar2ClippedMaskPathForFloatingBar(frame: targetFrame, bounds: floatingBar.bounds) {
+                let probeFrame = CGRect(x: targetFrame.minX,
+                                        y: targetFrame.minY + floatingBar.bounds.height + 1,
+                                        width: targetFrame.width, height: targetFrame.height)
+                let startPath = bar2ClippedMaskPathForFloatingBar(frame: floatingBar.frame, bounds: floatingBar.bounds)
+                    ?? bar2ClippedMaskPathForFloatingBar(frame: probeFrame, bounds: floatingBar.bounds)
+                    ?? targetPath
+                let slideMask = CAShapeLayer()
+                slideMask.path = startPath
+                slideMask.fillRule = .evenOdd
+                slideMask.frame = floatingBar.bounds
+                floatingBar.layer.mask = slideMask
+                let morph = CABasicAnimation(keyPath: "path")
+                morph.duration = 0.22
+                morph.fromValue = startPath
+                morph.toValue = targetPath
+                morph.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                slideMask.add(morph, forKey: "bar2SlideMorph")
+                slideMask.path = targetPath
+            }
         } else {
             UIView.animate(withDuration: 0.16, delay: 0,
                            options: [.beginFromCurrentState]) {
@@ -19575,10 +19623,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     floatingBar.layer.mask = fresh
                 }
             } else {
-                // Ziel-Lage clippt nicht → sofort ent-clippen.
+                // V241 (#3): Ziel-Lage clippt nicht — Maske während der Fahrt
+                // NICHT löschen (Bar 3 stünde sonst ungeschnitten über
+                // Bar 2); die Completion synct den finalen Zustand nach.
                 bar2MaskMorphActive = true
-                floatingBar.layer.mask?.removeAllAnimations()
-                floatingBar.layer.mask = nil
             }
             UIView.animate(withDuration: 0.32, delay: 0,
                            usingSpringWithDamping: 0.83, initialSpringVelocity: 0,
@@ -21448,6 +21496,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard let data = try? Data(contentsOf: url), !data.isEmpty,
                   let file = try? GodNotesAdvancedFile.decode(from: data) else { return [] }
             return file.pages
+        }
+        // V241 (#4): Echte `.goodnotes` (GoodNotes 5/6) — eigener Importer
+        // (ZIP/Protobuf/LZ4/TPL), Seiten + Striche/Bilder/Formen/Text
+        // werden als nächstes editierbare Objekte importiert.
+        if url.pathExtension.lowercased() == "goodnotes" {
+            guard let data = try? Data(contentsOf: url), !data.isEmpty,
+                  let pages = GoodNotesImporter.importGoodNotes(data: data), !pages.isEmpty else { return [] }
+            return pages
         }
         if url.pathExtension.lowercased() == "pdf" {
             guard let data = try? Data(contentsOf: url), !data.isEmpty else { return [] }
@@ -30082,12 +30138,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         // beenden (Spiegel zu `hitTest`).
                         let pencilRecentlyActive = CACurrentMediaTime() < pencilIntentUntil
                             || CACurrentMediaTime() - lastPencilLiftTime < 0.75
-                        if !isPalmLikeTouch(touch), isPointNearTextEditor(location, margin: 120), pencilRecentlyActive { // V239 (#2): Palm nie als Scribble-Strich werten.
+                        // V241 (#2): NUR einen laufenden Scribble-Strich schützen
+                        // (Abheben < 0,25 s). Wer mit zurückkehrendem Schatten
+                        // hinter der Box schwebt und dann zum SCHREIBEN aufsetzt,
+                        // bekam bisher den Touch gefressen und landete im
+                        // Box-Edit-Modus („hört auf zu schreiben, sobald der
+                        // Schatten wiederkommt"). Jetzt: Eingabe sauber beenden
+                        // (OHNE Box-Edit-Wiedereintritt) und zeichnen lassen.
+                        let scribbleContinuation = !isPalmLikeTouch(touch)
+                            && isPointNearTextEditor(location, margin: 120)
+                            && pencilRecentlyActive
+                            && CACurrentMediaTime() - lastPencilLiftTime < 0.25
+                        if scribbleContinuation { // V239 (#2): Palm nie als Scribble-Strich werten.
                             continue
                         }
-                        // V218 (#5): Tap außerhalb = sauber beenden, KEIN Box-Bearbeiten-Modus.
-                        commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
-                        continue
+                        if tool != .lasso {
+                            commitActiveTextEditing(returnIfUnpinned: false)
+                            // Durchfallen: der Strich zeichnet jetzt.
+                        } else {
+                            // V218 (#5): Tap außerhalb = sauber beenden, KEIN Box-Bearbeiten-Modus.
+                            commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
+                            continue
+                        }
                     }
                 }
                 let stickyBarHit = compactStickyActive && !compactStickyBar3.isHidden &&

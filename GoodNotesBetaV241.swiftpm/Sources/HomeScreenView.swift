@@ -4452,6 +4452,13 @@ final class ImportModalOverlayView: UIView {
                   let file = try? GodNotesAdvancedFile.decode(from: data) else { return nil }
             return max(1, file.pages.count)
         }
+        // V241 (#4): `.goodnotes` (GoodNotes 5/6) — Seitenzahl über den
+        // eigenen Importer (notes-Index), damit der Share-Import durchkommt.
+        if ext == "goodnotes" {
+            guard let data = try? Data(contentsOf: url), !data.isEmpty,
+                  let count = GoodNotesImporter.goodNotesPageCount(data: data) else { return nil }
+            return max(1, count)
+        }
         let imgExts = ["png", "jpg", "jpeg", "heic", "webp", "tiff", "gif", "bmp"]
         if imgExts.contains(ext) {
             return CGImageSourceCreateWithURL(url as CFURL, nil) != nil ? 1 : nil
