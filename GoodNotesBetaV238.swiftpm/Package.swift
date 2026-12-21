@@ -3,15 +3,15 @@ import PackageDescription
 import AppleProductTypes
 
 let package = Package(
-    name: "GoodNotesBetaV237",
+    name: "GoodNotesBetaV238",
     platforms: [.iOS("17.0")],
     products: [
         .iOSApplication(
-            name: "GoodNotesBetaV237",
+            name: "GoodNotesBetaV238",
             targets: ["AppModule"],
             bundleIdentifier: "de.mertastudios.goodnotes.betav29",
-            displayVersion: "237",
-            bundleVersion: "237",
+            displayVersion: "238",
+            bundleVersion: "238",
             appIcon: .asset("AppIcon"),
             accentColor: .presetColor(.green),
             supportedDeviceFamilies: [.pad],

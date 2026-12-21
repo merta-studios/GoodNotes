@@ -467,6 +467,15 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     private var selectedBorderless: Bool
     private var selectedLineWidthMultiplier: Double
     private var selectedItem: TemplateLibraryItem
+    /// V238 (#12): ID der synthetischen Auswahl für einen importierten Fall,
+    /// der NICHT (mehr) in der Vorlagen-Bibliothek existiert. Solange sie
+    /// selektiert ist, gilt der „Importiert"-Sonderzustand (Papier zeigt die
+    /// Sache, unten „Importiert", in den Vorlagen nichts ausgewählt, nur
+    /// Größe + Ausrichtung einstellbar). Jede andere Auswahl löscht ihn.
+    private var orphanImportedItemID: String?
+    private var isOrphanImported: Bool {
+        orphanImportedItemID != nil && selectedItem.id == orphanImportedItemID
+    }
     // V203 (#7): "Papier"/"Umschlag" segmented selector with sliding pill above the hero
     // ("Papier und Einstellungen leicht runtergeschoben und darüber die seitliche Auswahl
     // Papier/Umschlag mit Rutsch-Animation zwischen beiden Seiten"). An Umschlag is a
@@ -639,10 +648,21 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                 .first(where: { $0.customImageID == initialTemplate.importedImageID }) {
                 self.selectedItem = existing
             } else {
-                self.selectedItem = .builtIn(.blank)
-                self.selectedSize = .a5
-                self.customWidthMM = 148
-                self.customHeightMM = 210
+                // V238 (#12): Importierte Sache ohne (existierenden) Vorlagen-
+                // Eintrag — synthetische Auswahl, die in keiner Karte steckt:
+                // Papier zeigt das Importierte, unten steht „Importiert",
+                // in den Vorlagen ist nichts selektiert, einstellbar bleiben
+                // nur Größe + Ausrichtung (Startwerte vom Blatt selbst).
+                let orphanID = "orphan-imported-\(initialTemplate.importedImageID?.uuidString ?? "unknown")"
+                self.selectedItem = TemplateLibraryItem(
+                    id: orphanID,
+                    title: initialTemplate.customTitle ?? "Importiert",
+                    pattern: .importedImage,
+                    customImageID: initialTemplate.importedImageID,
+                    customWidthMM: initialTemplate.effectiveWidthMM,
+                    customHeightMM: initialTemplate.effectiveHeightMM,
+                    dominantColorHex: initialTemplate.customColorHex)
+                self.orphanImportedItemID = orphanID
             }
         } else {
             self.selectedSize = initialTemplate.paperSize
@@ -707,7 +727,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
            img.size.width > 1, img.size.height > 1 {
             return .importedImage(from: img)
         }
-        return selectedItem.descriptor(
+        var desc = selectedItem.descriptor(
             size: selectedSize,
             orientation: selectedOrientation,
             paperColor: selectedColor,
@@ -716,6 +736,14 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             customColorHex: customColorHex,
             borderless: selectedBorderless,
             lineWidthMultiplier: selectedLineWidthMultiplier)
+        // V238 (#12): Beim verwaisten Import steuern die Overlay-Werte
+        // (Größe/Ausrichtung) das Ergebnis — die Item-Dims sind nur Startwerte.
+        if isOrphanImported {
+            desc.widthMillimeters = max(20, customWidthMM)
+            desc.heightMillimeters = max(20, customHeightMM)
+            desc.orientation = selectedOrientation
+        }
+        return desc
     }
 
     private var heroGrayColor: UIColor {
@@ -2294,7 +2322,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             scale: scale))
 
         // Small gray template type label below preview (e.g. "Gepunktet", "Kariert", "Eigene")
-        heroBottomTypeLabel.text = selectedItem.isCustomImported ? "Eigene" : selectedItem.title
+        // V238 (#12): Unten steht „Importiert" (statt „Eigene"/Blank-Titel).
+        heroBottomTypeLabel.text = isOrphanImported ? "Importiert"
+            : (selectedItem.isCustomImported ? "Eigene" : selectedItem.title)
 
         let isCustomItem = selectedItem.isCustomImported
         let showBorderless = !isCustomItem && selectedItem.pattern.supportsBorderlessOption
@@ -2357,6 +2387,17 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             let formatted = String(format: "%.1f", selectedLineWidthMultiplier)
                 .replacingOccurrences(of: ".", with: ",")
             lineThicknessRowButton.setDetailValue(formatted, color: AppTheme.muted)
+        }
+
+        // V238 (#12): Verwaister Import — Größe + Ausrichtung bleiben aktiv
+        // (Werte wie bei normalen Vorlagen in die Zeilen spiegeln).
+        if isOrphanImported {
+            sizeRowButton.setDetailValue(selectedSize.title, color: AppTheme.muted)
+            sizeRowButton.isEnabled = true
+            sizeRowButton.menu = nil
+            orientationRowButton.setDetailValue(selectedOrientation.title, color: AppTheme.muted)
+            orientationRowButton.isEnabled = true
+            orientationRowButton.menu = nil
         }
 
         if !customWidthField.isFirstResponder {
@@ -3377,7 +3418,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             // V221 (#8): „MUSS Größe + Ausrichtung exakt wie Papier bekommen (kopieren,
             // Properties teilen), darunter Farbe 1/2/3 … nur bei EIGENER Umschlagsvorlage
             // wirklich keine" — Standard-Cover haben JETZT echte Einstellungen.
-            let isCustomItem = showsNoSettingsState
+            // V238 (#12): Verwaister Import = nur Größe + Ausrichtung (keine
+            // Farb-/Linien-Einstellungen, kein „Keine Einstellungen"-Text).
+            let sizeOrientOnly = isOrphanImported && !coverModeActive
+            let isCustomItem = showsNoSettingsState && !sizeOrientOnly
             let showBorderless = !isCustomItem && !coverModeActive && showsBorderlessSetting
             let showThickness = !isCustomItem && !coverModeActive && showsLineThicknessSetting
             let showSlider = showThickness && isLineThicknessSliderExpanded
@@ -3387,7 +3431,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             let sliderRowH: CGFloat = 48
             let customSizeH: CGFloat = 44
             let rowsTotalH: CGFloat
-            if isCustomItem {
+            if sizeOrientOnly {
+                rowsTotalH = rowH * 2
+            } else if isCustomItem {
                 rowsTotalH = 0
             } else if coverModeActive {
                 // V221 (#8): Größe + Ausrichtung + Farbe 1..N.
@@ -3446,7 +3492,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                                     showBorderless: showBorderless,
                                     showThickness: showThickness,
                                     showSlider: showSlider,
-                                    showCustomSize: showCustomSize)
+                                    showCustomSize: showCustomSize, sizeOrientOnly: sizeOrientOnly)
                 cursorY = grayH + heroShift
             } else {
                 let leftColW = min(244, round(panelW * 0.36))
@@ -3497,7 +3543,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                                     showBorderless: showBorderless,
                                     showThickness: showThickness,
                                     showSlider: showSlider,
-                                    showCustomSize: showCustomSize)
+                                    showCustomSize: showCustomSize, sizeOrientOnly: sizeOrientOnly)
 
                 cursorY = grayH + heroShift
             }
@@ -3609,7 +3655,8 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
                                      showBorderless: Bool,
                                      showThickness: Bool,
                                      showSlider: Bool,
-                                     showCustomSize: Bool) {
+                                     showCustomSize: Bool,
+                                     sizeOrientOnly: Bool = false) {
         var cy = y
         let baseH: CGFloat = isCustomItem ? 0 : rowH
         let baseAlpha: CGFloat = isCustomItem ? 0 : 1
@@ -3682,12 +3729,14 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
         cy += baseH
 
         settingsDivider2.frame = CGRect(x: x, y: cy - 0.5, width: width, height: 1)
-        settingsDivider2.alpha = baseAlpha
+        settingsDivider2.alpha = sizeOrientOnly ? 0 : baseAlpha // V238 (#12)
 
-        colorRowButton.setRestingFrame(CGRect(x: x, y: cy, width: width, height: baseH))
-        colorRowButton.alpha = baseAlpha
-        colorRowButton.isUserInteractionEnabled = !isCustomItem
-        cy += baseH
+        // V238 (#12): Beim verwaisten Import entfällt die Farbzeile komplett.
+        let colorH: CGFloat = sizeOrientOnly ? 0 : baseH
+        colorRowButton.setRestingFrame(CGRect(x: x, y: cy, width: width, height: colorH))
+        colorRowButton.alpha = sizeOrientOnly ? 0 : baseAlpha
+        colorRowButton.isUserInteractionEnabled = !isCustomItem && !sizeOrientOnly
+        cy += colorH
 
         // V110 (#6): `"Ohne Rand"` row with dedicated top divider (`settingsDivider3`) and 0 <-> rowH animation
         let borderlessH: CGFloat = showBorderless ? rowH : 0

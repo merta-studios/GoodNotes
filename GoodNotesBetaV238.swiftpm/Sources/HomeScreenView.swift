@@ -3442,9 +3442,9 @@ final class ImportModalOverlayView: UIView {
     private let questionLabel = UILabel()
     private let selectionDivider = UIView()
     private let currentDocButton = ImportSourceOptionRow(title: "Aktuelles Dokument",
-                                                         assetName: "B06ImportDocumentGreen")
+                                                         assetName: "G44DokumentImportierenFarbe")
     private let pickDocButton = ImportSourceOptionRow(title: "Dokument auswählen",
-                                                      assetName: "B06ImportIntoDocumentGreen")
+                                                      assetName: "G44InAnderemDokumentImportierenFarbe")
     private let activitySpinner = UIActivityIndicatorView(style: .large)
     /// V216 (#1): Lade-Fenster wie beim Export nach 3 s Spinning — MIT Kreuz (Import).
     private var importLoadingWindow: LoadingStatusWindowView?
@@ -3458,9 +3458,9 @@ final class ImportModalOverlayView: UIView {
     private let step2BadgeLabel = UILabel()
     private let step2QuestionLabel = UILabel()
     private let insertAsPageButton = ImportSourceOptionRow(title: "Als neue Seite einfügen",
-                                                           assetName: "B06InsertAsNewPageGreen")
+                                                           assetName: "B02AlsNeueSeiteEinfuegenFarbe")
     private let insertAsImageButton = ImportSourceOptionRow(title: "Als Bild einfügen",
-                                                            assetName: "B06InsertAsImageGreen")
+                                                            assetName: "G44AlsBildEinfuegenFarbe")
     // V211 (#3d): „das Scrollen auf Dokumenten der Auswahl muss funktionieren" — ein
     // PLAIN UIScrollView bricht Zeilen-Touches bei UIControl NICHT ab
     // (`touchesShouldCancel` = false bei UIControl) = Scrollen auf Dokumentzeilen ging
@@ -3473,11 +3473,11 @@ final class ImportModalOverlayView: UIView {
     private let step3BadgeLabel = UILabel()
     private let step3QuestionLabel = UILabel()
     private let positionAboveButton = ImportSourceOptionRow(title: "Vor aktueller Seite",
-                                                            assetName: "B01InsertPageAboveGreen")
+                                                            assetName: "G34SeiteOberhalbEinfuegenFarbe")
     private let positionBelowButton = ImportSourceOptionRow(title: "Nach aktueller Seite",
-                                                            assetName: "B01InsertPageBelowGreen")
+                                                            assetName: "G34SeiteUnterhalbEinfuegenFarbe")
     private let positionLastButton = ImportSourceOptionRow(title: "Letzte Seite",
-                                                           assetName: "B03FileGreen")
+                                                           assetName: "B02SeiteAmDokumentendeEinfuegenFarbe")
     private var insertPositionChoice: Int? = nil
     private var step3Visible = false
     // V213 (#3): grüner Import-Button — Optik EXAKT wie „Bewegen" im Bewegen-Fenster
@@ -4285,6 +4285,10 @@ final class ImportModalOverlayView: UIView {
                 self?.finishImport(success: false)
             }
             self.addSubview(win)
+            // V238 (#9): Garantierte Reihenfolge — Abdunklung < Apple-Spinner
+            // < schwarze Lade-Box (vorher konnte der Spinner über der Box landen).
+            self.bringSubviewToFront(self.importBlockerView)
+            self.bringSubviewToFront(self.activitySpinner)
             self.bringSubviewToFront(win)
             win.beginSweeping()
             UIView.animate(withDuration: 0.2) { win.alpha = 1 }
@@ -4342,7 +4346,9 @@ final class ImportModalOverlayView: UIView {
         // „am besten den Apple Lade Spin Icon selbst anzeigt" — der große Apple-Spinner
         // läuft mittig über dem Fenster, bis die Ausführung fertig ist.
         activitySpinner.startAnimating()
-        panelClip.bringSubviewToFront(activitySpinner)
+        // V238 (#9): (Entfernt: `panelClip.bringSubviewToFront(activitySpinner)`
+        // war ein No-Op — der Spinner hängt auf self-Ebene und wird oben
+        // geordnet; die Lade-Box kommt in `noteImportSpinnerStarted` zuletzt.)
         noteImportSpinnerStarted(title: "Wird importiert…")
         onImportRequest?(url, pickMode ? selectedDocID : nil, imageMode, position)
     }

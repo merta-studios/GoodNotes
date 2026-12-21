@@ -600,6 +600,13 @@ final class AIChatService {
         // dadurch alle Minuten-Limits nie erkannt (Balken dauerhaft 100,0 %,
         // kein Countdown, kein Key-Wechsel). Fallback-Namen ergänzt; die
         // Tages-Header behalten ihr „-day"-Suffix (eindeutig).
+        // V238 (#1): Groq-Semantik korrigiert — die UNSUFFIXED Requests-Header
+        // (`x-ratelimit-limit-requests`/`-remaining-`/`-reset-requests`) sind das
+        // TAGESlimit (Requests Per Day), NICHT ein Minutenlimit; die unsuffixed
+        // Tokens-Header sind TPM (Minute). Es gibt KEINE `*-day`-Header für
+        // Requests (und keinen TPD-Header für Tokens). Vorher las der Code die
+        // Tageslimits nur aus nicht existierenden `*-day`-Headern → Tagesdaten
+        // blieben 0 → Balken/Badge zeigten ewig 100,0 % (auch bei leerem Limit).
         if let v = Self.double(headers, keys: ["x-ratelimit-limit-tokens-minute", "x-ratelimit-limit-tokens"]) {
             state.limitTokensMinute = v
         }
@@ -610,14 +617,16 @@ final class AIChatService {
                              keys: ["x-ratelimit-reset-tokens-minute", "x-ratelimit-reset-tokens"]) {
             state.resetTokensMinute = max(state.resetTokensMinute, d)
         }
-        if let v = Self.double(headers, keys: ["x-ratelimit-limit-requests-minute", "x-ratelimit-limit-requests"]) {
+        // V238 (#1): Minuten-Requests NUR aus expliziten `-minute`-Headern —
+        // die unsuffixed Requests-Header sind Tageswerte (s. unten).
+        if let v = Self.double(headers, keys: ["x-ratelimit-limit-requests-minute"]) {
             state.limitRequestsMinute = v
         }
-        if let v = Self.double(headers, keys: ["x-ratelimit-remaining-requests-minute", "x-ratelimit-remaining-requests"]) {
+        if let v = Self.double(headers, keys: ["x-ratelimit-remaining-requests-minute"]) {
             state.remainingRequestsMinute = v
         }
         if let d = Self.date(fromResetHeader: headers,
-                             keys: ["x-ratelimit-reset-requests-minute", "x-ratelimit-reset-requests"]) {
+                             keys: ["x-ratelimit-reset-requests-minute"]) {
             state.resetRequestsMinute = max(state.resetRequestsMinute, d)
         }
         if let v = Self.double(headers, keys: ["x-ratelimit-limit-tokens-day"]) {
@@ -626,13 +635,17 @@ final class AIChatService {
         if let v = Self.double(headers, keys: ["x-ratelimit-remaining-tokens-day"]) {
             state.remainingTokensDay = v
         }
-        if let v = Self.double(headers, keys: ["x-ratelimit-limit-requests-day"]) {
+        // V238 (#1): Tages-Requests — explizit `-day` zuerst, sonst die
+        // unsuffixed Groq-Header (RPD). Tages-Reset aus dem Requests-Reset
+        // (fällt auf einen eventuellen Tokens-Day-Reset zurück).
+        if let v = Self.double(headers, keys: ["x-ratelimit-limit-requests-day", "x-ratelimit-limit-requests"]) {
             state.limitRequestsDay = v
         }
-        if let v = Self.double(headers, keys: ["x-ratelimit-remaining-requests-day"]) {
+        if let v = Self.double(headers, keys: ["x-ratelimit-remaining-requests-day", "x-ratelimit-remaining-requests"]) {
             state.remainingRequestsDay = v
         }
-        if let d = Self.date(fromResetHeader: headers, keys: ["x-ratelimit-reset-tokens-day"]) {
+        if let d = Self.date(fromResetHeader: headers,
+                             keys: ["x-ratelimit-reset-requests-day", "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens-day"]) {
             state.resetDay = max(state.resetDay, d)
         }
         state.rollDayIfNeeded(now: now)

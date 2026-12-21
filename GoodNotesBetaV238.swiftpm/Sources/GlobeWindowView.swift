@@ -84,9 +84,26 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // „Wie kann ich dir helfen?"; KEIN Platzhalter in der Box; Absenden links neben dem
     // Resize-Greifer; Menü öffnet links die „Chats:"-Seitenleiste (Zurück schließt sie).
     private let chatMenuButton = UIButton(type: .system)
-    /// V235 (#1): „Fertig“-Knopf oben rechts im Gesamt-Auswahlmodus.
-    private let chatSelectionDoneButton = UIButton(type: .system)
-    private var isChatSelectionMode = false
+    /// V238 (#1): Auswahl über den GANZEN Verlauf (Nachrichten-Grenzen
+    /// überschreiten). Native UIKit-Auswahl kann View-Grenzen nie
+    /// überschreiten (jede Nachricht ist eine eigene TextView) — deshalb
+    /// ein eigener Multi-View-Auswahl-Controller: Halten (0,4 s) + Ziehen
+    /// markiert in allen involvierten Nachrichten gleichzeitig, danach
+    /// erscheint unten eine dezente Kopier-Leiste (statt „Fertig“ oben).
+    private var isCrossChatSelectionActive = false
+    private var isApplyingCrossSelection = false
+    private var crossSelectionStartOffset = 0
+    private var crossSelectionEndOffset = 0
+    private var crossSelectionCopiedText = ""
+    private var crossSelectionLastPoint: CGPoint = .zero
+    private var crossAutoScrollTimer: Timer?
+    private let chatCopyBar = UIView()
+    private let chatCopyButton = UIButton(type: .system)
+    private let chatCopyCloseButton = UIButton(type: .system)
+    private var crossChatSelectionGesture: UILongPressGestureRecognizer?
+    private var crossClearTapGesture: UITapGestureRecognizer?
+    private var chatImageViewerView: UIView?
+    private weak var chatImageViewerSourceView: UIImageView?
     /// V235 (#1): Dezente Haptik an den zentralen Stellen (Kacheln, Sidebar,
     /// Menü, Senden) — wie auf den übrigen Seiten der App.
     private let globeSelectionFeedback = UISelectionFeedbackGenerator()
@@ -232,8 +249,11 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         gridScroll.delaysContentTouches = false
         gridScroll.showsVerticalScrollIndicator = true
         contentArea.addSubview(gridScroll)
-        for title in ["KI-Assistent", "YouTube", "Web", "Ansicht"] {
-            let btn = GlobeGridButton(title: title)
+        for (title, iconName) in [("KI-Assistent", "G44KiAssistentFarbe"),
+                                 ("YouTube", "B03YoutubeFarbe"),
+                                 ("Web", "B03WebMiniBrowserFarbe"),
+                                 ("Ansicht", "B03InhaltAnzeigenFarbe")] {
+            let btn = GlobeGridButton(title: title, iconName: iconName)
             btn.onTap = { [weak self, weak btn] in
                 guard let self, let btn else { return }
                 self.showDetail(title: btn.titleText)
@@ -447,17 +467,27 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatMenuButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         chatMenuButton.addTarget(self, action: #selector(chatMenuTapped), for: .touchUpInside)
         detailView.addSubview(chatMenuButton)
-        // V235 (#1): „Fertig“ beendet den Gesamt-Auswahlmodus (Long-Press).
-        chatSelectionDoneButton.setTitle("Fertig", for: .normal)
-        chatSelectionDoneButton.titleLabel?.font = AppTheme.futuraDemi(13.5)
-        chatSelectionDoneButton.setTitleColor(.white, for: .normal)
-        chatSelectionDoneButton.backgroundColor = UIColor.white.withAlphaComponent(0.14)
-        chatSelectionDoneButton.layer.cornerRadius = 0
-        chatSelectionDoneButton.layer.borderWidth = 1
-        chatSelectionDoneButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
-        chatSelectionDoneButton.isHidden = true
-        chatSelectionDoneButton.addTarget(self, action: #selector(chatSelectionDoneTapped), for: .touchUpInside)
-        detailView.addSubview(chatSelectionDoneButton)
+        // V238 (#1): Kopier-Leiste der Verlauf-weiten Auswahl (Halten+Ziehen,
+        // s. Cross-Selection oben) — erscheint UNTEN über der Eingabe, wenn
+        // die Auswahl steht. Der alte „Fertig“-Knopf oben rechts ist weg.
+        chatCopyBar.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+        chatCopyBar.layer.cornerRadius = 0
+        chatCopyBar.layer.borderWidth = 1
+        chatCopyBar.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        chatCopyBar.isHidden = true
+        chatCopyButton.setTitle("Auswahl kopieren", for: .normal)
+        chatCopyButton.titleLabel?.font = AppTheme.futuraDemi(13)
+        chatCopyButton.setTitleColor(.white, for: .normal)
+        chatCopyButton.backgroundColor = .clear
+        chatCopyButton.addTarget(self, action: #selector(copyCrossSelectionTapped), for: .touchUpInside)
+        chatCopyBar.addSubview(chatCopyButton)
+        chatCopyCloseButton.setTitle("✕", for: .normal)
+        chatCopyCloseButton.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        chatCopyCloseButton.setTitleColor(.white, for: .normal)
+        chatCopyCloseButton.backgroundColor = .clear
+        chatCopyCloseButton.addTarget(self, action: #selector(closeCrossSelectionTapped), for: .touchUpInside)
+        chatCopyBar.addSubview(chatCopyCloseButton)
+        detailView.addSubview(chatCopyBar)
         // V219 (#5): ✕ in der Seitenleiste selbst (vierter, GARANTIERter Close-Weg).
         chatSidebarCloseButton.setTitle("✕", for: .normal)
         chatSidebarCloseButton.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
@@ -733,6 +763,41 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         dragPan.delegate = self
         addGestureRecognizer(dragPan)
 
+        // V238 (#1): Verlauf-weite Auswahl — Halten (0,4 s) + Ziehen über
+        // Nachrichtengrenzen hinweg (eigener Controller unten). Bewusst
+        // LANGSAMER als die native Auswahl: Wer sofort zieht, nutzt weiter
+        // die native In-Nachricht-Markierung; wer hält und dann zieht,
+        // bekommt die Auswahl über den ganzen Verlauf.
+        let crossSel = UILongPressGestureRecognizer(target: self, action: #selector(handleCrossChatSelection(_:)))
+        crossSel.minimumPressDuration = 0.4
+        crossSel.allowableMovement = 12
+        crossSel.cancelsTouchesInView = false
+        crossSel.delaysTouchesBegan = false
+        crossSel.delegate = self
+        chatHistoryScroll.addGestureRecognizer(crossSel)
+        crossChatSelectionGesture = crossSel
+        // Tippen in den Verlauf beendet die stehende Auswahl wieder
+        // (nur aktiv, solange die Kopier-Leiste sichtbar ist).
+        let clearTap = UITapGestureRecognizer(target: self, action: #selector(handleCrossSelectionClearTap(_:)))
+        clearTap.cancelsTouchesInView = false
+        clearTap.delaysTouchesBegan = false
+        clearTap.delegate = self
+        chatHistoryScroll.addGestureRecognizer(clearTap)
+        crossClearTapGesture = clearTap
+
+        // V238 (#1): ZENTRALES Press-Feedback für JEDES Element des Fensters —
+        // Touch-Down-Haptik + sichtbares Press-Skalieren an der getroffenen
+        // UIControl, egal ob Knopf, Kachel, Zeile oder Chip. (Die einzelnen
+        // Handler-Haptiken bleiben als Up-Feedback zusätzlich bestehen.)
+        let pressFeedback = GlobePressFeedbackGestureRecognizer()
+        pressFeedback.cancelsTouchesInView = false
+        pressFeedback.delaysTouchesBegan = false
+        pressFeedback.delegate = self
+        pressFeedback.onPress = { [weak self] point in
+            self?.handleGlobePressFeedback(at: point)
+        }
+        addGestureRecognizer(pressFeedback)
+
         NotificationCenter.default.addObserver(
             self, selector: #selector(clampOnScreen),
             name: UIDevice.orientationDidChangeNotification, object: nil)
@@ -755,6 +820,15 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// links/rechts/unten um den Inhalt herum: großzügig greifbar, ohne dass Karten
     /// oder der Greifer mitziehen.
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === crossChatSelectionGesture {
+            let pt = gestureRecognizer.location(in: chatHistoryScroll)
+            return crossSelectionPointHasText(at: pt)
+        }
+        if gestureRecognizer === crossClearTapGesture {
+            guard isCrossChatSelectionActive || !chatCopyBar.isHidden else { return false }
+            let pt = gestureRecognizer.location(in: detailView)
+            return !chatCopyBar.frame.contains(pt)
+        }
         if gestureRecognizer is UIPanGestureRecognizer, gestureRecognizer.view === self {
             // V212 (#5): „man kann es nicht zuverlässig verschieben" — große Ziehzonen:
             // Kopfband links neben dem ✕ (72 pt) + 24-pt-Randstreifen + generell alles,
@@ -789,6 +863,18 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             return true
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    /// V238 (#1): Press-Feedback- und Verlauf-Auswahl-Gesten dürfen parallel
+    /// zu Scroll-/Textgesten laufen (sie ändern nur Feedback/Auswahl-Zustand,
+    /// die Touches selbst bleiben unangetastet).
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is GlobePressFeedbackGestureRecognizer
+            || otherGestureRecognizer is GlobePressFeedbackGestureRecognizer { return true }
+        if gestureRecognizer === crossChatSelectionGesture
+            || otherGestureRecognizer === crossChatSelectionGesture { return true }
+        return false
     }
 
     // MARK: - Lifecycle
@@ -967,9 +1053,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             // der Verlauf bis knapp unter die Kopfzeile reichen kann.
             // V221 (#6): „Menü-Button quadratisch" — 30×30 wie alle anderen Knöpfe.
             chatMenuButton.frame = CGRect(x: 8 + backSideL + 8, y: 8, width: 30, height: 30)
-            // V235 (#1): „Fertig“ oben rechts, nur im Gesamt-Auswahlmodus.
-            chatSelectionDoneButton.frame = CGRect(x: max(8, w - 80), y: 8, width: 72, height: 30)
-            chatSelectionDoneButton.isHidden = !isChatSelectionMode
+            // V238 (#1): Kopier-Leiste der Verlauf-Auswahl — unten, über der
+            // Eingabe-Zeile (Frame-Logik weiter unten bei `stackBottom`).
             // V218 (#9): „Wie kann ich dir helfen?" NUR beim KI-Assistenten.
             chatHelpLabel.frame = CGRect(x: 0, y: round(h * 0.5) - 20, width: w, height: 40)
             chatHelpLabel.isHidden = !chatAttachments.isEmpty || !chatMessageViews.isEmpty
@@ -996,10 +1081,16 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             detailView.bringSubviewToFront(chatPlusButton)
             detailView.bringSubviewToFront(chatInputTextView)
             detailView.bringSubviewToFront(chatSendButton)
-            detailView.bringSubviewToFront(chatSelectionDoneButton)
+            if !chatCopyBar.isHidden { detailView.bringSubviewToFront(chatCopyBar) }
             if inputY < chatHelpLabel.frame.maxY { chatHelpLabel.isHidden = true }
             // V224 (#7): Verlauf zwischen oberer Zeile und der Limit-Zeile.
             let stackBottom = inputY - (chatAttachments.isEmpty ? 0 : (56 + 8))
+            // V238 (#1): Kopier-Leiste der Verlauf-Auswahl über der Limit-Zone.
+            let copyBarW = min(210, max(120, w - 24))
+            chatCopyBar.frame = CGRect(x: round((w - copyBarW) * 0.5), y: max(44, stackBottom - 74),
+                                       width: copyBarW, height: 32)
+            chatCopyButton.frame = CGRect(x: 6, y: 1, width: copyBarW - 48, height: 30)
+            chatCopyCloseButton.frame = CGRect(x: copyBarW - 36, y: 1, width: 30, height: 30)
             // V225 (#6h): „Balken direkt über Eingabe, ‚Nutzungslimits: X % übrig'
             // linksbündig" — Balken direkt an der Eingabe, Textzeile darüber, darüber
             // der Min-Countdown.
@@ -1023,8 +1114,12 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             chatRateLabel.frame = CGRect(x: 8, y: stackBottom - 34, width: w - 16, height: 18)
             // V227 (#8): Während einer Limit-Sperre ersetzt der Text (Countdown/
             // Tagesmeldung) den Balken vollständig.
-            chatDailyBarBack.isHidden = !limitsSynced || tinyWindow || !chatRateLabel.isHidden
-            chatDailyLabel.isHidden = !limitsSynced || tinyWindow || !chatRateLabel.isHidden
+            // V238 (#1): OHNE echte Tagesdaten kein 100-%-Balken — dieses Layout
+            // überschrieb bisher das `hasDayLimitData`-Gate aus
+            // `refreshChatChrome` bei jedem Layout und zeigte ewig 100,0 %.
+            let hasDayData = AIChatService.shared.hasDayLimitData
+            chatDailyBarBack.isHidden = !limitsSynced || !hasDayData || tinyWindow || !chatRateLabel.isHidden
+            chatDailyLabel.isHidden = !limitsSynced || !hasDayData || tinyWindow || !chatRateLabel.isHidden
             // V226 (#7c): „auch oben wird der Verlauf unnötig geklippt" — Verlauf
             // reicht jetzt von knapp unter der Kopfzeile (44) bis knapp über die
             // Limit-Textzeile (stackBottom-38).
@@ -1425,6 +1520,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatChipCloseButtons = []
         for (index, image) in chatAttachments.enumerated() {
             let chip = UIImageView(image: image)
+            // V238 (#1): Bild antippen → Großansicht (Lightbox).
+            chip.isUserInteractionEnabled = true
+            chip.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(chatImageTapped(_:))))
             chip.contentMode = .scaleAspectFill
             chip.clipsToBounds = true
             chip.layer.cornerRadius = 8
@@ -1621,7 +1719,11 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         label.font = UIFont.systemFont(ofSize: 16)
         label.textColor = .white
         label.text = text
-        label.onSelectionChange = { [weak self] _ in self?.refreshChatSelectionDoneVisibility() }
+        label.onSelectionChange = { [weak self] changedView in
+            guard let self, !self.isApplyingCrossSelection, !self.isCrossChatSelectionActive else { return }
+            // Native Markierung in dieser Nachricht gewinnt — nur sie bleibt.
+            self.clearCrossSelection(except: changedView)
+        }
         container.addSubview(label)
         // V226 (#7f): gesendete Bildanhänge als Vorschau in der Nutzer-Nachricht.
         var imageViews: [UIImageView] = []
@@ -1630,6 +1732,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             iv.contentMode = .scaleAspectFill
             iv.clipsToBounds = true
             iv.layer.cornerRadius = 8
+            // V238 (#1): Bild antippen → Großansicht (Lightbox).
+            iv.isUserInteractionEnabled = true
+            iv.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(chatImageTapped(_:))))
             container.addSubview(iv)
             imageViews.append(iv)
         }
@@ -1692,7 +1797,11 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         label.font = UIFont.systemFont(ofSize: 12.5)
         label.textColor = .white
         label.text = message
-        label.onSelectionChange = { [weak self] _ in self?.refreshChatSelectionDoneVisibility() }
+        label.onSelectionChange = { [weak self] changedView in
+            guard let self, !self.isApplyingCrossSelection, !self.isCrossChatSelectionActive else { return }
+            // Native Markierung in dieser Nachricht gewinnt — nur sie bleibt.
+            self.clearCrossSelection(except: changedView)
+        }
         container.addSubview(label)
         chatHistoryScroll.addSubview(container)
         chatMessageViews.append((container, label, "error", [iconView], nil))
@@ -1712,7 +1821,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         mdView.onOpenLink = { url in
             UIApplication.shared.open(url)
         }
-        mdView.onSelectionChange = { [weak self] in self?.refreshChatSelectionDoneVisibility() }
+        mdView.onSelectionChange = { [weak self] in
+            guard let self, !self.isApplyingCrossSelection, !self.isCrossChatSelectionActive else { return }
+            self.resetCrossSelectionStateOnly()
+        }
         container.addSubview(mdView)
         chatHistoryScroll.addSubview(container)
         chatMessageViews.append((container, nil, "assistant", [], mdView))
@@ -1725,44 +1837,297 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         mdView.playReveal()
     }
 
-    // MARK: - Textmarkierung im Chatverlauf (V234 #3d: In-Place-Auswahl)
+    // MARK: - Textmarkierung im Chatverlauf (V238: Verlauf-weite Auswahl)
 
     /// Beendet jede aktive Textmarkierung im Verlauf (z. B. vor dem Anhängen
-    /// einer neuen Nachricht oder beim Chatwechsel). Die Auswahl bleibt immer
-    /// IN der jeweiligen Nachricht (ChatSelectableTextView / Markdown-Blöcke)
-    /// — professionelles In-Place-Verhalten wie in anderen KI-Apps: Kopieren
-    /// liefert den markierten Text der Nachricht, ohne dass Layout oder eigene
-    /// Nachrichten „verschwinden“ oder der Verlauf zu einem Textbrei wird.
+    /// einer neuen Nachricht oder beim Chatwechsel).
     private func exitChatSelectionMode() {
-        isChatSelectionMode = false
+        clearCrossSelection()
         for entry in chatMessageViews {
-            entry.label?.selectedRange = NSRange(location: 0, length: 0)
+            entry.label?.selectedTextRange = nil
+            entry.markdown?.clearSelections()
             entry.markdown?.setSelectionMode(false)
         }
-        chatSelectionDoneButton.isHidden = true
     }
 
-    /// V236 (#1): „Fertig" ist sichtbar, solange der Gesamt-Auswahlmodus
-    /// läuft ODER irgendwo eine native Markierung existiert; sonst versteckt.
-    private func refreshChatSelectionDoneVisibility() {
-        let anySelection = chatMessageViews.contains {
-            ($0.label?.selectedRange.length ?? 0) > 0 || ($0.markdown?.hasActiveSelection() ?? false)
+    /// V238 (#1): Verlauf-weite Textauswahl (Ersatz für die alte
+    /// „Fertig“-Auswahl nur innerhalb EINER Nachricht). Native UIKit-Auswahl
+    /// ist strikt an eine UITextView gebunden und kann View-Grenzen nie
+    /// überschreiten — deshalb läuft die Auswahl über alle Nachrichten:
+    /// Halten+Ziehen setzt Start-/End-Offset im Gesamttext aller
+    /// Block-TextViews, jede involvierte View zeigt ihren Anteil als echte
+    /// native Auswahl, der Gesamttext landet in der Kopier-Leiste unten.
+    /// Die `onSelectionChange`-Callbacks der Nachrichten sind im Cross-Modus
+    /// stummgeschaltet (`isApplyingCrossSelection`), damit sie den Modus
+    /// nicht versehentlich beenden.
+    private func presentCrossSelectionIfNeeded() {
+        chatCopyBar.isHidden = crossSelectionCopiedText.isEmpty
+        if !chatCopyBar.isHidden { detailView.bringSubviewToFront(chatCopyBar) }
+    }
+
+    private func crossSelectionPointHasText(at point: CGPoint) -> Bool {
+        for tv in crossMessageTextViews() {
+            if tv.convert(tv.bounds, to: chatHistoryScroll).contains(point) { return true }
         }
-        let show = isChatSelectionMode || anySelection
-        // V237 (#1): Dezente Auswahl-Haptik, sobald eine Markierung entsteht.
-        if show && chatSelectionDoneButton.isHidden { globeSelectionHaptic() }
-        chatSelectionDoneButton.isHidden = !show
+        return false
     }
 
-    // V237 (#1): `enterChatSelectionMode` (Long-Press-Select-All) ist entfernt —
-    // die native Textauswahl der Views ist allein zuständig (zuverlässiger).
-    // „Fertig“ erscheint per `refreshChatSelectionDoneVisibility` mit jeder
-    // Markierung und löscht sie per `exitChatSelectionMode` wieder.
+    @objc private func handleCrossChatSelection(_ gesture: UILongPressGestureRecognizer) {
+        let clamped = crossClampPoint(gesture.location(in: chatHistoryScroll))
+        switch gesture.state {
+        case .began:
+            guard let off = crossOffset(at: clamped) else { return }
+            isCrossChatSelectionActive = true
+            crossSelectionStartOffset = off
+            crossSelectionEndOffset = off
+            crossSelectionLastPoint = clamped
+            stopCrossAutoScroll()
+            crossAutoScrollTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+                guard let self, self.isCrossChatSelectionActive,
+                      let g = self.crossChatSelectionGesture else { return }
+                self.crossAutoScrollStep(using: g)
+            }
+            globeSelectionHaptic()
+            applyCrossSelection(start: off, end: off)
+        case .changed:
+            crossSelectionLastPoint = clamped
+            guard let off = crossOffset(at: clamped) else { return }
+            crossSelectionEndOffset = off
+            applyCrossSelection(start: crossSelectionStartOffset, end: off)
+        case .ended:
+            stopCrossAutoScroll()
+            if crossSelectionEndOffset == crossSelectionStartOffset {
+                clearCrossSelection()
+            }
+        default:
+            stopCrossAutoScroll()
+            if isCrossChatSelectionActive { clearCrossSelection() }
+        }
+    }
 
+    private func crossClampPoint(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: max(chatHistoryScroll.bounds.minX, min(p.x, chatHistoryScroll.bounds.maxX)),
+                y: max(chatHistoryScroll.bounds.minY, min(p.y, chatHistoryScroll.bounds.maxY)))
+    }
 
-    @objc private func chatSelectionDoneTapped() {
-        globeImpactHaptic()
-        exitChatSelectionMode()
+    private func crossAutoScrollStep(using gesture: UILongPressGestureRecognizer) {
+        let scroll = chatHistoryScroll
+        let insetTop = scroll.contentInset.top, insetBottom = scroll.contentInset.bottom
+        let point = gesture.location(in: scroll)
+        let edge = 44.0
+        let bandTop = scroll.contentOffset.y + insetTop
+        let bandBottom = scroll.contentOffset.y + scroll.bounds.height - insetBottom
+        var dy: CGFloat = 0
+        if point.y < bandTop + edge { dy = -(bandTop + edge - point.y) * 0.35 - 2 }
+        else if point.y > bandBottom - edge { dy = (point.y - (bandBottom - edge)) * 0.35 + 2 }
+        guard dy != 0 else { return }
+        let maxY = max(-insetTop, scroll.contentSize.height + insetBottom - scroll.bounds.height)
+        let newY = max(-insetTop, min(maxY, scroll.contentOffset.y + dy))
+        guard newY != scroll.contentOffset.y else { return }
+        scroll.contentOffset.y = newY
+        let clamped = crossClampPoint(gesture.location(in: scroll))
+        if let off = crossOffset(at: clamped) {
+            crossSelectionEndOffset = off
+            applyCrossSelection(start: crossSelectionStartOffset, end: off)
+        }
+    }
+
+    private func stopCrossAutoScroll() {
+        crossAutoScrollTimer?.invalidate()
+        crossAutoScrollTimer = nil
+    }
+
+    /// Alle Text-Views des Verlaufs in Lesereihenfolge (nur Text-Nachrichten;
+    /// `user` ist die eigene Eingabe und nimmt an der Auswahl nicht teil).
+    /// Markdown-Nachrichten liefern alle Block-TextViews.
+    private func crossMessageTextViews() -> [UITextView] {
+        chatMessageViews.flatMap { entry -> [UITextView] in
+            guard entry.role != "user" else { return [] }
+            if let label = entry.label { return [label] }
+            return entry.markdown?.allTextViews ?? []
+        }
+    }
+
+    private func crossTextLength(_ tv: UITextView) -> Int {
+        (tv.text as NSString).length
+    }
+
+    /// Globaler Offset am Punkt (Scroll-Koordinaten): View finden, lokalen
+    /// Punkt in Zeichen-Offset übersetzen, davorliegende Längen addieren.
+    /// Punkt unterhalb der letzten View → Gesamtende. Alle Offsets sind
+    /// UTF-16-Einheiten (NSString-Längen), konsistent zu `offset(from:to:)`.
+    private func crossOffset(at point: CGPoint) -> Int? {
+        let views = crossMessageTextViews()
+        guard !views.isEmpty else { return nil }
+        var base = 0
+        for tv in views {
+            let rect = tv.convert(tv.bounds, to: chatHistoryScroll)
+            if point.y <= rect.maxY {
+                let local = tv.convert(point, from: chatHistoryScroll)
+                let clampedY = max(0, min(local.y, tv.bounds.height))
+                let clampedX = max(0, min(local.x, tv.bounds.width))
+                let pos = tv.closestPosition(to: CGPoint(x: clampedX, y: clampedY))
+                let rel = pos.map { tv.offset(from: tv.beginningOfDocument, to: $0) } ?? 0
+                return base + max(0, min(rel, crossTextLength(tv)))
+            }
+            base += crossTextLength(tv)
+        }
+        return views.reduce(0) { $0 + crossTextLength($1) }
+    }
+
+    private func applyCrossSelection(start rawStart: Int, end rawEnd: Int) {
+        let views = crossMessageTextViews()
+        let total = views.reduce(0) { $0 + crossTextLength($1) }
+        let lo = max(0, min(rawStart, total)), hi = max(0, min(rawEnd, total))
+        let selLo = min(lo, hi), selHi = max(lo, hi)
+        isApplyingCrossSelection = true
+        defer { isApplyingCrossSelection = false }
+        var base = 0
+        var parts: [String] = []
+        for tv in views {
+            let len = crossTextLength(tv)
+            let segLo = max(selLo, base), segHi = min(selHi, base + len)
+            if segHi > segLo {
+                if let from = tv.position(from: tv.beginningOfDocument, offset: segLo - base),
+                   let to = tv.position(from: tv.beginningOfDocument, offset: segHi - base) {
+                    tv.selectedTextRange = tv.textRange(from: from, to: to)
+                }
+                parts.append((tv.text as NSString).substring(with: NSRange(location: segLo - base, length: segHi - segLo)))
+            } else {
+                tv.selectedTextRange = nil
+            }
+            base += len
+        }
+        crossSelectionCopiedText = parts.joined(separator: "\n")
+        presentCrossSelectionIfNeeded()
+    }
+
+    private func clearCrossSelection(except keepView: UIView? = nil) {
+        stopCrossAutoScroll()
+        isCrossChatSelectionActive = false
+        crossSelectionCopiedText = ""
+        isApplyingCrossSelection = true
+        for tv in crossMessageTextViews() where tv !== keepView {
+            tv.selectedTextRange = nil
+        }
+        isApplyingCrossSelection = false
+        presentCrossSelectionIfNeeded()
+    }
+
+    /// V238 (#1): Der Nutzer hat NATIV in einer Markdown-Nachricht markiert —
+    /// dessen Auswahl bleibt unangetastet, nur der Cross-Zustand (Kopiertext
+    /// + Leiste) wird zurückgesetzt.
+    private func resetCrossSelectionStateOnly() {
+        stopCrossAutoScroll()
+        isCrossChatSelectionActive = false
+        crossSelectionCopiedText = ""
+        presentCrossSelectionIfNeeded()
+    }
+
+    @objc private func handleCrossSelectionClearTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        clearCrossSelection()
+    }
+
+    @objc private func copyCrossSelectionTapped() {
+        let text = crossSelectionCopiedText
+        guard !text.isEmpty else { return }
+        UIPasteboard.general.string = text
+        globeSelectionHaptic()
+        clearCrossSelection()
+    }
+
+    @objc private func closeCrossSelectionTapped() {
+        globeSelectionHaptic()
+        clearCrossSelection()
+    }
+
+    // MARK: - Image Viewer
+    /// V238 (#1): Bild anklicken (Anhang oder Nachricht) → Großansicht mit
+    /// abgedunkeltem Hintergrund; erneuter Klick schließt und lässt das Bild
+    /// auf seine Position zurückrutschen.
+    @objc private func chatImageTapped(_ gesture: UITapGestureRecognizer) {
+        guard let iv = gesture.view as? UIImageView else { return }
+        presentChatImageViewer(from: iv)
+    }
+
+    private func presentChatImageViewer(from sourceView: UIImageView) {
+        guard chatImageViewerView == nil, sourceView.window != nil,
+              let image = sourceView.image else { return }
+        chatImageViewerSourceView = sourceView
+        let viewer = UIView(frame: bounds)
+        viewer.backgroundColor = UIColor.black.withAlphaComponent(0.88)
+        viewer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        let imgView = UIImageView(image: image)
+        imgView.contentMode = .scaleAspectFit
+        imgView.isUserInteractionEnabled = true
+        viewer.addSubview(imgView)
+        addSubview(viewer)
+        bringSubviewToFront(viewer)
+        chatImageViewerView = viewer
+        let startRect = sourceView.convert(sourceView.bounds, to: viewer)
+        let avail = viewer.bounds.insetBy(dx: 16, dy: 16)
+        let aspect = (image.size.height > 0 && image.size.width > 0)
+            ? image.size.width / image.size.height : 1
+        var fitSize = avail.size
+        if avail.size.width / avail.size.height > aspect {
+            fitSize.width = avail.size.height * aspect
+        } else {
+            fitSize.height = avail.size.width / aspect
+        }
+        let fit = CGRect(x: avail.minX + (avail.width - fitSize.width) * 0.5,
+                         y: avail.minY + (avail.height - fitSize.height) * 0.5,
+                         width: fitSize.width, height: fitSize.height)
+        imgView.frame = startRect
+        viewer.alpha = 0
+        UIView.animate(withDuration: 0.32, delay: 0, options: [.curveEaseOut]) {
+            viewer.alpha = 1
+            imgView.frame = fit
+        }
+        let tap = UITapGestureRecognizer(target: self, action: #selector(dismissChatImageViewer))
+        viewer.addGestureRecognizer(tap)
+        globeSelectionHaptic()
+    }
+
+    @objc private func dismissChatImageViewer() {
+        guard let viewer = chatImageViewerView, let source = chatImageViewerSourceView,
+              source.window != nil else {
+            chatImageViewerView?.removeFromSuperview()
+            chatImageViewerView = nil
+            chatImageViewerSourceView = nil
+            return
+        }
+        let targetRect = source.convert(source.bounds, to: viewer)
+        let imgView = viewer.subviews.compactMap { $0 as? UIImageView }.first
+        UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut], animations: {
+            viewer.alpha = 0
+            imgView?.frame = targetRect
+        }, completion: { _ in
+            viewer.removeFromSuperview()
+        })
+        chatImageViewerView = nil
+        chatImageViewerSourceView = nil
+        globeSelectionHaptic()
+    }
+
+    /// V238 (#1): Zentrales Press-Feedback — Touch-Down-Haptik und sichtbares
+    /// kurzes Skalieren der getroffenen UIControl (iPads haben keine Taptic
+    /// Engine; das Skalieren ist das Feedback, das dort tatsächlich ankommt).
+    private func handleGlobePressFeedback(at point: CGPoint) {
+        globeSelectionHaptic()
+        guard let hit = hitTest(point, with: nil) else { return }
+        var view: UIView? = hit
+        while let v = view, !(v is UIControl) { view = v.superview }
+        guard let control = view as? UIControl, !control.isHidden, control.alpha > 0.01,
+              control.isUserInteractionEnabled else { return }
+        control.layer.removeAnimation(forKey: "globePressScale")
+        let anim = CAKeyframeAnimation(keyPath: "transform.scale")
+        anim.values = [0.93, 1.0]
+        anim.keyTimes = [0, 1]
+        anim.duration = 0.16
+        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        anim.isRemovedOnCompletion = true
+        control.layer.add(anim, forKey: "globePressScale")
     }
 
     /// V235 (#1): Dezente Haptik wie in der restlichen App.
@@ -2384,7 +2749,11 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 label.font = UIFont.systemFont(ofSize: 16)
                 label.textColor = .white
                 label.text = message.content
-                label.onSelectionChange = { [weak self] _ in self?.refreshChatSelectionDoneVisibility() }
+                label.onSelectionChange = { [weak self] changedView in
+            guard let self, !self.isApplyingCrossSelection, !self.isCrossChatSelectionActive else { return }
+            // Native Markierung in dieser Nachricht gewinnt — nur sie bleibt.
+            self.clearCrossSelection(except: changedView)
+        }
                 container.addSubview(label)
                 var imageViews: [UIImageView] = []
                 for data in message.images {
@@ -2405,7 +2774,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 container.layer.cornerCurve = .continuous
                 let mdView = MarkdownMessageView(markdown: message.content)
                 mdView.defersContentLayout = isResizing
-                mdView.onSelectionChange = { [weak self] in self?.refreshChatSelectionDoneVisibility() }
+                mdView.onSelectionChange = { [weak self] in
+            guard let self, !self.isApplyingCrossSelection, !self.isCrossChatSelectionActive else { return }
+            self.resetCrossSelectionStateOnly()
+        }
                 container.addSubview(mdView)
                 chatHistoryScroll.addSubview(container)
                 chatMessageViews.append((container, nil, "assistant", [], mdView))
@@ -2819,15 +3191,24 @@ final class GlobeGridButton: UIControl {
     /// V237 (#1): Haptik an JEDEM Element — auch an den Raster-Kacheln selbst.
     private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
     private let box = UIView()
+    /// V238 (#1): Farbiges Blattwerk-Icon oben mittig (Titel darunter).
+    private let iconView = UIImageView()
     private let titleLabel = UILabel()
     private var isHovering = false
     /// V211 (#5): Titel des Felds (für die Detail-Seite).
     let titleText: String
     var onTap: (() -> Void)?
 
-    init(title: String) {
+    init(title: String, iconName: String? = nil) {
         titleText = title
         super.init(frame: .zero)
+        // V238 (#1): Neues farbiges Icon (Blattwerk) — oben mittig, Titel darunter.
+        if let iconName, let icon = UIImage(named: iconName) {
+            iconView.image = icon
+            iconView.contentMode = .scaleAspectFit
+            iconView.isUserInteractionEnabled = false
+            addSubview(iconView)
+        }
         box.backgroundColor = UIColor(white: 0.30, alpha: 1)
         box.layer.cornerRadius = 0
         box.isUserInteractionEnabled = false
@@ -2858,7 +3239,19 @@ final class GlobeGridButton: UIControl {
     override func layoutSubviews() {
         super.layoutSubviews()
         box.frame = bounds
-        titleLabel.frame = bounds.insetBy(dx: 8, dy: 8)
+        // V238 (#1): Icon oben mittig, Titel darunter — beide skalieren mit
+        // der Kachelgröße; ohne Icon bleibt der Titel mittig wie bisher.
+        if iconView.image != nil {
+            let iconSide = max(18, min(bounds.width, bounds.height) * 0.44)
+            let iconY = max(6, bounds.height * 0.10)
+            iconView.frame = CGRect(x: round((bounds.width - iconSide) * 0.5), y: iconY,
+                                    width: iconSide, height: iconSide)
+            let titleY = iconY + iconSide + 4
+            titleLabel.frame = CGRect(x: 8, y: titleY, width: max(0, bounds.width - 16),
+                                      height: max(14, bounds.height - titleY - 4))
+        } else {
+            titleLabel.frame = bounds.insetBy(dx: 8, dy: 8)
+        }
     }
 
     override var isHighlighted: Bool {
@@ -2886,5 +3279,41 @@ final class GlobeGridButton: UIControl {
                 self.box.backgroundColor = UIColor(white: white, alpha: 1)
             }
         }
+    }
+}
+
+/// V238 (#1): Erkennt jeden Touch-Down im Globe-Fenster (ohne Touches zu
+/// schlucken) und meldet ihn an die zentrale Press-Feedback-Behandlung
+/// (Haptik + sichtbares Press-Skalieren). Bewusst kein UIKit-Pan/Tap —
+/// die echten Aktionen der Controls laufen unverändert weiter.
+final class GlobePressFeedbackGestureRecognizer: UIGestureRecognizer {
+    var onPress: ((CGPoint) -> Void)?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        if let touch = touches.first {
+            state = .recognized
+            onPress?(touch.location(in: view))
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        state = .failed
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        state = .failed
+    }
+
+    override func reset() {
+        super.reset()
+        state = .possible
     }
 }

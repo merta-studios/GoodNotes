@@ -653,6 +653,20 @@ final class MarkdownMessageView: UIView {
         for sub in subviews { visit(sub) }
     }
 
+    /// V238 (#1): Alle Block-TextViews in Lesereihenfolge — für die
+    /// Verlauf-weite Auswahl im Globe-Fenster (Halten+Ziehen über
+    /// Nachrichtengrenzen). Die Reihenfolge folgt der Subview-Hierarchie
+    /// (Blöcke werden nacheinander aufgebaut/angeordnet).
+    var allTextViews: [UITextView] {
+        var out: [UITextView] = []
+        func visit(_ view: UIView) {
+            if let textView = view as? ChatSelectableTextView { out.append(textView) }
+            for sub in view.subviews { visit(sub) }
+        }
+        for sub in subviews { visit(sub) }
+        return out
+    }
+
     func setSelectionMode(_ enabled: Bool) {
         // V236 (#1): TextViews sind IMMER selektierbar (native Markierung);
         // der Modus steuert nur noch Tabellen-Hervorhebung + „Fertig“.
