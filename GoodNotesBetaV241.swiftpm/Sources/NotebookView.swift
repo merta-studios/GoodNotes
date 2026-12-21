@@ -18847,7 +18847,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 morph.duration = 0.22
                 morph.fromValue = startPath
                 morph.toValue = targetPath
-                morph.timingFunction = CAMediaTimingFunction(name: .easeInOut)
+                morph.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 slideMask.add(morph, forKey: "bar2SlideMorph")
                 slideMask.path = targetPath
             }

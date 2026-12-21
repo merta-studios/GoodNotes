@@ -692,7 +692,7 @@ enum GoodNotesImporter {
     }
 
     static func u32ToFloat32(_ v: Int64) -> Float {
-        Float(bitPattern: UInt32(truncatingBitPattern: v))
+        Float(bitPattern: UInt32(bitPattern: Int32(truncating: v)))
     }
     static func tplNumber(_ v: TplValue) -> Double? {
         switch v {
@@ -1637,8 +1637,10 @@ enum GoodNotesImporter {
             var template: PageTemplateDescriptor = .defaultBlankA5
             if let bgPath = backgroundPath, let bgData = members[bgPath] {
                 if bgData.count >= 4, bgData[0] == 0x25, bgData[1] == 0x50, bgData[2] == 0x44, bgData[3] == 0x46 {
-                    if let doc = CGPDFDocument(bgData as CFData), let pdfPage = doc.page(1) {
-                        let box = pdfPage.getBox(.mediaBox)
+                    if let provider = CGDataProvider(data: bgData as CFData),
+                       let doc = CGPDFDocument(provider), doc.numberOfPages > 0,
+                       let pdfPage = doc.page(at: 1) {
+                        let box = pdfPage.getBoxRect(.mediaBox)
                         if box.width > 0, box.height > 0 {
                             pageWidthPt = Double(box.width)
                             pageHeightPt = Double(box.height)
@@ -1861,9 +1863,11 @@ enum GoodNotesImporter {
                 guard let cg = UIGraphicsGetCurrentContext() else { return }
                 cg.setFillColor(UIColor.white.cgColor)
                 cg.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                // PDF-User-Space (Mediabox-Ursprung unten links, y hoch) in
+                // den Renderer (Ursprung oben links, y runter) abbilden.
                 cg.translateBy(x: 0, y: h)
                 cg.scaleBy(x: 1, y: -1)
-                cg.concatenate(page.getDrawingTransform(.mediaBox, transform: .identity, options: [.cropBoxIsDefault]))
+                cg.translateBy(x: -box.minX, y: -box.minY)
                 cg.drawPDFPage(page)
             }
         }

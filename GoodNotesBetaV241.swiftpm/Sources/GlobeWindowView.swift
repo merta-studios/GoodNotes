@@ -861,7 +861,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             // springt vom Hover-Punkt weg und ließ Taps sonst in die Drag-Zone
             // rutschen (✕/Kacheln tot, Button blieb hell).
             let locNow = gestureRecognizer.location(in: self)
-            let trNow = gestureRecognizer.translation(in: self)
+            let trNow = (gestureRecognizer as? UIPanGestureRecognizer)?.translation(in: self) ?? .zero
             let pt = CGPoint(x: locNow.x - trNow.x, y: locNow.y - trNow.y)
             let closeSide: CGFloat = 30
             let closeMinX = bounds.width - closeSide - 8
