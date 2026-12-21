@@ -198,6 +198,9 @@ struct AIKeyRateState {
     }
 }
 
+/// V239 (#1): Rate-Stand ist persistierbar (Tageslimit überlebt den Neustart).
+extension AIKeyRateState: Codable {}
+
 final class AIChatService {
 
     static let shared = AIChatService()
@@ -243,9 +246,11 @@ final class AIChatService {
     /// Nachricht setzt auf „synchronisiert"; Anbieter-/Key-Änderungen zurück.
     private(set) var isSynced = false
 
-    /// RAM-Cache: Key-Name → Limits. Kein Persistenz-Pfad (Neustart = leerer Cache,
-    /// der Neuer-Tag-Check läuft über `resetDay`/`rollDayIfNeeded`).
+    /// Key-Name → Limits. V239 (#1): PERSISTIERT (UserDefaults JSON) — beim
+    /// erneuten Öffnen der App steht der Tagesstand wieder da (nach Ablauf
+    /// der Reset-Zeit automatisch wieder voll), statt leer zu starten.
     private var keyStates: [String: AIKeyRateState] = [:]
+    private static let rateStateStoreKey = "goodnotes.aiRateStates.v1"
     private var activeKeyIndex = 0
     private var didInitialSync = false
     private var lastErrorContext: String?
@@ -255,14 +260,55 @@ final class AIChatService {
         NotificationCenter.default.addObserver(
             self, selector: #selector(providerConfigChanged),
             name: AIProviderKeyStore.didChangeNotification, object: nil)
+        loadPersistedRateStates()
+    }
+
+    /// V239 (#1): Persistierte Tagesstände laden + Neuer-Tag-Check anwenden —
+    /// die App zeigt nach dem Neustart exakt den Stand von vor dem Schließen
+    /// (voll, wenn die Reset-Zeit inzwischen abgelaufen ist).
+    private func loadPersistedRateStates() {
+        guard let data = UserDefaults.standard.data(forKey: Self.rateStateStoreKey),
+              let decoded = try? JSONDecoder().decode([String: AIKeyRateState].self, from: data),
+              !decoded.isEmpty else { return }
+        let now = Date()
+        let validNames = Set(AIProviderKeyStore.keyNames())
+        var restored: [String: AIKeyRateState] = [:]
+        for (name, var state) in decoded where validNames.contains(name) {
+            state.rollDayIfNeeded(now: now)
+            restored[name] = state
+        }
+        guard !restored.isEmpty else { return }
+        keyStates = restored
+        if hasDayLimitData { isSynced = true }
+    }
+
+    /// V239 (#1): Aktuellen Stand speichern (wird bei jedem Header-Update
+    /// und jeder Key-Migration aufgerufen).
+    private func persistRateStates() {
+        guard let data = try? JSONEncoder().encode(keyStates) else { return }
+        UserDefaults.standard.set(data, forKey: Self.rateStateStoreKey)
     }
 
     @objc private func providerConfigChanged() {
-        // V224 (#7d): „bei Anbieterwechsel/Keys ändern → nicht synchronisiert" +
-        // Limits neu einlesen (alle Keys beim nächsten Sync abfragen).
-        isSynced = false
+        // V224 (#7d) / V239 (#1): Keys ändern heißt NICHT mehr „alles vergessen“ —
+        // behaltene Keys behalten ihre persistierten Tagesstände, ein
+        // umbenannter Key migriert seinen Stand auf den neuen Namen
+        // (genau ein verschwundener + ein neuer Name), gelöschte fallen heraus.
+        let currentNames = Set(AIProviderKeyStore.keyNames())
+        let oldNames = Set(keyStates.keys)
+        var migrated = keyStates.filter { currentNames.contains($0.key) }
+        let vanished = oldNames.subtracting(currentNames)
+        let appeared = currentNames.subtracting(oldNames)
+        if vanished.count == 1, appeared.count == 1,
+           let oldName = vanished.first, let newName = appeared.first,
+           let state = keyStates[oldName] {
+            migrated[newName] = state
+        }
+        keyStates = migrated
+        // Mit wiederhergestellten Tagesdaten darf der Balken sofort erscheinen.
+        isSynced = hasDayLimitData
         didInitialSync = false
-        keyStates = [:]
+        persistRateStates()
         notifyChanged()
     }
 
@@ -650,6 +696,7 @@ final class AIChatService {
         }
         state.rollDayIfNeeded(now: now)
         keyStates[keyName] = state
+        persistRateStates() // V239 (#1): Tagesstand sofort festhalten.
         notifyChanged()
     }
 

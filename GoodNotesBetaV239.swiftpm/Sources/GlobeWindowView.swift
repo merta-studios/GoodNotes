@@ -97,9 +97,12 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private var crossSelectionCopiedText = ""
     private var crossSelectionLastPoint: CGPoint = .zero
     private var crossAutoScrollTimer: Timer?
-    private let chatCopyBar = UIView()
-    private let chatCopyButton = UIButton(type: .system)
-    private let chatCopyCloseButton = UIButton(type: .system)
+    /// V239 (#1): „Text kopiert“-Toast statt der Kopier-Leiste.
+    private let chatCopyToastLabel = UILabel()
+    private var crossSelectionToastWork: DispatchWorkItem?
+    /// V239 (#1): Während der Verlauf-Auswahl deaktivierte native Gesten
+    /// (TextView-Lupe/Pan + Scroll-Pan) — danach wieder aktiviert.
+    private var crossDisabledRecognizers: [UIGestureRecognizer] = []
     private var crossChatSelectionGesture: UILongPressGestureRecognizer?
     private var crossClearTapGesture: UITapGestureRecognizer?
     private var chatImageViewerView: UIView?
@@ -467,27 +470,18 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatMenuButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         chatMenuButton.addTarget(self, action: #selector(chatMenuTapped), for: .touchUpInside)
         detailView.addSubview(chatMenuButton)
-        // V238 (#1): Kopier-Leiste der Verlauf-weiten Auswahl (Halten+Ziehen,
-        // s. Cross-Selection oben) — erscheint UNTEN über der Eingabe, wenn
-        // die Auswahl steht. Der alte „Fertig“-Knopf oben rechts ist weg.
-        chatCopyBar.backgroundColor = UIColor.white.withAlphaComponent(0.14)
-        chatCopyBar.layer.cornerRadius = 0
-        chatCopyBar.layer.borderWidth = 1
-        chatCopyBar.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
-        chatCopyBar.isHidden = true
-        chatCopyButton.setTitle("Auswahl kopieren", for: .normal)
-        chatCopyButton.titleLabel?.font = AppTheme.futuraDemi(13)
-        chatCopyButton.setTitleColor(.white, for: .normal)
-        chatCopyButton.backgroundColor = .clear
-        chatCopyButton.addTarget(self, action: #selector(copyCrossSelectionTapped), for: .touchUpInside)
-        chatCopyBar.addSubview(chatCopyButton)
-        chatCopyCloseButton.setTitle("✕", for: .normal)
-        chatCopyCloseButton.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
-        chatCopyCloseButton.setTitleColor(.white, for: .normal)
-        chatCopyCloseButton.backgroundColor = .clear
-        chatCopyCloseButton.addTarget(self, action: #selector(closeCrossSelectionTapped), for: .touchUpInside)
-        chatCopyBar.addSubview(chatCopyCloseButton)
-        detailView.addSubview(chatCopyBar)
+        // V239 (#1): Kein Kopier-Button mehr — Loslassen kopiert direkt in
+        // die Zwischenablage, ein dezentes Toast bestätigt. (Die V238-Leiste
+        // wurde als hässlich empfunden und ist ersatzlos entfernt.)
+        chatCopyToastLabel.text = "Text kopiert"
+        chatCopyToastLabel.textAlignment = .center
+        chatCopyToastLabel.font = AppTheme.futuraMedium(12.5)
+        chatCopyToastLabel.textColor = .white
+        chatCopyToastLabel.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        chatCopyToastLabel.layer.cornerRadius = 14
+        chatCopyToastLabel.clipsToBounds = true
+        chatCopyToastLabel.isHidden = true
+        detailView.addSubview(chatCopyToastLabel)
         // V219 (#5): ✕ in der Seitenleiste selbst (vierter, GARANTIERter Close-Weg).
         chatSidebarCloseButton.setTitle("✕", for: .normal)
         chatSidebarCloseButton.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
@@ -825,9 +819,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             return crossSelectionPointHasText(at: pt)
         }
         if gestureRecognizer === crossClearTapGesture {
-            guard isCrossChatSelectionActive || !chatCopyBar.isHidden else { return false }
-            let pt = gestureRecognizer.location(in: detailView)
-            return !chatCopyBar.frame.contains(pt)
+            // V239 (#1): Solange eine Auswahl steht, löscht jeder Tap sie.
+            guard isCrossChatSelectionActive || !crossSelectionCopiedText.isEmpty else { return false }
+            return true
         }
         if gestureRecognizer is UIPanGestureRecognizer, gestureRecognizer.view === self {
             // V212 (#5): „man kann es nicht zuverlässig verschieben" — große Ziehzonen:
@@ -1081,16 +1075,14 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             detailView.bringSubviewToFront(chatPlusButton)
             detailView.bringSubviewToFront(chatInputTextView)
             detailView.bringSubviewToFront(chatSendButton)
-            if !chatCopyBar.isHidden { detailView.bringSubviewToFront(chatCopyBar) }
+            if !chatCopyToastLabel.isHidden { detailView.bringSubviewToFront(chatCopyToastLabel) }
             if inputY < chatHelpLabel.frame.maxY { chatHelpLabel.isHidden = true }
             // V224 (#7): Verlauf zwischen oberer Zeile und der Limit-Zeile.
             let stackBottom = inputY - (chatAttachments.isEmpty ? 0 : (56 + 8))
-            // V238 (#1): Kopier-Leiste der Verlauf-Auswahl über der Limit-Zone.
-            let copyBarW = min(210, max(120, w - 24))
-            chatCopyBar.frame = CGRect(x: round((w - copyBarW) * 0.5), y: max(44, stackBottom - 74),
-                                       width: copyBarW, height: 32)
-            chatCopyButton.frame = CGRect(x: 6, y: 1, width: copyBarW - 48, height: 30)
-            chatCopyCloseButton.frame = CGRect(x: copyBarW - 36, y: 1, width: 30, height: 30)
+            // V239 (#1): Kopier-Toast mittig über der Eingabe (nur kurz
+            // sichtbar, sonst kein Platzbedarf).
+            chatCopyToastLabel.frame = CGRect(x: round((w - 130) * 0.5), y: max(44, stackBottom - 40),
+                                              width: 130, height: 28)
             // V225 (#6h): „Balken direkt über Eingabe, ‚Nutzungslimits: X % übrig'
             // linksbündig" — Balken direkt an der Eingabe, Textzeile darüber, darüber
             // der Min-Countdown.
@@ -1123,8 +1115,13 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             // V226 (#7c): „auch oben wird der Verlauf unnötig geklippt" — Verlauf
             // reicht jetzt von knapp unter der Kopfzeile (44) bis knapp über die
             // Limit-Textzeile (stackBottom-38).
+            // V239 (#1): Die Limit-Zone belegt nur Platz, wenn sie sichtbar
+            // ist (Balken/Label oder Sperr-Text) — ohne Tagesdaten reicht der
+            // Verlauf bis direkt an die Eingabe statt 38 pt Reserve.
+            let limitZoneH: CGFloat = (!chatDailyBarBack.isHidden || !chatDailyLabel.isHidden
+                                       || !chatRateLabel.isHidden) ? 38 : 0
             chatHistoryScroll.frame = CGRect(x: 8, y: 44, width: w - 16,
-                                             height: max(30, stackBottom - 38 - 44))
+                                             height: max(30, stackBottom - limitZoneH - 44))
             layoutChatMessages()
             // V225 (#6c): Fehler-Frame mittig über das GESAMTE Fenster (wenig Abstand).
             let errW = max(80, w - 40)
@@ -1860,11 +1857,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// Die `onSelectionChange`-Callbacks der Nachrichten sind im Cross-Modus
     /// stummgeschaltet (`isApplyingCrossSelection`), damit sie den Modus
     /// nicht versehentlich beenden.
-    private func presentCrossSelectionIfNeeded() {
-        chatCopyBar.isHidden = crossSelectionCopiedText.isEmpty
-        if !chatCopyBar.isHidden { detailView.bringSubviewToFront(chatCopyBar) }
-    }
-
     private func crossSelectionPointHasText(at point: CGPoint) -> Bool {
         for tv in crossMessageTextViews() {
             if tv.convert(tv.bounds, to: chatHistoryScroll).contains(point) { return true }
@@ -1881,6 +1873,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             crossSelectionStartOffset = off
             crossSelectionEndOffset = off
             crossSelectionLastPoint = clamped
+            setNativeSelectionGesturesEnabled(false) // V239 (#1): native Auswahl aus — s. Helfer.
             stopCrossAutoScroll()
             crossAutoScrollTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
                 guard let self, self.isCrossChatSelectionActive,
@@ -1896,8 +1889,14 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             applyCrossSelection(start: crossSelectionStartOffset, end: off)
         case .ended:
             stopCrossAutoScroll()
+            setNativeSelectionGesturesEnabled(true) // V239 (#1)
             if crossSelectionEndOffset == crossSelectionStartOffset {
                 clearCrossSelection()
+            } else if !crossSelectionCopiedText.isEmpty {
+                // V239 (#1): Loslassen kopiert direkt (keine Leiste) + Toast;
+                // die Markierung bleibt stehen, bis der Nutzer weg-tippt.
+                UIPasteboard.general.string = crossSelectionCopiedText
+                showCrossCopyToast()
             }
         default:
             stopCrossAutoScroll()
@@ -1999,7 +1998,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             base += len
         }
         crossSelectionCopiedText = parts.joined(separator: "\n")
-        presentCrossSelectionIfNeeded()
     }
 
     private func clearCrossSelection(except keepView: UIView? = nil) {
@@ -2011,7 +2009,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             tv.selectedTextRange = nil
         }
         isApplyingCrossSelection = false
-        presentCrossSelectionIfNeeded()
+        setNativeSelectionGesturesEnabled(true) // V239 (#1)
     }
 
     /// V238 (#1): Der Nutzer hat NATIV in einer Markdown-Nachricht markiert —
@@ -2021,7 +2019,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         stopCrossAutoScroll()
         isCrossChatSelectionActive = false
         crossSelectionCopiedText = ""
-        presentCrossSelectionIfNeeded()
+        setNativeSelectionGesturesEnabled(true) // V239 (#1): native Auswahl übernimmt.
     }
 
     @objc private func handleCrossSelectionClearTap(_ gesture: UITapGestureRecognizer) {
@@ -2029,17 +2027,44 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         clearCrossSelection()
     }
 
-    @objc private func copyCrossSelectionTapped() {
-        let text = crossSelectionCopiedText
-        guard !text.isEmpty else { return }
-        UIPasteboard.general.string = text
-        globeSelectionHaptic()
-        clearCrossSelection()
+    /// V239 (#1): Kern-Fix der Verlauf-Auswahl — die NATIVEN Gesten der
+    /// TextViews (Lupe + Auswahl-Pan) und der Scroll-Pan kämpfen sonst gegen
+    /// die gesetzten Ranges und es bleibt immer nur die eine Nachricht
+    /// markiert. Während der Cross-Auswahl sind sie deaktiviert; die eigene
+    /// Geste (Halter + Ziehen) steuert alle Ranges allein.
+    private func setNativeSelectionGesturesEnabled(_ enabled: Bool) {
+        if enabled {
+            for r in crossDisabledRecognizers { r.isEnabled = true }
+            crossDisabledRecognizers = []
+            return
+        }
+        guard crossDisabledRecognizers.isEmpty else { return }
+        for tv in crossMessageTextViews() {
+            for r in tv.gestureRecognizers ?? [] {
+                r.isEnabled = false
+                crossDisabledRecognizers.append(r)
+            }
+        }
+        if let pan = chatHistoryScroll.panGestureRecognizer {
+            pan.isEnabled = false
+            crossDisabledRecognizers.append(pan)
+        }
     }
 
-    @objc private func closeCrossSelectionTapped() {
-        globeSelectionHaptic()
-        clearCrossSelection()
+    /// V239 (#1): Dezentes „Text kopiert“-Toast (statt der entfernten Leiste).
+    private func showCrossCopyToast() {
+        chatCopyToastLabel.text = "Text kopiert"
+        chatCopyToastLabel.isHidden = false
+        chatCopyToastLabel.alpha = 1
+        detailView.bringSubviewToFront(chatCopyToastLabel)
+        crossSelectionToastWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            UIView.animate(withDuration: 0.3, animations: { self.chatCopyToastLabel.alpha = 0 },
+                           completion: { _ in self.chatCopyToastLabel.isHidden = true })
+        }
+        crossSelectionToastWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
     }
 
     // MARK: - Image Viewer
@@ -2113,32 +2138,47 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// V238 (#1): Zentrales Press-Feedback — Touch-Down-Haptik und sichtbares
     /// kurzes Skalieren der getroffenen UIControl (iPads haben keine Taptic
     /// Engine; das Skalieren ist das Feedback, das dort tatsächlich ankommt).
+    /// V239 (#1): Haptik am Apple Pencil Pro — das iPad hat keine Taptic
+    /// Engine, Generatoren ohne View verpuffen. Der view-basierte Generator
+    /// auf der getroffenen Kontrolle wird von iOS an den Pencil geroutet.
+    /// KEINE Skalierungs-Animation mehr (V238: „Buttons komisch gemacht“).
     private func handleGlobePressFeedback(at point: CGPoint) {
-        globeSelectionHaptic()
         guard let hit = hitTest(point, with: nil) else { return }
         var view: UIView? = hit
         while let v = view, !(v is UIControl) { view = v.superview }
         guard let control = view as? UIControl, !control.isHidden, control.alpha > 0.01,
               control.isUserInteractionEnabled else { return }
-        control.layer.removeAnimation(forKey: "globePressScale")
-        let anim = CAKeyframeAnimation(keyPath: "transform.scale")
-        anim.values = [0.93, 1.0]
-        anim.keyTimes = [0, 1]
-        anim.duration = 0.16
-        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        anim.isRemovedOnCompletion = true
-        control.layer.add(anim, forKey: "globePressScale")
+        globeImpactHaptic(in: control)
     }
 
     /// V235 (#1): Dezente Haptik wie in der restlichen App.
+    /// V239 (#1): Generatoren MIT View — nur so routet iOS die Haptik an
+    /// den Apple Pencil Pro (das iPad selbst hat keine Taptic Engine).
+    /// Ältere Systeme (ohne View-Initialisierer): Fallback-Generatoren.
     private func globeSelectionHaptic() {
-        globeSelectionFeedback.prepare()
-        globeSelectionFeedback.selectionChanged()
+        if #available(iOS 18.0, *) {
+            let gen = UISelectionFeedbackGenerator(view: self)
+            gen.prepare()
+            gen.selectionChanged()
+        } else {
+            globeSelectionFeedback.prepare()
+            globeSelectionFeedback.selectionChanged()
+        }
     }
 
     private func globeImpactHaptic() {
-        globeImpactFeedback.prepare()
-        globeImpactFeedback.impactOccurred()
+        globeImpactHaptic(in: self)
+    }
+
+    private func globeImpactHaptic(in view: UIView) {
+        if #available(iOS 18.0, *) {
+            let gen = UIImpactFeedbackGenerator(style: .light, view: view)
+            gen.prepare()
+            gen.impactOccurred()
+        } else {
+            globeImpactFeedback.prepare()
+            globeImpactFeedback.impactOccurred()
+        }
     }
 
     private func removeChatMessage(_ label: UITextView) {
@@ -2377,8 +2417,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatDailyBarBack.isHidden = !showDailyBar
         chatDailyLabel.isHidden = !showDailyBar
         chatDayFraction = CGFloat(service.dayRemainingFraction)
-        chatDailyLabel.text = String(format: "Nutzungslimit: %.1f %% übrig",
-                                     service.dayRemainingFraction * 100)
+        chatDailyLabel.text = "Nutzungslimit: \(service.dayRemainingPercent) % übrig" // V239 (#1): ganze % ohne Komma.
         setNeedsLayout()
     }
 
@@ -2762,6 +2801,11 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                     iv.contentMode = .scaleAspectFill
                     iv.clipsToBounds = true
                     iv.layer.cornerRadius = 8
+                    // V239 (#1): Auch gespeicherte Chat-Bilder antippen →
+                    // Großansicht (fehlte im Lade-Pfad; nur frisch gesendete
+                    // Bilder hatten den Tap).
+                    iv.isUserInteractionEnabled = true
+                    iv.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(chatImageTapped(_:))))
                     container.addSubview(iv)
                     imageViews.append(iv)
                 }
@@ -3189,7 +3233,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
 final class GlobeGridButton: UIControl {
     /// V237 (#1): Haptik an JEDEM Element — auch an den Raster-Kacheln selbst.
-    private let tapFeedback = UIImpactFeedbackGenerator(style: .light)
     private let box = UIView()
     /// V238 (#1): Farbiges Blattwerk-Icon oben mittig (Titel darunter).
     private let iconView = UIImageView()
@@ -3203,7 +3246,7 @@ final class GlobeGridButton: UIControl {
         titleText = title
         super.init(frame: .zero)
         // V238 (#1): Neues farbiges Icon (Blattwerk) — oben mittig, Titel darunter.
-        if let iconName, let icon = UIImage(named: iconName) {
+        if let iconName, let icon = UIImage(named: iconName, in: .module, compatibleWith: nil) { // V239 (#1): .module-Bundle (SwiftPM-Assets), sonst nil.
             iconView.image = icon
             iconView.contentMode = .scaleAspectFit
             iconView.isUserInteractionEnabled = false
@@ -3231,8 +3274,7 @@ final class GlobeGridButton: UIControl {
     required init?(coder: NSCoder) { return nil }
 
     @objc private func tapped() {
-        tapFeedback.prepare()
-        tapFeedback.impactOccurred()
+        // V239 (#1): Haptik kommt zentral vom Touch-Down (Pencil-Routing).
         onTap?()
     }
 

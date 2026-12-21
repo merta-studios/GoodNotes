@@ -1280,6 +1280,13 @@ final class EmptyRadialBar: UIView, UIGestureRecognizerDelegate {
     private let toolScrollClipView = RadialClipContainerView(frame: .zero)
     private let toolScrollMaskLayer = CAShapeLayer()
     private var toolButtons: [(SqueezeTool, RadialCircleButton)] = []
+
+    /// V239 (#5): Mittelpunkt eines Segment-Knopfs in eigenen Koordinaten —
+    /// das Squeeze-Fenster (Bilder/Objekte) wird EXAKT auf diesem Knopf
+    /// zentriert statt auf der Ring-Mitte.
+    func centerPoint(for tool: SqueezeTool) -> CGPoint? {
+        toolButtons.first(where: { $0.0 == tool })?.1.center
+    }
     private var squeezeLayoutObserver: NSObjectProtocol?
 
     private let rightExtClipView = RadialClipContainerView(frame: .zero)

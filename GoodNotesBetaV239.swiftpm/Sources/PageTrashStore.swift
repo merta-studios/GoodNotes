@@ -82,6 +82,15 @@ final class PageTrashStore: @unchecked Sendable {
         items.first { $0.id == id }
     }
 
+    /// V239 (#9): Einträge zu einer Seite entfernen — Undo einer Löschung
+    /// (Seite ist zurück im Dokument, der Papierkorb-Eintrag entfällt).
+    func removeItem(forPageID pageID: UUID) {
+        queue.sync {
+            items.removeAll { $0.page.id == pageID }
+            persistLocked()
+        }
+    }
+
     /// Endgültig entfernen (ohne Wiederherstellung).
     func purge(ids: [UUID]) {
         queue.sync {

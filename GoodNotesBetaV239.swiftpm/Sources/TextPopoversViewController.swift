@@ -6942,7 +6942,10 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         for (idx, title) in docEditEntryTitles.enumerated() {
             let btn = RoundedActionButton(frame: .zero)
             var mask: CACornerMask = []
-            if idx == 0 { mask.formUnion([.layerMinXMinYCorner, .layerMaxXMinYCorner]) }
+            // V239 (#9): KEINE Top-Maske für idx 0 — die Einträge sitzen
+            // lückenlos unter dem Lasso-Kopf (verbundene Karte); die frühere
+            // Top-Rundung des Stift-Eintrags mitten in der Karte war falsch.
+            // Nur die letzte Zeile trägt die unteren Ecken.
             if idx == entryCount - 1 { mask.formUnion([.layerMinXMaxYCorner, .layerMaxXMaxYCorner]) }
             configureGroupedButton(btn, title: title, showsArrow: true, maskedCorners: mask)
             btn.accessibilityLabel = title

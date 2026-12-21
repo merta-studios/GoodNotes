@@ -125,6 +125,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     // The opener wins the hit test while its window is open. A bubble can
     // overlap the same button (especially in the first layout after launch).
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        // V239 (#2): Radien dieses Events festhalten (Maximum je Touch) —
+        // die Palm-Gates unten und in den Tap-Handlern lesen sie aus.
+        if let touches = event?.allTouches { recordTouchRadii(Array(touches)) }
         // V230 (#9b): Pencil-Down-Zustand VOR diesem Event festhalten — ein eigener
         // Pencil-Tap zum Wegklicken committed weiterhin (Snapshot, bevor das
         // aktuelle Event das Tracking setzt), aber Palm-Kontakte WÄHREND aktivem
@@ -255,7 +258,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                                                     start: point, deferred: false)
                             commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
                         }
-                    } else if beganDirect && !beganPencil && !onBarChrome {
+                    } else if beganDirect && !beganPencil && !onBarChrome,
+                              !beganTouches.contains(where: { isPalmLikeTouch($0) }) { // V239 (#2): Handballen-Taps nie als Commit vormerken.
                         // V232 (#5): Finger auf der Canvas während der Eingabe —
                         // Commit AUFSCHIEBEN: wird daraus eine Navigation
                         // (2. Finger / Pan / Pinch), bleibt die Eingabe offen
@@ -623,6 +627,31 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V232 (#5): `start`/`deferred` für den aufgeschobenen Canvas-Finger-
     /// Commit (Navigation während der Eingabe) — siehe `hitTest`.
     private var pendingTextCommitTap: (id: UUID, at: CFTimeInterval, start: CGPoint, deferred: Bool)? = nil
+    /// V239 (#2): Palm-Tracking — maximaler Radius je Berührung (der Radius
+    /// beim .began ist oft noch klein und wächst erst zur ruhenden Hand) +
+    /// Zeitpunkt des letzten handballen-großen Kontakts. Wird in hitTest
+    /// (vor jedem Routing), touchesBegan und touchesMoved geführt.
+    private var touchMaxMajorRadius: [UITouch: CGFloat] = [:]
+    private var lastPalmTouchSeenAt: TimeInterval = -1
+
+    private func recordTouchRadii(_ touches: [UITouch]) {
+        let now = CACurrentMediaTime()
+        for t in touches where t.type != .pencil {
+            let r = t.majorRadius
+            if r > 27 { lastPalmTouchSeenAt = now }
+            if r > (touchMaxMajorRadius[t] ?? 0) { touchMaxMajorRadius[t] = r }
+        }
+    }
+
+    private func isPalmLikeTouch(_ touch: UITouch) -> Bool {
+        (touchMaxMajorRadius[touch] ?? 0) > 27 || touch.majorRadius > 27
+    }
+
+    /// Handballen-Kontakt in den letzten 0,6 s — Deferred-Commits und globale
+    /// Tap-Enden dürfen dann nichts beenden (ruhende Hand beim Schreiben).
+    private func palmRecentlySeen() -> Bool {
+        CACurrentMediaTime() - lastPalmTouchSeenAt < 0.6
+    }
     /// V221 (#10): 90°-Pan-Snap (V220 #14) RÜCKGÄNIG (aus Zoom-Bereich UND Zoom-Ansicht).
     /// Neu NUR im Zoombereich: solange die breiteste Seite rausgezoomt zwischen den
     /// iPad-Rändern passt, gibt es AUSSCHLIESSLICH vertikales Verschieben; sobald die
@@ -1751,10 +1780,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let beforeTemplate: PageTemplateDescriptor?
         let afterTemplate: PageTemplateDescriptor?
         /// V109 (#12) / V175: Page deletion(s) or insertion(s) enabling full Undo/Redo across page mutations.
-        let deletedPages: [(index: Int, page: NotebookPage, revision: UInt64)]
+        var deletedPages: [(index: Int, page: NotebookPage, revision: UInt64)] // var: Remaps (V239 #9)
         let insertedPages: [NotebookPage]
-        let insertedAtIndex: Int?
+        var insertedAtIndex: Int? // var: Remaps (V239 #9)
         let previousActivePageIndex: Int?
+        /// V239 (#9): Mehr-Seiten-Mutationen als EIN Schritt (z. B. mehrere
+        /// Seiten drehen) — pro Seite Vorher/Nachher inkl. Vorlage.
+        let multiPageMutations: [(pageID: UUID, before: [InkStroke], after: [InkStroke],
+                                  beforeTemplate: PageTemplateDescriptor?,
+                                  afterTemplate: PageTemplateDescriptor?)]
 
         var isPageCountMutation: Bool {
             !deletedPages.isEmpty || !insertedPages.isEmpty
@@ -1771,7 +1805,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
              deletedPages: [(index: Int, page: NotebookPage, revision: UInt64)] = [],
              insertedPages: [NotebookPage] = [],
              insertedAtIndex: Int? = nil,
-             previousActivePageIndex: Int? = nil) {
+             previousActivePageIndex: Int? = nil,
+             multiPageMutations: [(pageID: UUID, before: [InkStroke], after: [InkStroke],
+                                   beforeTemplate: PageTemplateDescriptor?,
+                                   afterTemplate: PageTemplateDescriptor?)] = []) {
             self.pageIndex = pageIndex
             self.pageID = pageID
             self.before = before
@@ -1786,6 +1823,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             self.insertedPages = insertedPages
             self.insertedAtIndex = insertedAtIndex
             self.previousActivePageIndex = previousActivePageIndex
+            self.multiPageMutations = multiPageMutations
         }
     }
     private var undoStack: [HistoryEntry] = []
@@ -1903,17 +1941,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func visibleFitMinimumZoom() -> CGFloat {
         let layout = documentLayout
         guard layout.pageCount > 0, canvasRect.width > 40, canvasRect.height > 40 else { return 1.0 }
-        var maxW: CGFloat = 0
+        // V239 (#6): Maßgeblich ist die aktuell BREITESTE Seite des Dokuments:
+        // Rauszoomen darf man so weit, dass diese Seite komplett in die
+        // Sichtfläche passt (komplette Höhe im Bildschirm) — plus ein
+        // großzügiges Limit (×0,85) darüber hinaus. (V238 nahm nur ihre
+        // Breite in die Canvas-Breite: auf der breiten Seite ließ sich danach
+        // viel weniger weit rauszoomen als vorher.) Der Floor selbst hebt
+        // den Zoom nie an (Sync-Clamp entfernt, Pinch-Floor eingefroren) —
+        // er begrenzt nur die Geste des Nutzers.
+        var widest: CGRect?
         for i in 0..<layout.pageCount {
             let r = layout.localRect(forPage: i)
-            maxW = max(maxW, r.width)
+            if widest == nil || r.width > widest!.width { widest = r }
         }
-        guard maxW > 1 else { return 1.0 }
-        // V238 (#10): Das Rauszoom-Limit folgt der BREITE (breiteste Seite in
-        // die Canvas-Breite) — vorher min(fitW, fitH) der Höhe nach, wodurch
-        // man nach eigenem Reinzoomen unnötig weit rauszoomen konnte.
-        let fitW = (canvasRect.width - 24) / maxW
-        return max(0.18, min(1.0, fitW))
+        guard let widest, widest.width > 1, widest.height > 1 else { return 1.0 }
+        let fitW = (canvasRect.width - 24) / widest.width
+        let fitH = (canvasRect.height - 24) / widest.height
+        return max(0.15, min(1.0, min(fitW, fitH) * 0.85))
     }
 
     /// V237 (#4): Zoom-Out-Floor als Dokument-Konstante. Priorität: während
@@ -3564,6 +3608,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     @objc private func globalTapEndsEditing(_ g: UITapGestureRecognizer) {
         guard g.state == .ended else { return }
+        // V239 (#2): Während eines Pencil-Strichs (oder direkt nach einem
+        // Handballen-Kontakt) beendet ein Tap die Eingabe NICHT — die
+        // ruhende Hand feuert sonst beim Abheben genau diesen Recognizer.
+        if activePencil != nil || palmRecentlySeen() { return }
         // V238 (#1): Taps IM Weltkugel-Fenster gehören dem Fenster — sie dürfen
         // weder die Eingabe beenden (Fokus-Verhalten regelt `hitTest`/der Chat
         // selbst) noch sonst eine Seite-Aktion auslösen. Nur der Fokus der
@@ -4073,7 +4121,37 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             preparedPanel.contentView.isScrollEnabled = !(kind == .images || kind == .stickers) && height > bodyH + 1
             top = 0
             below = true
+            preparedPanel.hidesPointer = false // V239 (#5)
+        } else if let squeezeCenter = preparedPanelAnchorOverride {
+            // V239 (#5): Squeeze-Fenster OHNE Sprechblase — seine Mitte trifft
+            // exakt den Radial-Knopf. Passt die Originalgröße an dieser
+            // Position nicht auf den Schirm, rutscht das Fenster so weit zur
+            // Mitte, bis es komplett sichtbar ist (Größe bleibt; geschrumpft
+            // wird nur über die Breiten-Kappen, wenn es gar nicht passt).
+            preparedPanel.hidesPointer = true
+            if kind == .images {
+                width = min(364, bounds.width - 24)
+                let gridH = ImagePickerGridView.preferredGridHeight(forContentWidth: width)
+                height = min(max(240, bounds.height - 24), 68 + gridH + 12)
+            } else if kind == .stickers {
+                width = min(382, bounds.width - 24)
+                height = min(max(320, bounds.height - 24), 504)
+            } else {
+                let side = min(360, bounds.width - 24, bounds.height - 24)
+                width = side
+                height = min(320, side)
+            }
+            contentW = width
+            below = true
+            let x = min(max(12, squeezeCenter.x - width / 2), max(12, bounds.width - width - 12))
+            let y = min(max(12, squeezeCenter.y - height / 2), max(12, bounds.height - height - 12))
+            preparedPanel.resetAnchorToCenter()
+            preparedPanel.setAnchorSafeFrame(CGRect(x: x, y: y, width: width, height: height))
+            let bodyHeight = max(1, height - 12)
+            preparedPanel.contentView.contentSize = CGSize(width: width, height: bodyHeight)
+            top = 12
         } else {
+            preparedPanel.hidesPointer = false // V239 (#5): Knopf-Anker = mit Sprechblase.
             if kind == .images {
                 width = min(364, bounds.width - 24)
                 let gridH = ImagePickerGridView.preferredGridHeight(forContentWidth: width)
@@ -4756,11 +4834,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V185 (#3): Smoothly animate Bar 3 width when switching between added and removed (temp) pen tools.
             animatePenDockWidth(from: oldFloatingBounds)
         }
-        // V238 (#7): Bar-3-Invariante bei JEDEM Werkzeugwechsel (Chokepoint
-        // `select` — auch alle Lasso-Wechsel): Bar 3 liegt unter Bar 2 und
-        // ihre Clip-Maske ist synchron zum finalen Modell-Frame. Vorher
-        // zeigten manche Lasso-Nachbar-Pfade Bar 3 ungeclippt über Bar 2.
-        if !compactStickyActive, floatingBar.superview === self, newTool != .lasso {
+        // V238 (#7) / V239 (#4): Bar-3-Invariante bei JEDEM Werkzeugwechsel
+        // (Chokepoint `select`) — OHNE Lasso-Ausnahme: genau der Tap aufs
+        // Objekt (→ Lasso) ließ Bar 3 über Bar 2 rutschen, weil die V238-
+        // Invariante `.lasso` explizit ausklammerte. Bar 3 liegt unter Bar 2,
+        // ihre Clip-Maske synchron zum finalen Modell-Frame.
+        if !compactStickyActive, floatingBar.superview === self {
             insertSubview(floatingBar, belowSubview: barContainer)
             updateBar3CornerClips()
         }
@@ -4941,15 +5020,15 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             case .eraser:
                 self.select(.eraser, pencilGesture: wasPencil)
             case .text:
-                self.activatePreparedFromSqueeze(.text)
+                self.activatePreparedFromSqueeze(.text, squeezeTool: .text)
             case .stickers:
-                self.activatePreparedFromSqueeze(.stickers)
+                self.activatePreparedFromSqueeze(.stickers, squeezeTool: .stickers)
                 self.hideSqueezeRing()
             case .images:
-                self.activatePreparedFromSqueeze(.images)
+                self.activatePreparedFromSqueeze(.images, squeezeTool: .images)
                 self.hideSqueezeRing()
             case .table:
-                self.activatePreparedFromSqueeze(.table)
+                self.activatePreparedFromSqueeze(.table, squeezeTool: .table)
             case .zoomView:
                 self.toggleZoomView(animated: true)
             case .ruler:
@@ -4957,11 +5036,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             case .timer:
                 self.toggleTimerBar(animated: true)
             case .forms:
-                self.activatePreparedFromSqueeze(.forms)
+                self.activatePreparedFromSqueeze(.forms, squeezeTool: .forms)
             case .note:
-                self.activatePreparedFromSqueeze(.note)
+                self.activatePreparedFromSqueeze(.note, squeezeTool: .note)
             case .laser:
-                self.activatePreparedFromSqueeze(.laser)
+                self.activatePreparedFromSqueeze(.laser, squeezeTool: .laser)
             }
             self.syncSqueezeRingState()
         }
@@ -7353,6 +7432,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var pageCountRemoved = false
         for _ in 0..<min(steps, undoStack.count) {
             let entry = undoStack.removeLast()
+            if !entry.multiPageMutations.isEmpty {
+                // V239 (#9): Mehr-Seiten-Mutation atomar zurück — Viewport bleibt
+                // (die Template-Kompensation unten schiebt nur bei Größenwechsel).
+                for m in entry.multiPageMutations {
+                    guard let pIdx = pages.firstIndex(where: { $0.id == m.pageID }) else { continue }
+                    pages[pIdx].strokes = m.before
+                    if let prevTpl = m.beforeTemplate, pages[pIdx].template != prevTpl {
+                        pages[pIdx].template = prevTpl
+                        documentTemplateVersion &+= 1
+                        templateChanged = true
+                    }
+                    pageRevisions[pIdx] &+= 1
+                    pageRenderCache.invalidate(pageIndex: pIdx)
+                    affectedPages.insert(pIdx)
+                    targetPage = pIdx
+                }
+                redoStack.append(entry)
+                if redoStack.count > 30 { redoStack.removeFirst() }
+                continue
+            }
             if !entry.deletedPages.isEmpty {
                 // V109 (#12) / V175: Restore deleted page(s) atomically at their original indices.
                 let sortedRestores = entry.deletedPages.sorted { $0.index < $1.index }
@@ -7365,6 +7464,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 pageCountRemoved = false
                 templateChanged = true
                 documentTemplateVersion &+= 1
+                // V239 (#9): Papierkorb-Einträge der restaurierten Seiten entfernen
+                // (die Seite ist zurück im Dokument — kein Duplikat im Trash).
+                for item in sortedRestores {
+                    PageTrashStore.shared.removeItem(forPageID: item.page.id)
+                }
                 let restoredMinIdx = sortedRestores[0].index
                 targetPage = max(0, min(pages.count - 1, entry.previousActivePageIndex ?? restoredMinIdx))
                 redoStack.append(entry)
@@ -7602,10 +7706,32 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         var pageCountRemoved = false
         for _ in 0..<min(steps, redoStack.count) {
             let entry = redoStack.removeLast()
+            if !entry.multiPageMutations.isEmpty {
+                // V239 (#9): Mehr-Seiten-Mutation atomar wiederherstellen.
+                for m in entry.multiPageMutations {
+                    guard let pIdx = pages.firstIndex(where: { $0.id == m.pageID }) else { continue }
+                    pages[pIdx].strokes = m.after
+                    if let nextTpl = m.afterTemplate, pages[pIdx].template != nextTpl {
+                        pages[pIdx].template = nextTpl
+                        documentTemplateVersion &+= 1
+                        templateChanged = true
+                    }
+                    pageRevisions[pIdx] &+= 1
+                    pageRenderCache.invalidate(pageIndex: pIdx)
+                    affectedPages.insert(pIdx)
+                    targetPage = pIdx
+                }
+                undoStack.append(entry)
+                if undoStack.count > 30 { undoStack.removeFirst() }
+                continue
+            }
             if !entry.deletedPages.isEmpty {
                 let descending = entry.deletedPages.sorted { $0.index > $1.index }
                 for item in descending {
                     if pages.count > 1, pages.indices.contains(item.index) {
+                        // V239 (#9): Redo-Löschung legt die Seite erneut in den
+                        // Papierkorb — mit dem aktuellen (editierten) Stand.
+                        recordPageForTrash(pages[item.index], at: item.index)
                         pages.remove(at: item.index)
                         pageRevisions.remove(at: item.index)
                     }
@@ -13417,6 +13543,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let searchName = searchActive ? "B04LupeSucheGreen" : "B01SearchBlack"
         let readOnlyName = isReadOnlyMode ? "B01ReadModeColor" : "B01ReadModeBlack"
         let addPageName = addPageOpen ? "B01AddPageColor" : "B01AddPageBlack"
+        // V239 (#8): Teilen bekommt wie alle anderen Kacheln sein FARBIGES
+        // Blattwerk-Icon (g30-teilen-farbe aus dem Blattwerk-Repo), wenn sein
+        // Fenster offen ist — vorher blieb es immer schwarz.
+        let shareName = shareOpen ? "G30TeilenFarbe" : "B01ShareBlack"
         let moreName = moreOpen ? "B01MoreColor" : "B01MoreBlack"
         // V207 (#10c): Bei Auswahl ein FARBIGES Blattwerk-Icon (wie alle anderen Kacheln
         // auch) — nicht mehr schwarz. V207 (#10b): kein Hover-Halo solange die weiße
@@ -13435,7 +13565,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         bar2Left[2].suppressHoverHalo = globeOpen
         bar2Left[3].setArtwork(UIImage(named: readOnlyName, in: .module, compatibleWith: nil))
         bar2Right[0].setArtwork(UIImage(named: addPageName, in: .module, compatibleWith: nil))
-        bar2Right[1].setArtwork(UIImage(named: "B01ShareBlack", in: .module, compatibleWith: nil))
+        bar2Right[1].setArtwork(UIImage(named: shareName, in: .module, compatibleWith: nil))
         bar2Right[2].setArtwork(UIImage(named: moreName, in: .module, compatibleWith: nil))
 
         bar2Right[0].suppressHoverHalo = addPageOpen
@@ -13628,6 +13758,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard pages.indices.contains(activePageIndex) else { return }
         cancelActiveScrollAnimationsForDocumentMutation()
         let oldTemplate = pages[activePageIndex].template
+        let beforeStrokes = pages[activePageIndex].strokes // V239 (#9): Undo-Anker.
         var contentScaled = false
         if scaleExistingContent {
             let oldW = max(10, oldTemplate.effectiveWidthMM)
@@ -13729,6 +13860,19 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if isZoomViewActive {
             syncZoomOverviewOverlay()
             refreshZoomViewSlice(immediate: true)
+        }
+        // V239 (#9): Vorlage wechseln als Undo-Schritt (Vorher/Nachher inkl.
+        // ggf. skalierter Inhalte) — der Viewport bleibt unverändert.
+        if oldTemplate != descriptor || beforeStrokes != pages[activePageIndex].strokes {
+            undoStack.append(HistoryEntry(pageIndex: activePageIndex,
+                                          pageID: pages[activePageIndex].id,
+                                          before: beforeStrokes,
+                                          after: pages[activePageIndex].strokes,
+                                          beforeTemplate: oldTemplate,
+                                          afterTemplate: descriptor))
+            if undoStack.count > 30 { undoStack.removeFirst() }
+            redoStack.removeAll()
+            updateHistoryButtons()
         }
         refreshPagesSidebar()
         if pages.indices.contains(activePageIndex) {
@@ -13835,6 +13979,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 if removedBefore > 0 {
                     entries[i].pageIndex = max(0, entries[i].pageIndex - removedBefore)
                 }
+                // V239 (#9): Auch die Seitenlisten-Indizes bestehender
+                // Lösch-/Einfüge-Einträge mitverschieben.
+                if !entries[i].deletedPages.isEmpty {
+                    entries[i].deletedPages = entries[i].deletedPages.map { item in
+                        let shift = sortedDeleted.prefix(while: { $0 < item.index }).count
+                        return (index: max(0, item.index - shift), page: item.page, revision: item.revision)
+                    }
+                }
+                if let ins = entries[i].insertedAtIndex {
+                    let shift = sortedDeleted.prefix(while: { $0 < ins }).count
+                    if shift > 0 { entries[i].insertedAtIndex = max(0, ins - shift) }
+                }
             }
         }
         remap(&undoStack)
@@ -13843,12 +13999,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func remapHistoryForPageInsertion(at insertIndex: Int, count: Int) {
         guard count > 0 else { return }
-        for i in undoStack.indices where undoStack[i].pageIndex >= insertIndex {
-            undoStack[i].pageIndex += count
+        // V239 (#9): Auch die Seitenlisten-Indizes bestehender Lösch-/
+        // Einfüge-Einträge beider Stacks mitschieben.
+        func remapPageInsertion(_ entries: inout [HistoryEntry]) {
+            for i in entries.indices {
+                if entries[i].pageIndex >= insertIndex {
+                    entries[i].pageIndex += count
+                }
+                if let ins = entries[i].insertedAtIndex, ins >= insertIndex {
+                    entries[i].insertedAtIndex = ins + count
+                }
+                if !entries[i].deletedPages.isEmpty {
+                    entries[i].deletedPages = entries[i].deletedPages.map { item in
+                        (index: item.index >= insertIndex ? item.index + count : item.index,
+                         page: item.page, revision: item.revision)
+                    }
+                }
+            }
         }
-        for i in redoStack.indices where redoStack[i].pageIndex >= insertIndex {
-            redoStack[i].pageIndex += count
-        }
+        remapPageInsertion(&undoStack)
+        remapPageInsertion(&redoStack)
     }
 
     /// V210 (#6): Seite für den Papierkorb merken (Name „Seite N – Notizbuch").
@@ -13889,6 +14059,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let pageGapScreen = documentLayout.pageGap * zoom
 
         let removedPage = pages[index]
+        let preDeleteRevision = pageRevisions[index] // V239 (#9): Undo-Eintrag.
+        let preDeleteActiveIndex = activePageIndex // V239 (#9)
         // V210 (#6): gelöschte Seiten landen im Papierkorb (Einstellungen → „Papierkorb").
         recordPageForTrash(removedPage, at: index)
         let preDeleteVisible = mostVisiblePageIndex()
@@ -13899,9 +14071,18 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             ? pages[zoomPrimaryPageIndex()].id : nil
         pages.remove(at: index)
         pageRevisions.remove(at: index)
-        // Page deletions are excluded from Undo/Redo history: preserve existing stroke redoStack,
-        // prune entries for the deleted page, and remap indices of surviving pages.
+        // V239 (#9): Löschen IST jetzt ein Undo-Schritt (Seite wird atomar
+        // wiederhergestellt, Papierkorb-Eintrag entfällt dann). Alte
+        // Stroke-Einträge der Seite werden weiterhin herausgepruningt und
+        // die Indizes der Überlebenden remapped.
         remapHistoryForPageDeletion(deletedIndices: [index], deletedIDs: [removedPage.id])
+        undoStack.append(HistoryEntry(pageIndex: index, pageID: removedPage.id,
+                                      before: removedPage.strokes, after: [],
+                                      deletedPage: removedPage,
+                                      deletedRevision: preDeleteRevision,
+                                      previousActivePageIndex: preDeleteActiveIndex))
+        if undoStack.count > 30 { undoStack.removeFirst() }
+        redoStack.removeAll()
         updateHistoryButtons()
         scheduleAutoSave(dirtyPageIDs: nil, structural: true)
 
@@ -18101,6 +18282,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         performLongTask { [weak self] in
             guard let self else { return }
             let originalActive = self.activePageIndex
+            let historyCountBefore = self.undoStack.count // V239 (#9)
             for idx in valid {
                 if idx != self.activePageIndex {
                     self.switchActivePage(to: idx, scrollToVisible: false)
@@ -18109,6 +18291,30 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             if self.pages.indices.contains(originalActive), originalActive != self.activePageIndex {
                 self.switchActivePage(to: originalActive, scrollToVisible: false)
+            }
+            // V239 (#9): „Mehrere Seiten drehen“ ist EIN Undo-Schritt — die
+            // Einzel-Einträge von rotateActivePage zu einem Sammel-Eintrag
+            // vereinen (Undo/Redo stellen dann alle Seiten atomar zurück).
+            let performedCount = self.undoStack.count - historyCountBefore
+            if performedCount > 1 {
+                let performed = Array(self.undoStack.suffix(performedCount))
+                self.undoStack.removeLast(performedCount)
+                let combined = performed.compactMap { entry ->
+                    (pageID: UUID, before: [InkStroke], after: [InkStroke],
+                     beforeTemplate: PageTemplateDescriptor?,
+                     afterTemplate: PageTemplateDescriptor?)? in
+                    guard let pid = entry.pageID else { return nil }
+                    return (pageID: pid, before: entry.before, after: entry.after,
+                            beforeTemplate: entry.beforeTemplate, afterTemplate: entry.afterTemplate)
+                }
+                if !combined.isEmpty {
+                    self.undoStack.append(HistoryEntry(pageIndex: performed[0].pageIndex,
+                                                       pageID: nil, before: [], after: [],
+                                                       multiPageMutations: combined))
+                    if self.undoStack.count > 30 { self.undoStack.removeFirst() }
+                    self.redoStack.removeAll()
+                    self.updateHistoryButtons()
+                }
             }
         }
     }
@@ -18205,15 +18411,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let preDeleteZoomPageID = (isZoomViewActive && pages.indices.contains(zoomPrimaryPageIndex()))
             ? pages[zoomPrimaryPageIndex()].id : nil
         let deletedIDs = Set(valid.map { pages[$0].id })
+        // V239 (#9): Lösch-Stand für EINEN atomaren Undo-Schritt sichern.
+        let deletedCapture = valid.map { (index: $0, page: pages[$0], revision: pageRevisions[$0]) }
+        let preDeleteActiveIndex = activePageIndex // V239 (#9)
         // V210 (#6): gelöschte Seiten landen im Papierkorb.
         for idx in valid.sorted(by: >) {
             recordPageForTrash(pages[idx], at: idx)
             pages.remove(at: idx)
             pageRevisions.remove(at: idx)
         }
-        // Page deletions are excluded from Undo/Redo history: preserve existing stroke redoStack,
-        // prune entries for deleted pages, and remap indices of surviving pages.
+        // V239 (#9): s. deletePage — Löschen ist jetzt ein atomarer Undo-Schritt.
         remapHistoryForPageDeletion(deletedIndices: valid, deletedIDs: deletedIDs)
+        undoStack.append(HistoryEntry(pageIndex: valid.first ?? 0, pageID: nil,
+                                      before: [], after: [],
+                                      deletedPages: deletedCapture,
+                                      previousActivePageIndex: preDeleteActiveIndex))
+        if undoStack.count > 30 { undoStack.removeFirst() }
+        redoStack.removeAll()
         updateHistoryButtons()
 
         pageRenderCache.invalidateAll()
@@ -18494,7 +18708,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // instantanes `alpha = show ? 1 : 0` poppte Bar 3 bei Objekt-/Bild→Werkzeug rein.
         let currentlyVisible = !floatingBar.isHidden && floatingBar.alpha > 0.5
         guard show != currentlyVisible else {
-            if show { floatingBar.center = dockCenter(floatingDock) }
+            if show {
+                floatingBar.center = dockCenter(floatingDock)
+                // V239 (#4): Z-Order-Invariante auch im No-Change-Zweig erzwingen.
+                if !compactStickyActive, floatingBar.superview === self {
+                    insertSubview(floatingBar, belowSubview: barContainer)
+                }
+            }
             // V230 (#3/#8/#10): Center geändert → Clip-Maske MUSS synchron zur neuen
             // (Modell-)Position neu berechnet werden, sonst bleibt Bar 3 mit der
             // Maske der alten Position stehen (unsichtbar ODER ungeclippt über Bar 2).
@@ -21285,6 +21505,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
         // Shift cached passive slots & undo/redo page indices if inserting before existing pages!
         let count = newPages.count
+        let previousActiveBeforeInsert = activePageIndex // V239 (#9): Undo-Anker (vor Index-Verschiebung).
         if insertIndex < pages.count {
             pageRenderCache.invalidateAll()
             for (_, slot) in passivePageSlots {
@@ -21309,6 +21530,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         pageRevisions.insert(contentsOf: Array(repeating: 0, count: count), at: insertIndex)
         lastDocumentPageCount = pages.count
         documentTemplateVersion &+= 1
+        // V239 (#9): Einfügen (Hinzufügen/Duplikat/Importieren/Einfügen aus der
+        // Zwischenablage) als atomarer Undo-Schritt — Undo entfernt genau
+        // diese Seiten wieder, ohne den Viewport zu verlagern.
+        undoStack.append(HistoryEntry(pageIndex: insertIndex, pageID: nil,
+                                      before: [], after: [],
+                                      insertedPages: newPages,
+                                      insertedAtIndex: insertIndex,
+                                      previousActivePageIndex: previousActiveBeforeInsert))
+        if undoStack.count > 30 { undoStack.removeFirst() }
+        redoStack.removeAll()
         updateHistoryButtons()
 
         if basePageWidth > 0 && canvasRect.width > 0 {
@@ -29685,6 +29916,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // selbst für Canvas-Touches gesperrt — daneben darf gezeichnet werden
         // (V236 sperrte pauschal alles: „auf der Seite kann man gar nichts").
         // Touches, die auf dem Fenster landen, gehören dem Fenster.
+        recordTouchRadii(Array(touches)) // V239 (#2): Palm-Maximum je Touch führen.
         if globeWindow != nil, !globeWindow!.isHidden,
            touches.contains(where: { pointInsideGlobeWindow($0.location(in: self)) }) { return }
         // V184 (#2) / V186 (#7): Pure `.pencil`-only routing while Apple Pencil is connected.
@@ -29782,7 +30014,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         // beenden (Spiegel zu `hitTest`).
                         let pencilRecentlyActive = CACurrentMediaTime() < pencilIntentUntil
                             || CACurrentMediaTime() - lastPencilLiftTime < 0.75
-                        if isPointNearTextEditor(location, margin: 120), pencilRecentlyActive { // V238 (#2): 56→120 wie in hitTest
+                        if !isPalmLikeTouch(touch), isPointNearTextEditor(location, margin: 120), pencilRecentlyActive { // V239 (#2): Palm nie als Scribble-Strich werten.
                             continue
                         }
                         // V218 (#5): Tap außerhalb = sauber beenden, KEIN Box-Bearbeiten-Modus.
@@ -30152,6 +30384,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             finishTouches(touches, event: event, cancelled: true)
             return
         }
+        recordTouchRadii(Array(touches)) // V239 (#2)
         for touch in touches {
             // V232 (#5): Aufgeschobener Canvas-Finger-Commit — wird aus dem
             // Tippen ein Zug (Objekt ziehen/Lasso), jetzt committen, damit der
@@ -30170,10 +30403,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // und der Pencil schrieb/schwebt gerade: aufgeschobenen Commit
             // verwerfen statt beim nächsten Tap-Handler zu feuern (sonst
             // kippt die Eingabe beim Schreiben ständig in .textBoxEdit).
+            // V239 (#2): Handballen-Wachstum (per-Touch-Maximum) verwirft das
+            // Pending jetzt UNBEDINGT — die Hand ruht oft ohne frische
+            // Pencil-Intention auf der Canvas, während geschrieben wird.
             if pendingTextCommitTap?.deferred == true,
-               touch.type == .direct, touch.majorRadius > 24,
-               (CACurrentMediaTime() < pencilIntentUntil
-                || CACurrentMediaTime() - lastPencilLiftTime < 0.9) {
+               touch.type == .direct, isPalmLikeTouch(touch) {
                 pendingTextCommitTap = nil
             }
             // V234 (#5): während aktiver Eingabe feuert KEIN Deferred-Commit beim
@@ -30355,6 +30589,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches { touchMaxMajorRadius[t] = nil } // V239 (#2)
         let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
         defer {
             if diagnosticStart > 0 {
@@ -30459,6 +30694,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches { touchMaxMajorRadius[t] = nil } // V239 (#2)
         let diagnosticStart = performanceDiagnostics.isRecording ? CACurrentMediaTime() : 0
         defer {
             if diagnosticStart > 0 {
@@ -32183,16 +32419,20 @@ extension NotebookView: UIPencilInteractionDelegate {
         syncSqueezeRingState()
     }
 
-    private func activatePreparedFromSqueeze(_ kind: PreparedTool) {
+    private func activatePreparedFromSqueeze(_ kind: PreparedTool, squeezeTool: SqueezeTool) {
         guard let button = preparedButtons.first(where: { $0.0 == kind })?.1 else { return }
-        // V238 (#8): Fenster an der Radial-Bar zeigen (Ring-Mitte), nicht oben
-        // am Toolbar-Knopf.
+        // V239 (#5): Fenster-MITTE exakt auf dem Radial-Knopf (Bilder/Objekte
+        // usw.) — nicht auf der Ring-Mitte. Das Layout klemmt die Position
+        // nur in die Sichtfläche (Originalgröße, kein Schrumpfen am Rand).
+        let buttonCenter = squeezeRing.centerPoint(for: squeezeTool)
+            .map { squeezeRing.convert($0, to: self) }
         let ringCenter = squeezeRing.convert(
             CGPoint(x: squeezeRing.bounds.midX, y: squeezeRing.bounds.midY), to: self)
+        let anchorPoint = buttonCenter ?? ringCenter
         if preparedTool != kind {
-            selectPrepared(kind, from: button, userInitiated: true, anchorOverride: ringCenter)
+            selectPrepared(kind, from: button, userInitiated: true, anchorOverride: anchorPoint)
         } else if kind == .images || kind == .stickers {
-            preparedPanelAnchorOverride = ringCenter
+            preparedPanelAnchorOverride = anchorPoint
             showPreparedPanel(kind)
         }
     }
@@ -33824,6 +34064,15 @@ extension NotebookView: UITextViewDelegate {
     private func consumePendingTextCommitTap() -> Bool {
         guard let pending = pendingTextCommitTap else { return false }
         pendingTextCommitTap = nil
+        // V239 (#2): Letzte Verteidigung — war die „Tap“-Berührung eine
+        // ruhende Hand (Palm-Radius gesehen) oder schrieb der Pencil gerade,
+        // wird das Pending verworfen UND der Tap geschluckt: kein Commit
+        // (kein Flip in .textBoxEdit), keine Canvas-Aktion.
+        if pending.deferred, palmRecentlySeen()
+            || CACurrentMediaTime() < pencilIntentUntil
+            || CACurrentMediaTime() - lastPencilLiftTime < 0.9 {
+            return true
+        }
         // V232 (#5): Aufgeschobener Canvas-Finger-Tap — die Eingabe läuft beim
         // Touch-Down noch (der Commit wurde für mögliche Navigation
         // aufgeschoben). Endet die Berührung als Tap, jetzt sauber committen
@@ -35970,6 +36219,12 @@ extension NotebookView: UITextViewDelegate {
            let fi = subviews.firstIndex(of: floatingBar),
            let bi = subviews.firstIndex(of: barContainer), fi > bi {
             insertSubview(floatingBar, belowSubview: barContainer)
+        }
+        // V239 (#4): Clip-Maske bei jeder Heilung synchron halten — eine stale
+        // Maske lässt Bar 3 sichtbar ÜBER Bar 2 ragen, obwohl die Z-Order
+        // stimmt (Lasso-Wechsel per Objekt-Tap).
+        if !compactStickyActive, floatingBar.superview === self, !floatingBar.isHidden {
+            updateBar3CornerClips()
         }
         // Canonical stacking from canvas upward:
         // fingerScrollView < metalClipView < selectionOverlay < laserOverlay <
