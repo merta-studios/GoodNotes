@@ -546,6 +546,10 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
     var pointerEdge: PointerEdge = .top { didSet { setNeedsLayout() } }
     var pointerX: CGFloat = 55 { didSet { setNeedsLayout() } }
     var pointerY: CGFloat = 55 { didSet { setNeedsLayout() } }
+    /// V239 (#5): Ohne Sprechblase — das Fenster ist ein reines, exakt
+    /// zentriertes Rechteck (Squeeze-Radial-Anker statt Knopf-Anker). Der
+    /// Body füllt dann die ganzen Bounds, es wird kein Zeiger gezeichnet.
+    var hidesPointer = false { didSet { setNeedsLayout() } }
     /// Clips scrolling panel content strictly inside the rounded bubble body
     /// (excluding the 12pt pointer triangle so scrolled rows never spill over
     /// the bottom edge when pointing upward).
@@ -739,7 +743,7 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
         shape.strokeColor = AppTheme.border.resolvedColor(with: traitCollection).cgColor
     }
     func pinAnimationToPointer() {
-        guard bounds.width > 1, bounds.height > 1 else { return }
+        guard !hidesPointer, bounds.width > 1, bounds.height > 1 else { return }
         let limit: CGFloat = prefersExactPointerPosition ? 18 : 35
         let insetX = min(limit, bounds.width * 0.5)
         let insetY = min(limit, bounds.height * 0.5)
@@ -829,11 +833,15 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
         }
         sheetGrabber.isHidden = true
         let body: CGRect
+        if hidesPointer {
+            body = bounds
+        } else {
         switch pointerEdge {
         case .top: body = bounds.inset(by: UIEdgeInsets(top: 12, left: 0, bottom: 0, right: 0))
         case .bottom: body = bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: 12, right: 0))
         case .left: body = bounds.inset(by: UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 0))
         case .right: body = bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 12))
+        }
         }
         let w: CGFloat = 13
         var rTL: CGFloat = 22
@@ -842,7 +850,7 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
         var rBL: CGFloat = 22
         let tipX: CGFloat
         let tipY: CGFloat
-        if prefersExactPointerPosition {
+        if !hidesPointer && prefersExactPointerPosition {
             let edgeMin: CGFloat = w + 5
             if pointerEdge == .top || pointerEdge == .bottom {
                 tipX = min(max(body.minX + edgeMin, pointerX), body.maxX - edgeMin)
@@ -850,7 +858,7 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
                 let rightAvail = min(22, max(6, floor(body.maxX - (tipX + w))))
                 // V97 (#2): Only reduce the specific corner(s) adjacent to the pointer
                 // instead of shrinking all four corners of the popover bubble.
-                if pointerEdge == .top {
+                if !hidesPointer && pointerEdge == .top {
                     rTL = leftAvail
                     rTR = rightAvail
                 } else {
@@ -863,7 +871,7 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
                 tipY = min(max(body.minY + edgeMin, pointerY), body.maxY - edgeMin)
                 let topAvail = min(22, max(6, floor(tipY - w - body.minY)))
                 let bottomAvail = min(22, max(6, floor(body.maxY - (tipY + w))))
-                if pointerEdge == .left {
+                if !hidesPointer && pointerEdge == .left {
                     rTL = topAvail
                     rBL = bottomAvail
                 } else {
@@ -883,7 +891,7 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
         }
         let path = UIBezierPath()
         path.move(to: CGPoint(x: body.minX + rTL, y: body.minY))
-        if pointerEdge == .top {
+        if !hidesPointer && pointerEdge == .top {
             path.addLine(to: CGPoint(x: tipX - w, y: body.minY))
             path.addLine(to: CGPoint(x: tipX, y: bounds.minY))
             path.addLine(to: CGPoint(x: tipX + w, y: body.minY))
@@ -891,7 +899,7 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
         path.addLine(to: CGPoint(x: body.maxX - rTR, y: body.minY))
         path.addQuadCurve(to: CGPoint(x: body.maxX, y: body.minY + rTR),
                           controlPoint: CGPoint(x: body.maxX, y: body.minY))
-        if pointerEdge == .right {
+        if !hidesPointer && pointerEdge == .right {
             path.addLine(to: CGPoint(x: body.maxX, y: tipY - w))
             path.addLine(to: CGPoint(x: bounds.maxX, y: tipY))
             path.addLine(to: CGPoint(x: body.maxX, y: tipY + w))
@@ -899,7 +907,7 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
         path.addLine(to: CGPoint(x: body.maxX, y: body.maxY - rBR))
         path.addQuadCurve(to: CGPoint(x: body.maxX - rBR, y: body.maxY),
                           controlPoint: CGPoint(x: body.maxX, y: body.maxY))
-        if pointerEdge == .bottom {
+        if !hidesPointer && pointerEdge == .bottom {
             path.addLine(to: CGPoint(x: tipX + w, y: body.maxY))
             path.addLine(to: CGPoint(x: tipX, y: bounds.maxY))
             path.addLine(to: CGPoint(x: tipX - w, y: body.maxY))
@@ -907,7 +915,7 @@ final class AccessoryBubble: UIView, UIGestureRecognizerDelegate {
         path.addLine(to: CGPoint(x: body.minX + rBL, y: body.maxY))
         path.addQuadCurve(to: CGPoint(x: body.minX, y: body.maxY - rBL),
                           controlPoint: CGPoint(x: body.minX, y: body.maxY))
-        if pointerEdge == .left {
+        if !hidesPointer && pointerEdge == .left {
             path.addLine(to: CGPoint(x: body.minX, y: tipY + w))
             path.addLine(to: CGPoint(x: bounds.minX, y: tipY))
             path.addLine(to: CGPoint(x: body.minX, y: tipY - w))

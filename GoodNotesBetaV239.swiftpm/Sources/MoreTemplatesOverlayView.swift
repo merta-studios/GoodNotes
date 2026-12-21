@@ -1726,7 +1726,10 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     @objc private func openSizeWindow() {
-        guard !showsNoSettingsState else { return }
+        // V239 (#13): Der verwaiste Import hat showsNoSettingsState == true,
+        // zeigt aber (Layout: sizeOrientOnly) Größe + Ausrichtung — die
+        // Fenster müssen dort aufgehen (vorher: Guard → kein Fenster).
+        guard !showsNoSettingsState || (isOrphanImported && !coverModeActive) else { return }
         // V154 (P6): tapping the same row again toggles its bubble closed.
         if activeSettingsWindow is TemplateSizeWindow {
             dismissSettingsWindow(animated: true)
@@ -1895,7 +1898,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
     }
 
     @objc private func openOrientationWindow() {
-        guard !showsNoSettingsState else { return }
+        guard !showsNoSettingsState || (isOrphanImported && !coverModeActive) else { return } // V239 (#13)
         // V154 (P6): toggle closed when this row's bubble is already open.
         if activeSettingsWindow is TemplateOrientationWindow {
             dismissSettingsWindow(animated: true)
@@ -2373,6 +2376,7 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
 
             // Round bottom corners ONLY on the bottom-most visible settings row.
             let bottomCorners: CACornerMask = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            orientationRowButton.layer.maskedCorners = [] // V239 (#13): Reset — im Normalfall steht die Farbe darunter.
             colorRowButton.layer.maskedCorners = (!showBorderless && !showThickness) ? bottomCorners : []
             borderlessRowView.layer.maskedCorners = (showBorderless && !showThickness) ? bottomCorners : []
             lineThicknessRowButton.layer.maskedCorners = (showThickness && !showSlider) ? bottomCorners : []
@@ -2398,6 +2402,9 @@ final class MoreTemplatesOverlayView: UIView, UITextFieldDelegate, UIColorPicker
             orientationRowButton.setDetailValue(selectedOrientation.title, color: AppTheme.muted)
             orientationRowButton.isEnabled = true
             orientationRowButton.menu = nil
+            // V239 (#13): Nur Größe + Ausrichtung sichtbar → Ausrichtung ist
+            // die unterste Zeile und braucht die unteren Ecken (vorher eckig).
+            orientationRowButton.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         }
 
         if !customWidthField.isFirstResponder {
