@@ -169,8 +169,8 @@ final class TrashWindowView: UIView, UIScrollViewDelegate {
     /// ist im Dark Mode WEISS (vorher wurde das schwarze Icon im Dark Mode auf
     /// dunklem Grund falsch gefärbt dargestellt).
     private func applySelectionBarIcons() {
-        let arrow = traitCollection.userInterfaceStyle == .dark
-            ? "B03ArrowLeftWhite" : "B03ArrowLeftBlack"
+        // V238 (#6): Wiederherstellen-Icon in Blattwerk-Farbe (beide Modi).
+        let arrow = "B01WiederherstellenGruen"
         for (btn, title, icon) in [
             (restoreButton, "Wiederherstellen", arrow),
             (moveButton, "Bewegen", "B04MoveBookGreen"),

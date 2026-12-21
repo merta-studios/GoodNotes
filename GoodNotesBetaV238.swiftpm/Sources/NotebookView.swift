@@ -102,6 +102,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updateHoverCursor()
     }
 
+    /// V238 (#1): Liegt ein Punkt (Self-Koordinaten) AUF dem offenen
+    /// Weltkugel-Fenster? Das Fenster sperrt nur seine eigene Fläche —
+    /// die Seite daneben bleibt voll zeichn-/bedienbar (V236 sperrte alles).
+    private func pointInsideGlobeWindow(_ point: CGPoint) -> Bool {
+        guard let globe = globeWindow, !globe.isHidden else { return false }
+        return globe.convert(globe.bounds, to: self).contains(point)
+    }
+
     private var hasActiveModalWindow: Bool {
         if exportProgressOverlay != nil || isExportJobStarting { return true }
         if isSwitchingBar1Tab || isGlobalLoadingOverlayActive { return true }
@@ -127,7 +135,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // liefert zusätzlich das Frische-Signal während des Schreibens.
         let pencilNow0 = CACurrentMediaTime()
         let pencilIntentFresh = pencilNow0 < pencilIntentUntil
-        let pencilRecentlyLifted = pencilNow0 - lastPencilLiftTime < 0.5
+        let pencilRecentlyLifted = pencilNow0 - lastPencilLiftTime < 0.9 // V238 (#2): 0,5→0,9 s (Hand setzt nach Pause neu auf)
         // V232 (#5): `eventHasActivePencil` aus DIESEM Event mitzählen und den
         // Down-Status DANACH bestimmen — vorher kam der Snapshot aus dem
         // Stand VOR dem Event (veraltetes `pencilDownSeenAt` beim Schreiben
@@ -188,20 +196,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // (Hand setzt neu auf, Schreiber will weiterschreiben). Normale Finger-
             // Wegklicks (kleiner Radius, kein Pencil aktiv) committen wie bisher.
             let palmAfterLift = pencilRecentlyLifted && touches.contains {
-                $0.phase == .began && $0.type != .pencil && $0.majorRadius > 26
+                $0.phase == .began && $0.type != .pencil && $0.majorRadius > 20 // V238 (#2): 26→20
             }
             // Hover-Frische allein blockiert KEINE normalen Finger-Wegklicks (kleiner
             // Kontakt) — nur palm-große Kontakte, solange der Pencil schwebt/schreibt.
             let intentPalmGuard = pencilIntentFresh && touches.contains {
-                $0.phase == .began && $0.type != .pencil && $0.majorRadius > 26
+                $0.phase == .began && $0.type != .pencil && $0.majorRadius > 20 // V238 (#2): 26→20
             }
             // V232 (#5): Handballen-Kante nahe der schwebenden Spitze — der
             // Kontakt beginnt oft klein (<26pt) und wächst erst danach; im
             // Nahbereich der Schreibspitze genügen >22pt als Palm-Signal.
             let nearPalmGuard = pencilIntentFresh && touches.contains { t in
-                guard t.phase == .began, t.type != .pencil, t.majorRadius > 22 else { return false }
+                guard t.phase == .began, t.type != .pencil, t.majorRadius > 18 else { return false } // V238 (#2)
                 let loc = t.location(in: self)
-                return hypot(loc.x - pencilPosition.x, loc.y - pencilPosition.y) < 170
+                return hypot(loc.x - pencilPosition.x, loc.y - pencilPosition.y) < 200 // V238 (#2): 170→200
             }
             if !palmStrike && !pencilWasDown && !palmAfterLift && !intentPalmGuard && !nearPalmGuard {
                 func insideChrome(_ v: UIView) -> Bool {
@@ -468,6 +476,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var showingImageSettings = false
     private var showingObjectsSettings = false
     private var preparedPanelKind: PreparedTool?
+    /// V238 (#8): Anker-Punkt (Self-Koordinaten) für das Prepared-Panel bei
+    /// Squeeze-Aktivierung — das Fenster erscheint an der Radial-Bar statt
+    /// am Toolbar-Knopf. `nil` = normaler Knopf-Anker. Wird beim Schließen
+    /// des Panels und bei Knopf-Aktivierung zurückgesetzt.
+    private var preparedPanelAnchorOverride: CGPoint?
     private var pendingImageAnchorScreen: CGPoint?
     private var systemImageImportDelivered = false
     private var activeImagePlaygroundDelegate: AnyObject?
@@ -1891,16 +1904,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let layout = documentLayout
         guard layout.pageCount > 0, canvasRect.width > 40, canvasRect.height > 40 else { return 1.0 }
         var maxW: CGFloat = 0
-        var maxH: CGFloat = 0
         for i in 0..<layout.pageCount {
             let r = layout.localRect(forPage: i)
             maxW = max(maxW, r.width)
-            maxH = max(maxH, r.height)
         }
-        guard maxW > 1, maxH > 1 else { return 1.0 }
+        guard maxW > 1 else { return 1.0 }
+        // V238 (#10): Das Rauszoom-Limit folgt der BREITE (breiteste Seite in
+        // die Canvas-Breite) — vorher min(fitW, fitH) der Höhe nach, wodurch
+        // man nach eigenem Reinzoomen unnötig weit rauszoomen konnte.
         let fitW = (canvasRect.width - 24) / maxW
-        let fitH = (canvasRect.height - 24) / maxH
-        return max(0.18, min(1.0, min(fitW, fitH)))
+        return max(0.18, min(1.0, fitW))
     }
 
     /// V237 (#4): Zoom-Out-Floor als Dokument-Konstante. Priorität: während
@@ -3551,6 +3564,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     @objc private func globalTapEndsEditing(_ g: UITapGestureRecognizer) {
         guard g.state == .ended else { return }
+        // V238 (#1): Taps IM Weltkugel-Fenster gehören dem Fenster — sie dürfen
+        // weder die Eingabe beenden (Fokus-Verhalten regelt `hitTest`/der Chat
+        // selbst) noch sonst eine Seite-Aktion auslösen. Nur der Fokus der
+        // Textbox wird entfernt (Commit-Pfad in `hitTest`), ausgewählt wird
+        // auf der Seite dahinter nichts.
+        if pointInsideGlobeWindow(g.location(in: self)) { return }
         let v = g.view?.hitTest(g.location(in: g.view), with: nil)
         // Tippen IN ein aktives Textfeld/-View setzt nur den Cursor — kein End-Eingabe.
         if v is UITextField || v is UITextView { return }
@@ -3768,7 +3787,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         select(.lasso, from: sender)
     }
     private func selectPrepared(_ kind: PreparedTool, from button: ToolButton,
-                                userInitiated: Bool = true) {
+                                userInitiated: Bool = true, anchorOverride: CGPoint? = nil) {
         // V233 (#6): Handschrift-Tabs sind stift-only — alle Prepared-Tools (Text,
         // Objekte, Bilder, Formen, Notiz, Laser, Tabelle) sind abgeriegelt.
         guard activePencil == nil, !isAnyToolbarScrolling, !isActiveHandwritingTemplateTab else { return }
@@ -3777,6 +3796,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             closePreparedPanel(restoreTool: true)
             return
         }
+        // V238 (#8): Anker-Override übernehmen (Squeeze=Ring-Punkt, Knopf=nil).
+        preparedPanelAnchorOverride = anchorOverride
         // V106 (#8): Capture open Laser popover state BEFORE closing unrelated popovers so
         // tapping Laser again while its popover is open closes it instead of reopening!
         let hadLaserPopoverOpen = (preparedTool == .laser && kind == .laser && openPopover == .laser)
@@ -4024,7 +4045,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
               let opener = preparedButtons.first(where: { $0.0 == kind })?.1 else { return }
         let isSheet = usesBottomSheetPopovers
         preparedPanel.isBottomSheet = isSheet
-        let anchor = opener.convert(opener.bounds, to: self)
+        // V238 (#8): Squeeze-Anker (Ring-Position) schlägt den Knopf-Anker —
+        // nur im Popup-Modus (Bottom-Sheet bleibt unten verankert).
+        let overrideAnchor = preparedPanelAnchorOverride.map {
+            CGRect(x: $0.x - 22, y: $0.y - 22, width: 44, height: 44)
+        }
+        let anchor = (isSheet ? nil : overrideAnchor) ?? opener.convert(opener.bounds, to: self)
         let width: CGFloat
         let height: CGFloat
         let contentW: CGFloat
@@ -4238,6 +4264,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private func closePreparedPanel(restoreTool: Bool) {
         guard let kind = preparedPanelKind else { return }
         preparedPanelKind = nil
+        preparedPanelAnchorOverride = nil // V238 (#8)
         showingImageSettings = false
         showingObjectsSettings = false
         preparedPanel.layer.removeAllAnimations()
@@ -4728,6 +4755,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         } else if !draggingFloating && penToPen && !floatingHidden && !isTopBarsHidden && !isSwitchingBar1Tab {
             // V185 (#3): Smoothly animate Bar 3 width when switching between added and removed (temp) pen tools.
             animatePenDockWidth(from: oldFloatingBounds)
+        }
+        // V238 (#7): Bar-3-Invariante bei JEDEM Werkzeugwechsel (Chokepoint
+        // `select` — auch alle Lasso-Wechsel): Bar 3 liegt unter Bar 2 und
+        // ihre Clip-Maske ist synchron zum finalen Modell-Frame. Vorher
+        // zeigten manche Lasso-Nachbar-Pfade Bar 3 ungeclippt über Bar 2.
+        if !compactStickyActive, floatingBar.superview === self, newTool != .lasso {
+            insertSubview(floatingBar, belowSubview: barContainer)
+            updateBar3CornerClips()
         }
         scrollBar2ToActiveTool(animated: true)
         if isTimerBarVisible { layoutTimerBar(animated: true) }
@@ -8708,6 +8743,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
                 return
             }
+            // V238 (#1): Lasso-Ende AUF dem Weltkugel-Fenster darf auf der Seite
+            // dahinter nichts auswählen (nur Fokus-Verhalten oben bleibt).
+            if pointInsideGlobeWindow(point) { return }
             // V231 (#7): Derselbe Tap hat beim Touch-Down schon committet —
             // weder die Box sofort wieder öffnen noch die Auswahl löschen.
             if consumePendingTextCommitTap() { return }
@@ -15537,7 +15575,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if hidden && compactStickyActive { return }
         guard floatingHidden != hidden else { return }
         floatingHidden = hidden
-        if hidden { closePopover() } else { floatingBar.isHidden = false }
+        if hidden { closePopover() } else {
+            floatingBar.isHidden = false
+            // V238 (#7): Einblenden sortiert Bar 3 wieder unter Bar 2 ein.
+            if !compactStickyActive, floatingBar.superview === self {
+                insertSubview(floatingBar, belowSubview: barContainer)
+                updateBar3CornerClips()
+            }
+        }
         if compactStickyActive {
             layoutCompactStickyBar3()
             if isTimerBarVisible { layoutTimerBar(animated: true) }
@@ -18459,6 +18504,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         floatingBar.isUserInteractionEnabled = show
         if show {
             floatingBar.isHidden = false
+            // V238 (#7): Reconcile-Einblendung hält dieselbe Invariante.
+            if !compactStickyActive, floatingBar.superview === self {
+                insertSubview(floatingBar, belowSubview: barContainer)
+            }
             floatingBar.layer.removeAllAnimations()
             UIView.animate(withDuration: 0.22, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -20236,6 +20285,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     @objc private func handleFingerCanvasTap(_ gesture: UITapGestureRecognizer) {
+        // V238 (#1): Taps auf dem offenen Weltkugel-Fenster gehören dem Fenster:
+        // nur einen aufgeschobenen Text-Commit verbrauchen (Textbox-Fokus
+        // entfernen) — KEINE Auswahl/kein Toggle auf der Seite dahinter.
+        if gesture.state == .ended,
+           pointInsideGlobeWindow(gesture.location(in: self)) {
+            _ = consumePendingTextCommitTap()
+            return
+        }
         // V105 (#24) / V107 (#2): In Read-Only mode, tapping anywhere on the canvas (finger OR
         // Apple Pencil!) smoothly toggles the top bars (including History bar, while Timer stays visible!).
         if isReadOnlyMode {
@@ -21829,7 +21886,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Reconfigure UIScrollView geometry only when canvasRect, pageSize, pageCount, or template
         // genuinely changes (launch, rotation, split view, add page, template change), never mid-gesture.
         syncingFingerScrollView = true
-        let currentZoom = min(max(effectiveMinimumZoom, zoom), effectiveMaximumZoom)
+        // V238 (#10): Der Floor hebt den Zoom NIE selbst an — er begrenzt nur
+        // Nutzer-Gesten (Pinch/Settle). Vorher zwängte dieser Clamp den Zoom
+        // bei jedem Sync auf den Floor zurück („Zoom geht automatisch rein").
+        let currentZoom = min(zoom, effectiveMaximumZoom)
         let contentSizeChanged = lastFingerContentSize != docSize ||
             fingerScrollContent.bounds.size != docSize ||
             lastDocumentPageCount != pages.count ||
@@ -23281,7 +23341,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V231 (#6): Zoom-out-Floor für diese Geste einfrieren (live-Wert
             // VOR dem Rebase — `unRubberBandZoom` im Rebase liest denselben
             // gefrorenen Wert; Freigabe in `stopOwnedMotion`).
-            frozenZoomOutFloor = effectiveMinimumZoom
+            // V238 (#10): Floor nie über dem Startzoom einfrieren — sonst
+            // zöge die Settle-Feder den Zoom selbsttätig nach oben, wenn der
+            // Nutzer nur kurz ein-/ausgezoomt hat. Erst die eigene Geste
+            // des Nutzers lässt den Limit greifen.
+            frozenZoomOutFloor = min(effectiveMinimumZoom, max(0.15, fingerScrollView.zoomScale))
             rebaseOwnedPinch(gesture)
         case .changed:
             hidePullToAddOverlay(animated: false)
@@ -29617,12 +29681,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         // V99 (#7): Completely block all background canvas & tool touches while any large modal window is open.
         if hasActiveModalWindow { return }
-        // V236 (#1): Auch bei offenem Weltkugel-Fenster KEINE Canvas-Touches:
-        // `hasActiveModalWindow` zählt das Fenster nicht, dadurch entstanden
-        // „Strichlein" hinter dem Fenster. Finger-Navigation (Pan/Pinch auf
-        // dem Papier neben dem Fenster) läuft über eigene Recognizer und
-        // bleibt unberührt.
-        if globeWindow != nil { return }
+        // V238 (#1): Bei offenem Weltkugel-Fenster ist nur die Fensterfläche
+        // selbst für Canvas-Touches gesperrt — daneben darf gezeichnet werden
+        // (V236 sperrte pauschal alles: „auf der Seite kann man gar nichts").
+        // Touches, die auf dem Fenster landen, gehören dem Fenster.
+        if globeWindow != nil, !globeWindow!.isHidden,
+           touches.contains(where: { pointInsideGlobeWindow($0.location(in: self)) }) { return }
         // V184 (#2) / V186 (#7): Pure `.pencil`-only routing while Apple Pencil is connected.
         // When Apple Pencil is explicitly disconnected (`stylusInputMode == .otherStylus`),
         // classify single fine/medium capacitive touches via `CapacitiveTouchClassifier` so
@@ -29718,7 +29782,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         // beenden (Spiegel zu `hitTest`).
                         let pencilRecentlyActive = CACurrentMediaTime() < pencilIntentUntil
                             || CACurrentMediaTime() - lastPencilLiftTime < 0.75
-                        if isPointNearTextEditor(location, margin: 56), pencilRecentlyActive {
+                        if isPointNearTextEditor(location, margin: 120), pencilRecentlyActive { // V238 (#2): 56→120 wie in hitTest
                             continue
                         }
                         // V218 (#5): Tap außerhalb = sauber beenden, KEIN Box-Bearbeiten-Modus.
@@ -30080,9 +30144,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
             }
         }
-        // V236 (#1): Wird das Weltkugel-Fenster während eines Strichs geöffnet,
-        // wird der Strich sofort verworfen — nichts zeichnet hinter das Fenster.
-        if globeWindow != nil, let active = activePencil, touches.contains(active) {
+        // V238 (#1): Ein Strich wird nur verworfen, sobald er die Fläche des
+        // offenen Weltkugel-Fensters betritt — daneben zeichnet er weiter
+        // (V236 verwarf jeden Strich bei offenem Fenster).
+        if globeWindow != nil, let active = activePencil, touches.contains(active),
+           pointInsideGlobeWindow(active.location(in: self)) {
             finishTouches(touches, event: event, cancelled: true)
             return
         }
@@ -30099,6 +30165,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // ohne Navigation als Tap, committet der Up-Handler. (Vorher
             // feuerte dieser Commit bei >10 pt oft vor dem Pan-Recognizer und
             // warf den Nutzer mitten in der Ansicht aus dem Editor.)
+            // V238 (#2): Handballen-Wachstum während der Berührung — der Radius
+            // war beim .began noch klein, ist inzwischen aber handballengroß
+            // und der Pencil schrieb/schwebt gerade: aufgeschobenen Commit
+            // verwerfen statt beim nächsten Tap-Handler zu feuern (sonst
+            // kippt die Eingabe beim Schreiben ständig in .textBoxEdit).
+            if pendingTextCommitTap?.deferred == true,
+               touch.type == .direct, touch.majorRadius > 24,
+               (CACurrentMediaTime() < pencilIntentUntil
+                || CACurrentMediaTime() - lastPencilLiftTime < 0.9) {
+                pendingTextCommitTap = nil
+            }
             // V234 (#5): während aktiver Eingabe feuert KEIN Deferred-Commit beim
             // Ziehen — der Finger-Tap darf sich als Navigation (Verschieben/
             // Zoomen) entpuppen, ohne die Eingabe zu beenden (Tap-Up committet).
@@ -30432,10 +30509,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     }
 
     private var laserWindowOpen: Bool {
-        // V236 (#1): Auch das Weltkugel-Fenster blockiert den Laser (keine
-        // Laser-„Strichlein" hinter dem Fenster).
+        // V238 (#1): Das Weltkugel-Fenster blockiert den Laser NICHT mehr
+        // pauschal (Zeichnen daneben muss gehen) — es ist nur eine
+        // Occlusion-Fläche (s. `laserOcclusionRects`), der Laser verschwindet
+        // über dem Fenster, bleibt daneben aber nutzbar.
         penPanel != nil || openPopover != nil || preparedPanelKind != nil ||
-            globeWindow != nil || !activeTextInputFrames().isEmpty
+            !activeTextInputFrames().isEmpty
     }
 
     private func laserOcclusionRects() -> [CGRect] {
@@ -30454,6 +30533,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if openPopover != nil { rects.append(popover.frame) }
         if penPanel != nil { rects.append(penBubble.frame) }
         if preparedPanelKind != nil { rects.append(preparedPanel.frame) }
+        // V238 (#1): Weltkugel-Fenster als Occlusion — kein Laser darüber,
+        // daneben bleibt er nutzbar.
+        if let globe = globeWindow, !globe.isHidden {
+            rects.append(globe.convert(globe.bounds, to: self))
+        }
         rects += activeTextInputFrames()
         return rects.filter { !$0.isNull && !$0.isEmpty && $0.intersects(bounds) }
     }
@@ -32101,9 +32185,14 @@ extension NotebookView: UIPencilInteractionDelegate {
 
     private func activatePreparedFromSqueeze(_ kind: PreparedTool) {
         guard let button = preparedButtons.first(where: { $0.0 == kind })?.1 else { return }
+        // V238 (#8): Fenster an der Radial-Bar zeigen (Ring-Mitte), nicht oben
+        // am Toolbar-Knopf.
+        let ringCenter = squeezeRing.convert(
+            CGPoint(x: squeezeRing.bounds.midX, y: squeezeRing.bounds.midY), to: self)
         if preparedTool != kind {
-            selectPrepared(kind, from: button, userInitiated: true)
+            selectPrepared(kind, from: button, userInitiated: true, anchorOverride: ringCenter)
         } else if kind == .images || kind == .stickers {
+            preparedPanelAnchorOverride = ringCenter
             showPreparedPanel(kind)
         }
     }
@@ -32316,8 +32405,10 @@ extension NotebookView: UIPencilInteractionDelegate {
     func pencilInteraction(_ interaction: UIPencilInteraction,
                            didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
         // V99 (#7): Never open or interact with the Squeeze Bar while a large modal window is open.
-        // V236 (#1): Das Weltkugel-Fenster zählt ausdrücklich mit.
-        guard !isReadOnlyMode, !hasActiveModalWindow, globeWindow == nil else { return }
+        // V238 (#1): Das Weltkugel-Fenster blockiert die Radial-Bar NICHT mehr
+        // (Nutzer muss sie bei offenem Fenster nutzen können; der Ring liegt
+        // per Z-Order über dem Fenster).
+        guard !isReadOnlyMode, !hasActiveModalWindow else { return }
         AppSettingsStore.shared.recordApplePencilInputIfNeeded()
         if squeeze.phase == .began { squeezeArmed = true }
         else if squeeze.phase == .ended {
@@ -40579,6 +40670,11 @@ extension NotebookView: UITextViewDelegate {
             if let blocker = tabSwitchBlockerView {
                 bringSubviewToFront(blocker)
             }
+            // V238 (#9): Das Lade-Fenster (schwarze Box) bleibt IMMER über
+            // Blocker + weißem Spinner — auch beim zweiten Lade-Anlauf.
+            if let win = loadingStatusWindow, win.superview === self {
+                bringSubviewToFront(win)
+            }
         }
         CATransaction.flush()
         // V216 (#1): dreht der Spinner länger als 3 s → Lade-Fenster wie beim Export.
@@ -41334,6 +41430,11 @@ extension NotebookView: UITextViewDelegate {
             addSubview(blocker)
         }
         bringSubviewToFront(blocker)
+        // V238 (#9): Spinner (im Blocker) liegt immer HINTER der schwarzen
+        // Lade-Box — das Lade-Fenster zuletzt nach vorn holen.
+        if let win = loadingStatusWindow, win.superview === self {
+            bringSubviewToFront(win)
+        }
         blocker.isHidden = false
         blocker.alpha = 1
         layoutTabSwitchBlocker()

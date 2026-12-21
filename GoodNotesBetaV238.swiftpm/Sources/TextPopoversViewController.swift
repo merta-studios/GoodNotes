@@ -5910,6 +5910,9 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         case aiKeys
         /// V227 (#7): „Personalität\" — große Textbox unter „KI-Anbieter\".
         case aiPersonality
+        /// V238 (#5): Eigene (leere) Seite je Werkzeug-Eintrag unter
+        /// „Werkzeuge" der Dokumentbearbeitung (vorher: alle zur Werkzeugleiste).
+        case docEditTool(String)
 
         var title: String {
             switch self {
@@ -5934,6 +5937,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
             case .aiProviderChoice: return "Anbieter"
             case .aiKeys: return "API-Keys"
             case .aiPersonality: return "Personalität"
+            case .docEditTool(let title): return title
             }
         }
     }
@@ -6235,6 +6239,9 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     private let lassoCardContainer = UIView()
     private let lassoRotationTitle = UILabel()
     private let lassoRotationSwitch = PencilSwitch(frame: .zero)
+    /// V238 (#5): Fußzeile unter der Drehungs-Karte (Pencil-Pro-Hinweis) — die
+    /// vorhandene `lassoFooterLabel` bleibt unter „Animierte Umrandung".
+    private let lassoRotationFooterLabel = UILabel()
     private let lassoFooterLabel = UILabel()
     /// V235 (#3h): „Animierte Umrandung“-Umschalter (Standard aus).
     private let lassoAnimatedCard = UIView()
@@ -7015,11 +7022,19 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         lassoRotationSwitch.addTarget(self, action: #selector(lassoRotationSwitchChanged(_:)), for: .valueChanged)
         lassoCardContainer.addSubview(lassoRotationSwitch)
 
-        lassoFooterLabel.text = "Diese Funktion ist nur für Nutzer mit einem Apple Pencil Pro verfügbar!"
+        lassoFooterLabel.text = "Die animierte Umrandung ist nur mit einem Apple Pencil Pro verfügbar!"
         lassoFooterLabel.font = AppTheme.futuraMedium(12.5)
         lassoFooterLabel.textColor = AppTheme.muted
         lassoFooterLabel.numberOfLines = 0
         lassoScroll.addSubview(lassoFooterLabel)
+
+        // V238 (#5): Fußzeile unter der Drehungs-Karte (gleicher Pencil-Pro-
+        // Hinweis) — die unter „Animierte Umrandung" bleibt bestehen.
+        lassoRotationFooterLabel.text = "Diese Funktion ist nur für Nutzer mit einem Apple Pencil Pro verfügbar!"
+        lassoRotationFooterLabel.font = AppTheme.futuraMedium(12.5)
+        lassoRotationFooterLabel.textColor = AppTheme.muted
+        lassoRotationFooterLabel.numberOfLines = 0
+        lassoScroll.addSubview(lassoRotationFooterLabel)
 
         // V235 (#3h): „Animierte Umrandung“ — Schalter unter der Drehungs-Karte.
         lassoAnimatedCard.backgroundColor = AppTheme.modeRest
@@ -8140,6 +8155,21 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         }
     }
 
+    /// V238 (#5): Leere Seiten je Dokumentbearbeitungs-Werkzeug (lazy erzeugt,
+    /// eine pro Titel — bewusst leer, Inhalte folgen später).
+    private var docEditToolPages: [String: BubbleScrollView] = [:]
+
+    private func docEditToolPage(for title: String) -> BubbleScrollView {
+        if let existing = docEditToolPages[title] { return existing }
+        let page = BubbleScrollView()
+        page.showsVerticalScrollIndicator = true
+        page.showsHorizontalScrollIndicator = false
+        page.alwaysBounceVertical = true
+        page.backgroundColor = .clear
+        docEditToolPages[title] = page
+        return page
+    }
+
     private func view(for route: Route) -> UIView {
         switch route {
         case .root: return rootScroll
@@ -8163,6 +8193,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         case .aiProviderChoice: return aiProviderChoiceScroll
         case .aiKeys: return aiKeysScroll
         case .aiPersonality: return aiPersonalityScroll
+        case .docEditTool(let title): return docEditToolPage(for: title)
         }
     }
 
@@ -8283,7 +8314,8 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
                        stylusScroll, sensitivityScroll, hoverPreviewScroll, doubleTapScroll, squeezeScroll,
                        paletteQuickActionsScroll, paletteToolsScroll, stylusToolsScroll,
                        templatesManageScroll, handwritingScroll,
-                       aiProviderScroll, aiProviderChoiceScroll, aiKeysScroll, aiPersonalityScroll] {
+                       aiProviderScroll, aiProviderChoiceScroll, aiKeysScroll, aiPersonalityScroll]
+                       + Array(docEditToolPages.values) {
             if scroll.transform == .identity {
                 scroll.frame = bounds
             }
@@ -8409,6 +8441,10 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
                 aiKeyListEmptyLabel.isHidden = true
                 for (idx, row) in aiKeyListRows.enumerated() {
                     row.setRestingFrame(CGRect(x: pad, y: keyListY, width: listW, height: rowH))
+                    // V238 (#13): Löschen-Knopf über dem roten Minus (Zeilen-Koordinaten).
+                    if let minus = row.viewWithTag(991) as? UIButton {
+                        minus.frame = CGRect(x: 6, y: (rowH - 36) / 2, width: 38, height: 36)
+                    }
                     if idx < aiKeyListDividers.count {
                         let divider = aiKeyListDividers[idx]
                         divider.isHidden = idx >= aiKeyListRows.count - 1
@@ -8554,7 +8590,13 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         // V235 (#3h): „Animierte Umrandung“-Karte unter der Drehungs-Karte.
         let animTextH = ceil(lassoAnimatedTitle.sizeThatFits(CGSize(width: textMaxW, height: 100)).height)
         let animCardH = max(switchRowH, animTextH + 18)
-        let animY = lassoCardContainer.frame.maxY + 14
+        // V238 (#5): Drehungs-Fußzeile zwischen den Karten — „Animierte
+        // Umrandung" (mit eigener Pencil-Pro-Fußzeile darunter) rückt nach unten.
+        let rotFooterH = ceil(lassoRotationFooterLabel.sizeThatFits(
+            CGSize(width: max(80, listW - 24), height: 200)).height)
+        lassoRotationFooterLabel.frame = CGRect(x: pad + 12, y: lassoCardContainer.frame.maxY + 10,
+                                                width: max(80, listW - 24), height: rotFooterH)
+        let animY = lassoRotationFooterLabel.frame.maxY + 14
         lassoAnimatedCard.frame = CGRect(x: pad, y: animY, width: listW, height: animCardH)
         lassoAnimatedTitle.frame = CGRect(x: 18, y: round((animCardH - animTextH) * 0.5),
                                           width: textMaxW, height: animTextH)
@@ -9000,7 +9042,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         // V225 (#5e): „mehr KIs = mehr Nutzungs-Limit, verschlüsselt, nie wieder angezeigt".
         aiKeysCountLabel.text = count == 0
             ? "Noch keine Keys gespeichert. Mehr API-Keys bringen mehr Nutzungslimit. Die Keys werden verschlüsselt gespeichert und nie wieder angezeigt."
-            : "\(count) von 10 Keys gespeichert. Mehr API-Keys bringen mehr Nutzungslimit. Die Keys werden verschlüsselt gespeichert und nie wieder angezeigt. Tippe auf einen Namen, um genau diesen Key zu löschen."
+            : "\(count) von 10 Keys gespeichert. Mehr API-Keys bringen mehr Nutzungslimit. Die Keys werden verschlüsselt gespeichert und nie wieder angezeigt. Tippe auf das rote Minus, um einen Key zu löschen. Tippe auf einen Namen, um ihn umzubenennen."
         // V224 (#6d) / V225 (#6a): Key-Namen-Liste neu aufbauen (Klick = Lösch-Bestätigung)
         // — echte Optionen MIT Hintergrund wie alle anderen Options-Zeilen, rechts das
         // Erstelldatum des Keys.
@@ -9040,6 +9082,14 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
             } else {
                 row = RoundedActionButton()
                 row.addTarget(self, action: #selector(aiKeyRowTapped(_:)), for: .touchUpInside)
+                // V238 (#13): Eigenständiger Löschen-Knopf über dem roten Minus
+                // (Leading-Icon unten) — Klick auf den Rest der Zeile benennt um.
+                let minus = UIButton(type: .system)
+                minus.tag = 991
+                minus.backgroundColor = .clear
+                minus.accessibilityLabel = "Key löschen"
+                minus.addTarget(self, action: #selector(aiKeyMinusTapped(_:)), for: .touchUpInside)
+                row.addSubview(minus)
                 aiKeysScroll.addSubview(row)
                 addedRows.append(row)
             }
@@ -9048,6 +9098,9 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
             row.pressedSurfaceColor = AppTheme.pressed
             row.layer.borderWidth = 0
             row.setLabel(name, color: AppTheme.ink)
+            // V238 (#13): Rotes Minus links neben dem Namen (der Löschen-Knopf
+            // liegt exakt darüber; s. Layout in `layoutAllPages`).
+            row.setLeadingIcon(UIImage(systemName: "minus.circle.fill"), tintColor: .systemRed)
             // V226 (#6f): „rechts soll nicht nur das Datum stehen, sondern auch
             // hinzugefügt am."
             if let created = creationDates[name] {
@@ -9329,9 +9382,46 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     }
 
     /// V224 (#6): Klick auf einen Key-Namen = sofortige Lösch-Bestätigung.
+    /// V238 (#13): Klick in die Key-Zeile (außer aufs rote Minus) = umbenennen.
     @objc private func aiKeyRowTapped(_ sender: RoundedActionButton) {
         onInteraction?(sender, sender.wasPressedByPencil)
         guard let name = sender.accessibilityLabel, !name.isEmpty else { return }
+        let alert = UIAlertController(
+            title: "Key umbenennen",
+            message: "Neuer Name für den Key „\(name)“:",
+            preferredStyle: .alert)
+        alert.addTextField { tf in
+            tf.text = name
+            tf.placeholder = "Name"
+            tf.autocapitalizationType = .none
+            tf.autocorrectionType = .no
+            tf.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Speichern", style: .default) { [weak self, weak alert] _ in
+            let raw = (alert?.textFields?.first?.text ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty, raw != name else { return }
+            if AIProviderKeyStore.keyNames().contains(raw) {
+                let dup = UIAlertController(
+                    title: "Name bereits vergeben",
+                    message: "Es existiert bereits ein Key mit dem Namen „\(raw)“. Bitte einen anderen Namen wählen.",
+                    preferredStyle: .alert)
+                dup.addAction(UIAlertAction(title: "OK", style: .default))
+                self?.presentHostedAlert(dup)
+                return
+            }
+            AIProviderKeyStore.renameKey(named: name, to: raw)
+            self?.refreshAIProviderChrome()
+        })
+        presentHostedAlert(alert)
+    }
+
+    /// V238 (#13): Rotes Minus links = die bisherige Lösch-Bestätigung für genau diesen Key.
+    @objc private func aiKeyMinusTapped(_ sender: UIButton) {
+        guard let row = sender.superview as? RoundedActionButton,
+              let name = row.accessibilityLabel, !name.isEmpty else { return }
+        onInteraction?(row, row.wasPressedByPencil)
         let alert = UIAlertController(
             title: "Key löschen?",
             message: "Der Key „\(name)“ wird dauerhaft entfernt. Das kann nicht rückgängig gemacht werden.",
@@ -9381,7 +9471,8 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     /// V235 (#3i): Eintrag unter „Lasso“ — führt in die Werkzeugleiste-Einstellungen.
     @objc private func docEditToolEntryTapped(_ sender: RoundedActionButton) {
         onInteraction?(sender, sender.wasPressedByPencil)
-        navigate(to: .toolbar, forward: true)
+        // V238 (#5): Eigene (leere) Seite dieses Werkzeugs statt Werkzeugleiste für alle.
+        navigate(to: .docEditTool(sender.accessibilityLabel ?? ""), forward: true)
     }
 
     @objc private func openLassoSettings() {

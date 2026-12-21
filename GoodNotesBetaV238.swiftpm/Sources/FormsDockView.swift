@@ -519,13 +519,10 @@ final class FormsDockView: UIView {
         let prefs = FormsToolPreferences.shared
         let fillOpacity = CGFloat(prefs.effectiveFillOpacity)
         let cornerRounding = CGFloat(prefs.effectiveCornerRounding)
-        let rawColor = PenPalette.color(prefs.colorHex)
-        var rC: CGFloat = 0, gC: CGFloat = 0, bC: CGFloat = 0, aC: CGFloat = 1
-        rawColor.getRed(&rC, green: &gC, blue: &bC, alpha: &aC)
-        // V102 (#3): In iPad Dark Mode, invert the unselected 4 preset shape icon colors.
-        let displayColor: UIColor = (dark && !selected)
-            ? UIColor(red: 1 - rC, green: 1 - gC, blue: 1 - bC, alpha: aC)
-            : rawColor
+        // V238 (#11): Die 4 Mittel-Formen sind FARBNEUTRAL — sie folgen NICHT
+        // der gewählten Formfarbe (nur Füll-Opacity + Rundung bleiben live).
+        // Unselektiert: hell=Schwarz / dunkel=Weiß; selektiert Weiß (auf Gras).
+        let displayColor: UIColor = selected ? .white : (dark ? .white : .black)
         var dR: CGFloat = 0, dG: CGFloat = 0, dB: CGFloat = 0, dA: CGFloat = 1
         displayColor.getRed(&dR, green: &dG, blue: &dB, alpha: &dA)
         let luma = 0.299 * dR + 0.587 * dG + 0.114 * dB

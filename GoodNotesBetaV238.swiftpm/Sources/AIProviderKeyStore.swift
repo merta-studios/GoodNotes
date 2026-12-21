@@ -171,6 +171,36 @@ enum AIProviderKeyStore {
         NotificationCenter.default.post(name: didChangeNotification, object: nil)
     }
 
+    /// V238 (#13): Key umbenennen — nur das Keychain-Label ändern (der
+    /// Klartext/Konto bleibt unberührt). Der neue Name muss eindeutig sein
+    /// (Aufrufer prüft die Eindeutigkeit bereits; hier erneut abgesichert).
+    static func renameKey(named name: String, to newName: String) {
+        let cleanNew = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanNew.isEmpty, cleanNew != name else { return }
+        guard !keyNames().contains(cleanNew) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let items = result as? [[String: Any]] else { return }
+        for item in items {
+            let effective = (item[kSecAttrLabel as String] as? String) ?? "Key"
+            guard effective == name, let account = item[kSecAttrAccount as String] as? String else { continue }
+            let updQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+            ]
+            SecItemUpdate(updQuery as CFDictionary,
+                          [kSecAttrLabel as String: cleanNew] as CFDictionary)
+        }
+        NotificationCenter.default.post(name: didChangeNotification, object: nil)
+    }
+
     /// NUR die Anzahl gespeicherter Keys — niemals die Inhalte.
     static func keyCount() -> Int {
         let query: [String: Any] = [
