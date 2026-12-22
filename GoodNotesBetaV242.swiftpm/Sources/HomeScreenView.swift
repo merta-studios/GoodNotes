@@ -4439,6 +4439,13 @@ final class ImportModalOverlayView: UIView {
             return imgs.isEmpty ? nil : imgs.count
         }
         let ext = url.pathExtension.lowercased()
+        // V242 (#4/#6): Original-.goodnotes-Archive (Schema 35) sind eigene
+        // Deflate-ZIPs — kein „Diese Datei kann nicht importiert werden" mehr.
+        if ext == "goodnotes" {
+            guard let data = try? Data(contentsOf: url), !data.isEmpty,
+                  let pageCount = GoodNotesArchiveImporter.pageCount(in: data) else { return nil }
+            return pageCount
+        }
         if ext == "pdf" {
             guard let doc = CGPDFDocument(url as CFURL) else { return nil }
             return max(1, doc.numberOfPages)
