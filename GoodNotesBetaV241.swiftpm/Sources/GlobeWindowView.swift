@@ -84,26 +84,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // „Wie kann ich dir helfen?"; KEIN Platzhalter in der Box; Absenden links neben dem
     // Resize-Greifer; Menü öffnet links die „Chats:"-Seitenleiste (Zurück schließt sie).
     private let chatMenuButton = UIButton(type: .system)
-    /// V238 (#1): Auswahl über den GANZEN Verlauf (Nachrichten-Grenzen
-    /// überschreiten). Native UIKit-Auswahl kann View-Grenzen nie
-    /// überschreiten (jede Nachricht ist eine eigene TextView) — deshalb
-    /// ein eigener Multi-View-Auswahl-Controller: Halten (0,4 s) + Ziehen
-    /// markiert in allen involvierten Nachrichten gleichzeitig, danach
-    /// erscheint unten eine dezente Kopier-Leiste (statt „Fertig“ oben).
-    private var isCrossChatSelectionActive = false
-    private var isApplyingCrossSelection = false
-    private var crossSelectionStartOffset = 0
-    private var crossSelectionEndOffset = 0
-    private var crossSelectionCopiedText = ""
-    private var crossSelectionLastPoint: CGPoint = .zero
-    private var crossAutoScrollTimer: Timer?
-    /// V240 (#2): Kein Kopier-Toast mehr (Nutzer-Vorgabe: „WEG DAMIT“) —
-    /// das Loslassen kopiert still; die stehende Markierung ist Feedback.
-    /// V239 (#1): Während der Verlauf-Auswahl deaktivierte native Gesten
-    /// (TextView-Lupe/Pan + Scroll-Pan) — danach wieder aktiviert.
-    private var crossDisabledRecognizers: [UIGestureRecognizer] = []
-    private var crossChatSelectionGesture: UILongPressGestureRecognizer?
-    private var crossClearTapGesture: UITapGestureRecognizer?
+    /// V241 (#1): Kein eigener Auswahl-Controller und KEIN „Text kopiert“-Toast
+    /// mehr — die native UIKit-Textauswahl (Lupe, blaue Griffe, Kopieren im
+    /// Bearbeiten-Menü) ist in allen Nachrichten allein zuständig.
     private var chatImageViewerView: UIView?
     private weak var chatImageViewerSourceView: UIImageView?
     /// V235 (#1): Dezente Haptik an den zentralen Stellen (Kacheln, Sidebar,
@@ -119,7 +102,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         }
         return nil
     }()
-    /// Letzter Pencil-Kontakt (vom passiven Beobachter-Recognizer) — die
+    /// Letzter Pencil-Kontakt (vom sofort faileden Beobachter-Recognizer) — die
     /// Handler-Haptiken feuern nur im frischen Pencil-Kontext (≈1,5 s),
     /// weil Canvas-Feedback nur mit Pencil-Kontakt im Pencil buzzed.
     private var globeLastPencilPoint: CGPoint = .zero
@@ -483,7 +466,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatMenuButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         chatMenuButton.addTarget(self, action: #selector(chatMenuTapped), for: .touchUpInside)
         detailView.addSubview(chatMenuButton)
-        // V240 (#2): Weder Leiste noch Toast — Loslassen kopiert still.
+        // V241 (#1): Weder Leiste noch Toast — native UIKit-Auswahl + Kopieren.
         // V219 (#5): ✕ in der Seitenleiste selbst (vierter, GARANTIERter Close-Weg).
         chatSidebarCloseButton.setTitle("✕", for: .normal)
         chatSidebarCloseButton.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
@@ -754,66 +737,37 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // Pressen nötig („es soll einfacher und zuverlässiger funktionieren").
         // V208 (#9b): Ziehen NUR über den Teil OBEN LINKS neben dem ✕ („das Fenster kann
         // man überall ziehen, darf man nicht") — nicht mehr über die ganze Fläche.
+        // V241 (#1): Der Fenster-Pan entzieht NIEMALS Touches (viele Kacheln
+        // blieben hell/hängen, sobald ein Tap in die Drag-Zone rutschte).
         let dragPan = UIPanGestureRecognizer(target: self, action: #selector(handleDragPan(_:)))
         dragPan.maximumNumberOfTouches = 1
+        dragPan.cancelsTouchesInView = false
+        dragPan.delaysTouchesBegan = false
         dragPan.delegate = self
         addGestureRecognizer(dragPan)
 
-        // V238 (#1): Verlauf-weite Auswahl — Halten (0,4 s) + Ziehen über
-        // Nachrichtengrenzen hinweg (eigener Controller unten). Bewusst
-        // LANGSAMER als die native Auswahl: Wer sofort zieht, nutzt weiter
-        // die native In-Nachricht-Markierung; wer hält und dann zieht,
-        // bekommt die Auswahl über den ganzen Verlauf.
-        let crossSel = UILongPressGestureRecognizer(target: self, action: #selector(handleCrossChatSelection(_:)))
-        // V240 (#2): Press-and-Drag muss zuverlässig greifen — 0,28 s Halten
-        // (schneller als die native Auswahl ≈0,5 s) + 60 pt Toleranz davor.
-        // Vorher: 0,4 s/12 pt → jeder sofortige Zug ließ die Geste scheitern
-        // („gar kein Text markierbar“). Nach dem Erkennen besitzt sie den
-        // Touch exklusiv (kein Scroll-/Native-Kampf, s. Delegate unten).
-        crossSel.minimumPressDuration = 0.28
-        crossSel.allowableMovement = 60
-        crossSel.cancelsTouchesInView = true
-        crossSel.delaysTouchesBegan = false
-        crossSel.delegate = self
-        chatHistoryScroll.addGestureRecognizer(crossSel)
-        crossChatSelectionGesture = crossSel
-        // Tippen in den Verlauf beendet die stehende Auswahl wieder
-        // (nur aktiv, solange die Kopier-Leiste sichtbar ist).
-        let clearTap = UITapGestureRecognizer(target: self, action: #selector(handleCrossSelectionClearTap(_:)))
-        clearTap.cancelsTouchesInView = false
-        clearTap.delaysTouchesBegan = false
-        clearTap.delegate = self
-        chatHistoryScroll.addGestureRecognizer(clearTap)
-        crossClearTapGesture = clearTap
-
-        // V240 (#1): PASSIVER Pencil-Beobachter statt V238-Press-Feedback —
-        // der Recognizer erkennt NIE (bleibt in .possible): keine Skalierung,
-        // keine Touch-Interferenz. Er bereitet nur die Canvas-Haptik beim
-        // Pencil-Down vor und feuert sie beim Tap-Up auf derselben Kontrolle.
-        // („Buttons komisch gemacht“ → komplett rückgängig gemacht.)
-        let pressFeedback = GlobePressFeedbackGestureRecognizer()
-        pressFeedback.cancelsTouchesInView = false
-        pressFeedback.delaysTouchesBegan = false
-        pressFeedback.delegate = self
-        pressFeedback.onPencilDown = { [weak self] point in
+        // V241 (#1): Passiver Pencil-Beobachter, der sich in `touchesBegan`
+        // SOFORT auf `.failed` setzt. Ein Custom-Recognizer, der dauerhaft in
+        // `.possible` bleibt (V240), hielt mit dem Standard
+        // `delaysTouchesEnded = true` alle Touch-Ends zurück: kein Button
+        // löste `.touchUpInside` aus, Kacheln blieben hell und danach ging
+        // gar nichts mehr (auch ✕ nicht). Durch sofortiges Failen fließen
+        // alle Touches ungehindert an Controls und native Textauswahl.
+        let pencilObserver = GlobePassivePencilObserver()
+        pencilObserver.cancelsTouchesInView = false
+        pencilObserver.delaysTouchesBegan = false
+        pencilObserver.delaysTouchesEnded = false
+        pencilObserver.onPencilContact = { [weak self] point in
             guard let self else { return }
             globeLastPencilPoint = point
             globeLastPencilAt = CACurrentMediaTime()
             if #available(iOS 17.5, *),
                let gen = globeCanvasFeedback as? UICanvasFeedbackGenerator {
                 gen.prepare()
+                gen.alignmentOccurred(at: point)
             }
         }
-        pressFeedback.onPencilTap = { [weak self] point in
-            guard let self else { return }
-            globeLastPencilPoint = point
-            globeLastPencilAt = CACurrentMediaTime()
-            if #available(iOS 17.5, *),
-               let gen = globeCanvasFeedback as? UICanvasFeedbackGenerator {
-                gen.pathCompleted(at: point)
-            }
-        }
-        addGestureRecognizer(pressFeedback)
+        addGestureRecognizer(pencilObserver)
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(clampOnScreen),
@@ -837,20 +791,27 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// links/rechts/unten um den Inhalt herum: großzügig greifbar, ohne dass Karten
     /// oder der Greifer mitziehen.
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === crossChatSelectionGesture {
-            let pt = gestureRecognizer.location(in: chatHistoryScroll)
-            return crossSelectionPointHasText(at: pt)
-        }
-        if gestureRecognizer === crossClearTapGesture {
-            // V239 (#1): Solange eine Auswahl steht, löscht jeder Tap sie.
-            guard isCrossChatSelectionActive || !crossSelectionCopiedText.isEmpty else { return false }
-            return true
-        }
-        if gestureRecognizer is UIPanGestureRecognizer, gestureRecognizer.view === self {
-            // V212 (#5): „man kann es nicht zuverlässig verschieben" — große Ziehzonen:
-            // Kopfband links neben dem ✕ (72 pt) + 24-pt-Randstreifen + generell alles,
-            // was KEIN bedienbares Element ist (Buttons/Greifer/Raster bleiben frei).
-            let pt = gestureRecognizer.location(in: self)
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer, pan.view === self {
+            // V241 (#1): Zuerst PRÜFEN, was berührt wurde — erst danach die
+            // Ziehzonen. Vorher gewann das Kopfband (y < 72) über dem
+            // Chat-/Web-Inhalt und stahl Taps/Markierungen im oberen Bereich.
+            // Die Touch-Down-Position kommt aus Location minus Translation,
+            // damit ein Pencil-Sprung vom Hover- zum Kontaktpunkt die Zone
+            // nicht verschiebt.
+            let loc = pan.location(in: self)
+            let t = pan.translation(in: self)
+            let pt = CGPoint(x: loc.x - t.x, y: loc.y - t.y)
+            var v: UIView? = hitTest(pt, with: nil)
+            while let cur = v, cur !== self {
+                // V237 (#1)/V241 (#1): Buttons, Scroll-/Text-/Web-Inhalte
+                // gehören NIE dem Fenster-Drag (sonst ist keine native
+                // Textmarkierung, kein Scrollen und kein Button-Tap möglich).
+                if cur is UIControl || cur is UIScrollView || cur is WKWebView { return false }
+                if cur === resizeGrabber { return false }
+                v = cur.superview
+            }
+            if resizeGrabber.frame.contains(pt) { return false }
+            if gridScroll.frame.contains(pt) && !detailVisible { return false }
             let closeSide: CGFloat = 30
             let closeMinX = bounds.width - closeSide - 8
             let topBand = CGRect(x: 0, y: 0, width: max(0, closeMinX - 4), height: 72)
@@ -858,41 +819,15 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             let leftStrip = CGRect(x: 0, y: 0, width: edge, height: bounds.height)
             let rightStrip = CGRect(x: bounds.width - edge, y: 0, width: edge, height: bounds.height)
             let bottomStrip = CGRect(x: 0, y: bounds.height - edge, width: bounds.width, height: edge)
-            if topBand.contains(pt) || leftStrip.contains(pt) || rightStrip.contains(pt)
-                || bottomStrip.contains(pt) {
-                return !resizeGrabber.frame.contains(pt)
-            }
-            // Außerhalb des Rasters: Ziehen überall dort, wo nichts Klickbares liegt.
-            if gridScroll.frame.contains(pt) && !detailVisible { return false }
-            var v: UIView? = hitTest(pt, with: nil)
-            while let cur = v, cur !== self {
-                if cur is UIControl { return false }
-                // V237 (#1): Scroll-/Text-/Web-Inhalte gehören NIE dem Fenster-
-                // Drag: TextViews (UIScrollView-Subklasse!), Chat-/Sidebar-/
-                // Raster-ScrollViews und die WebView bekamen sonst den Pan
-                // geklaut — genau deshalb war keine Textmarkierung möglich und
-                // die Sidebar ließ sich nicht scrollen. Ziehen bleibt über
-                // Kopfband + Randstreifen (oben) zuverlässig möglich.
-                if cur is UIScrollView || cur is WKWebView { return false }
-                if cur === resizeGrabber { return false }
-                v = cur.superview
-            }
-            return true
+            return topBand.contains(pt) || leftStrip.contains(pt)
+                || rightStrip.contains(pt) || bottomStrip.contains(pt)
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
-    /// V238 (#1): Press-Feedback- und Verlauf-Auswahl-Gesten dürfen parallel
-    /// zu Scroll-/Textgesten laufen (sie ändern nur Feedback/Auswahl-Zustand,
-    /// die Touches selbst bleiben unangetastet).
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer is GlobePressFeedbackGestureRecognizer
-            || otherGestureRecognizer is GlobePressFeedbackGestureRecognizer { return true }
-        // V240 (#2): Die Verlauf-Auswahl läuft EXKLUSIV (kein Parallel zum
-        // Scroll-Pan / zur nativen Auswahl) — wer zuerst erkennt, besitzt
-        // den Touch. Vorher: true → Scroll + Auswahl kämpften gleichzeitig.
-        return false
+        false
     }
 
     // MARK: - Lifecycle
@@ -1735,11 +1670,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         label.font = UIFont.systemFont(ofSize: 16)
         label.textColor = .white
         label.text = text
-        label.onSelectionChange = { [weak self] changedView in
-            guard let self, !self.isApplyingCrossSelection, !self.isCrossChatSelectionActive else { return }
-            // Native Markierung in dieser Nachricht gewinnt — nur sie bleibt.
-            self.clearCrossSelection(except: changedView)
-        }
         container.addSubview(label)
         // V226 (#7f): gesendete Bildanhänge als Vorschau in der Nutzer-Nachricht.
         var imageViews: [UIImageView] = []
@@ -1813,11 +1743,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         label.font = UIFont.systemFont(ofSize: 12.5)
         label.textColor = .white
         label.text = message
-        label.onSelectionChange = { [weak self] changedView in
-            guard let self, !self.isApplyingCrossSelection, !self.isCrossChatSelectionActive else { return }
-            // Native Markierung in dieser Nachricht gewinnt — nur sie bleibt.
-            self.clearCrossSelection(except: changedView)
-        }
         container.addSubview(label)
         chatHistoryScroll.addSubview(container)
         chatMessageViews.append((container, label, "error", [iconView], nil))
@@ -1837,10 +1762,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         mdView.onOpenLink = { url in
             UIApplication.shared.open(url)
         }
-        mdView.onSelectionChange = { [weak self] in
-            guard let self, !self.isApplyingCrossSelection, !self.isCrossChatSelectionActive else { return }
-            self.resetCrossSelectionStateOnly()
-        }
         container.addSubview(mdView)
         chatHistoryScroll.addSubview(container)
         chatMessageViews.append((container, nil, "assistant", [], mdView))
@@ -1853,227 +1774,18 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         mdView.playReveal()
     }
 
-    // MARK: - Textmarkierung im Chatverlauf (V238: Verlauf-weite Auswahl)
+    // MARK: - Textmarkierung im Chatverlauf (V241: native UIKit-Auswahl)
 
     /// Beendet jede aktive Textmarkierung im Verlauf (z. B. vor dem Anhängen
-    /// einer neuen Nachricht oder beim Chatwechsel).
+    /// einer neuen Nachricht oder beim Chatwechsel). Die Auswahl selbst läuft
+    /// ausschließlich über die nativen UITextView-Gesten (Lupe, blaue Griffe,
+    /// „Kopieren“) — ohne eigenen Long-Press-Controller, ohne Toast.
     private func exitChatSelectionMode() {
-        clearCrossSelection()
         for entry in chatMessageViews {
             entry.label?.selectedTextRange = nil
             entry.markdown?.clearSelections()
             entry.markdown?.setSelectionMode(false)
         }
-    }
-
-    /// V238 (#1): Verlauf-weite Textauswahl (Ersatz für die alte
-    /// „Fertig“-Auswahl nur innerhalb EINER Nachricht). Native UIKit-Auswahl
-    /// ist strikt an eine UITextView gebunden und kann View-Grenzen nie
-    /// überschreiten — deshalb läuft die Auswahl über alle Nachrichten:
-    /// Halten+Ziehen setzt Start-/End-Offset im Gesamttext aller
-    /// Block-TextViews, jede involvierte View zeigt ihren Anteil als echte
-    /// native Auswahl, der Gesamttext landet in der Kopier-Leiste unten.
-    /// Die `onSelectionChange`-Callbacks der Nachrichten sind im Cross-Modus
-    /// stummgeschaltet (`isApplyingCrossSelection`), damit sie den Modus
-    /// nicht versehentlich beenden.
-    private func crossSelectionPointHasText(at point: CGPoint) -> Bool {
-        for tv in crossMessageTextViews() {
-            if tv.convert(tv.bounds, to: chatHistoryScroll).contains(point) { return true }
-        }
-        return false
-    }
-
-    @objc private func handleCrossChatSelection(_ gesture: UILongPressGestureRecognizer) {
-        let clamped = crossClampPoint(gesture.location(in: chatHistoryScroll))
-        switch gesture.state {
-        case .began:
-            guard let off = crossOffset(at: clamped) else { return }
-            isCrossChatSelectionActive = true
-            crossSelectionStartOffset = off
-            crossSelectionEndOffset = off
-            crossSelectionLastPoint = clamped
-            setNativeSelectionGesturesEnabled(false) // V239 (#1): native Auswahl aus — s. Helfer.
-            stopCrossAutoScroll()
-            crossAutoScrollTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
-                guard let self, self.isCrossChatSelectionActive,
-                      let g = self.crossChatSelectionGesture else { return }
-                self.crossAutoScrollStep(using: g)
-            }
-            globeSelectionHaptic()
-            applyCrossSelection(start: off, end: off)
-        case .changed:
-            crossSelectionLastPoint = clamped
-            guard let off = crossOffset(at: clamped) else { return }
-            crossSelectionEndOffset = off
-            applyCrossSelection(start: crossSelectionStartOffset, end: off)
-        case .ended, .cancelled, .failed:
-            // V240 (#2): EIN Abschluss für alle End-Zustände — die Geste endet
-            // immer sauber (native Gesten wieder an, Timer aus, keine
-            // hängenden deaktivierten Recognizer) und kopiert STILL
-            // (kein Toast mehr — Nutzer-Vorgabe). Die Markierung bleibt
-            // stehen, bis der Nutzer weg-tippt (crossClearTap).
-            finishCrossSelection()
-        default:
-            break
-        }
-    }
-
-    /// V240 (#2): Gemeinsamer Abschluss der Verlauf-Auswahl (s. Halter oben).
-    private func finishCrossSelection() {
-        stopCrossAutoScroll()
-        setNativeSelectionGesturesEnabled(true)
-        if isCrossChatSelectionActive,
-           crossSelectionEndOffset != crossSelectionStartOffset,
-           !crossSelectionCopiedText.isEmpty {
-            UIPasteboard.general.string = crossSelectionCopiedText
-        }
-        isCrossChatSelectionActive = false
-    }
-
-    private func crossClampPoint(_ p: CGPoint) -> CGPoint {
-        CGPoint(x: max(chatHistoryScroll.bounds.minX, min(p.x, chatHistoryScroll.bounds.maxX)),
-                y: max(chatHistoryScroll.bounds.minY, min(p.y, chatHistoryScroll.bounds.maxY)))
-    }
-
-    private func crossAutoScrollStep(using gesture: UILongPressGestureRecognizer) {
-        let scroll = chatHistoryScroll
-        let insetTop = scroll.contentInset.top, insetBottom = scroll.contentInset.bottom
-        let point = gesture.location(in: scroll)
-        let edge = 44.0
-        let bandTop = scroll.contentOffset.y + insetTop
-        let bandBottom = scroll.contentOffset.y + scroll.bounds.height - insetBottom
-        var dy: CGFloat = 0
-        if point.y < bandTop + edge { dy = -(bandTop + edge - point.y) * 0.35 - 2 }
-        else if point.y > bandBottom - edge { dy = (point.y - (bandBottom - edge)) * 0.35 + 2 }
-        guard dy != 0 else { return }
-        let maxY = max(-insetTop, scroll.contentSize.height + insetBottom - scroll.bounds.height)
-        let newY = max(-insetTop, min(maxY, scroll.contentOffset.y + dy))
-        guard newY != scroll.contentOffset.y else { return }
-        scroll.contentOffset.y = newY
-        let clamped = crossClampPoint(gesture.location(in: scroll))
-        if let off = crossOffset(at: clamped) {
-            crossSelectionEndOffset = off
-            applyCrossSelection(start: crossSelectionStartOffset, end: off)
-        }
-    }
-
-    private func stopCrossAutoScroll() {
-        crossAutoScrollTimer?.invalidate()
-        crossAutoScrollTimer = nil
-    }
-
-    /// Alle Text-Views des Verlaufs in Lesereihenfolge (nur Text-Nachrichten;
-    /// `user` ist die eigene Eingabe und nimmt an der Auswahl nicht teil).
-    /// Markdown-Nachrichten liefern alle Block-TextViews.
-    private func crossMessageTextViews() -> [UITextView] {
-        chatMessageViews.flatMap { entry -> [UITextView] in
-            guard entry.role != "user" else { return [] }
-            if let label = entry.label { return [label] }
-            return entry.markdown?.allTextViews ?? []
-        }
-    }
-
-    private func crossTextLength(_ tv: UITextView) -> Int {
-        (tv.text as NSString).length
-    }
-
-    /// Globaler Offset am Punkt (Scroll-Koordinaten): View finden, lokalen
-    /// Punkt in Zeichen-Offset übersetzen, davorliegende Längen addieren.
-    /// Punkt unterhalb der letzten View → Gesamtende. Alle Offsets sind
-    /// UTF-16-Einheiten (NSString-Längen), konsistent zu `offset(from:to:)`.
-    private func crossOffset(at point: CGPoint) -> Int? {
-        let views = crossMessageTextViews()
-        guard !views.isEmpty else { return nil }
-        var base = 0
-        for tv in views {
-            let rect = tv.convert(tv.bounds, to: chatHistoryScroll)
-            if point.y <= rect.maxY {
-                let local = tv.convert(point, from: chatHistoryScroll)
-                let clampedY = max(0, min(local.y, tv.bounds.height))
-                let clampedX = max(0, min(local.x, tv.bounds.width))
-                let pos = tv.closestPosition(to: CGPoint(x: clampedX, y: clampedY))
-                let rel = pos.map { tv.offset(from: tv.beginningOfDocument, to: $0) } ?? 0
-                return base + max(0, min(rel, crossTextLength(tv)))
-            }
-            base += crossTextLength(tv)
-        }
-        return views.reduce(0) { $0 + crossTextLength($1) }
-    }
-
-    private func applyCrossSelection(start rawStart: Int, end rawEnd: Int) {
-        let views = crossMessageTextViews()
-        let total = views.reduce(0) { $0 + crossTextLength($1) }
-        let lo = max(0, min(rawStart, total)), hi = max(0, min(rawEnd, total))
-        let selLo = min(lo, hi), selHi = max(lo, hi)
-        isApplyingCrossSelection = true
-        defer { isApplyingCrossSelection = false }
-        var base = 0
-        var parts: [String] = []
-        for tv in views {
-            let len = crossTextLength(tv)
-            let segLo = max(selLo, base), segHi = min(selHi, base + len)
-            if segHi > segLo {
-                if let from = tv.position(from: tv.beginningOfDocument, offset: segLo - base),
-                   let to = tv.position(from: tv.beginningOfDocument, offset: segHi - base) {
-                    tv.selectedTextRange = tv.textRange(from: from, to: to)
-                }
-                parts.append((tv.text as NSString).substring(with: NSRange(location: segLo - base, length: segHi - segLo)))
-            } else {
-                tv.selectedTextRange = nil
-            }
-            base += len
-        }
-        crossSelectionCopiedText = parts.joined(separator: "\n")
-    }
-
-    private func clearCrossSelection(except keepView: UIView? = nil) {
-        stopCrossAutoScroll()
-        isCrossChatSelectionActive = false
-        crossSelectionCopiedText = ""
-        isApplyingCrossSelection = true
-        for tv in crossMessageTextViews() where tv !== keepView {
-            tv.selectedTextRange = nil
-        }
-        isApplyingCrossSelection = false
-        setNativeSelectionGesturesEnabled(true) // V239 (#1)
-    }
-
-    /// V238 (#1): Der Nutzer hat NATIV in einer Markdown-Nachricht markiert —
-    /// dessen Auswahl bleibt unangetastet, nur der Cross-Zustand (Kopiertext
-    /// + Leiste) wird zurückgesetzt.
-    private func resetCrossSelectionStateOnly() {
-        stopCrossAutoScroll()
-        isCrossChatSelectionActive = false
-        crossSelectionCopiedText = ""
-        setNativeSelectionGesturesEnabled(true) // V239 (#1): native Auswahl übernimmt.
-    }
-
-    @objc private func handleCrossSelectionClearTap(_ gesture: UITapGestureRecognizer) {
-        guard gesture.state == .ended else { return }
-        clearCrossSelection()
-    }
-
-    /// V239 (#1): Kern-Fix der Verlauf-Auswahl — die NATIVEN Gesten der
-    /// TextViews (Lupe + Auswahl-Pan) und der Scroll-Pan kämpfen sonst gegen
-    /// die gesetzten Ranges und es bleibt immer nur die eine Nachricht
-    /// markiert. Während der Cross-Auswahl sind sie deaktiviert; die eigene
-    /// Geste (Halter + Ziehen) steuert alle Ranges allein.
-    private func setNativeSelectionGesturesEnabled(_ enabled: Bool) {
-        if enabled {
-            for r in crossDisabledRecognizers { r.isEnabled = true }
-            crossDisabledRecognizers = []
-            return
-        }
-        guard crossDisabledRecognizers.isEmpty else { return }
-        for tv in crossMessageTextViews() {
-            for r in tv.gestureRecognizers ?? [] {
-                r.isEnabled = false
-                crossDisabledRecognizers.append(r)
-            }
-        }
-        // panGestureRecognizer ist non-optional (UIScrollView) — direkt setzen.
-        chatHistoryScroll.panGestureRecognizer.isEnabled = false
-        crossDisabledRecognizers.append(chatHistoryScroll.panGestureRecognizer)
     }
 
     // MARK: - Image Viewer
@@ -2779,11 +2491,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 label.font = UIFont.systemFont(ofSize: 16)
                 label.textColor = .white
                 label.text = message.content
-                label.onSelectionChange = { [weak self] changedView in
-            guard let self, !self.isApplyingCrossSelection, !self.isCrossChatSelectionActive else { return }
-            // Native Markierung in dieser Nachricht gewinnt — nur sie bleibt.
-            self.clearCrossSelection(except: changedView)
-        }
                 container.addSubview(label)
                 var imageViews: [UIImageView] = []
                 for data in message.images {
@@ -2809,10 +2516,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
                 container.layer.cornerCurve = .continuous
                 let mdView = MarkdownMessageView(markdown: message.content)
                 mdView.defersContentLayout = isResizing
-                mdView.onSelectionChange = { [weak self] in
-            guard let self, !self.isApplyingCrossSelection, !self.isCrossChatSelectionActive else { return }
-            self.resetCrossSelectionStateOnly()
-        }
                 container.addSubview(mdView)
                 chatHistoryScroll.addSubview(container)
                 chatMessageViews.append((container, nil, "assistant", [], mdView))
@@ -3319,76 +3022,40 @@ final class GlobeGridButton: UIControl {
     }
 }
 
-/// V240 (#1): PASSIVER Pencil-Beobachter (ersetzt das V238-Press-Feedback).
-/// Erkennt NIE — bleibt dauerhaft in `.possible` und verändert nichts an
-/// den Controls (kein Skalieren, kein Schlucken; die echten Aktionen
-/// laufen unverändert). Meldet nur Pencil-Down und Pencil-Tap
-/// (Down + Up auf derselben UIControl) für die Canvas-Haptik.
-final class GlobePressFeedbackGestureRecognizer: UIGestureRecognizer {
-    var onPencilDown: ((CGPoint) -> Void)?
-    var onPencilTap: ((CGPoint) -> Void)?
-
-    private var trackedTouch: UITouch?
-    private var startPoint: CGPoint = .zero
-    private var startControl: UIControl?
-
-    private func control(at point: CGPoint) -> UIControl? {
-        guard let v = view, let hit = v.hitTest(point, with: nil) else { return nil }
-        var cur: UIView? = hit
-        while let c = cur {
-            if let ctrl = c as? UIControl, !ctrl.isHidden, ctrl.alpha > 0.01,
-               ctrl.isUserInteractionEnabled {
-                return ctrl
-            }
-            cur = c.superview
-        }
-        return nil
-    }
-
-    private func clearTracking() {
-        trackedTouch = nil
-        startControl = nil
-    }
+/// V241 (#1): Passiver Pencil-Kontakt-Beobachter. Setzt sich in
+/// `touchesBegan` SOFORT auf `.failed` ("fail early, fail often"): Er
+/// verzögert/verbraucht also NIEMALS einen Touch und bleibt nie in
+/// `.possible` hängen (das war der V240-Freeze: mit dem Standard
+/// `delaysTouchesEnded = true` kamen keine `.ended`-Touches mehr bei den
+/// Buttons an, Kacheln blieben hell, das ganze Fenster war blockiert).
+/// Einziger Zweck: die view-gebundene Canvas-Haptik beim Pencil-Kontakt.
+final class GlobePassivePencilObserver: UIGestureRecognizer {
+    var onPencilContact: ((CGPoint) -> Void)?
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
-        guard let touch = touches.first, touch.type == .pencil, let view else { return }
-        trackedTouch = touch
-        startPoint = touch.location(in: view)
-        startControl = control(at: startPoint)
-        onPencilDown?(startPoint)
+        if let view, let pencil = touches.first(where: { $0.type == .pencil }) {
+            onPencilContact?(pencil.location(in: view))
+        }
+        state = .failed
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesMoved(touches, with: event)
-        guard let touch = trackedTouch, touches.contains(touch), let view else { return }
-        let p = touch.location(in: view)
-        if hypot(p.x - startPoint.x, p.y - startPoint.y) > 12 {
-            startControl = nil // Ziehen statt Tippen — kein Tap-Feedback.
-        }
+        state = .failed
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesEnded(touches, with: event)
-        guard let touch = trackedTouch, touches.contains(touch), let view,
-              let beginControl = startControl else {
-            clearTracking()
-            return
-        }
-        let end = touch.location(in: view)
-        if control(at: end) === beginControl {
-            onPencilTap?(end)
-        }
-        clearTracking()
+        state = .failed
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesCancelled(touches, with: event)
-        clearTracking()
+        state = .failed
     }
 
     override func reset() {
         super.reset()
-        clearTracking()
     }
 }
