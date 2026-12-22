@@ -756,12 +756,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // man überall ziehen, darf man nicht") — nicht mehr über die ganze Fläche.
         let dragPan = UIPanGestureRecognizer(target: self, action: #selector(handleDragPan(_:)))
         dragPan.maximumNumberOfTouches = 1
-        // V241 (#1): NIEMALS Touches entziehen (Default wäre true!) — der Pan
-        // beginnt sonst bei wanderndem Kontaktpunkt (Pencil Hover→Contact-
-        // Sprung) und frisst Kachel-/✕-Taps (Button bleibt hell, nichts
-        // passiert, Fenster scheint tot). Drag läuft über die Action weiter.
-        dragPan.cancelsTouchesInView = false
-        dragPan.delaysTouchesBegan = false
         dragPan.delegate = self
         addGestureRecognizer(dragPan)
 
@@ -856,13 +850,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             // V212 (#5): „man kann es nicht zuverlässig verschieben" — große Ziehzonen:
             // Kopfband links neben dem ✕ (72 pt) + 24-pt-Randstreifen + generell alles,
             // was KEIN bedienbares Element ist (Buttons/Greifer/Raster bleiben frei).
-            // V241 (#1): Zonen am TOUCH-DOWN-Punkt prüfen (location − Translation),
-            // nicht an der wandernden Begann-Position — der Pencil-Kontakt
-            // springt vom Hover-Punkt weg und ließ Taps sonst in die Drag-Zone
-            // rutschen (✕/Kacheln tot, Button blieb hell).
-            let locNow = gestureRecognizer.location(in: self)
-            let trNow = (gestureRecognizer as? UIPanGestureRecognizer)?.translation(in: self) ?? .zero
-            let pt = CGPoint(x: locNow.x - trNow.x, y: locNow.y - trNow.y)
+            let pt = gestureRecognizer.location(in: self)
             let closeSide: CGFloat = 30
             let closeMinX = bounds.width - closeSide - 8
             let topBand = CGRect(x: 0, y: 0, width: max(0, closeMinX - 4), height: 72)
@@ -3131,9 +3119,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         guard let superview else { return }
         // „Ziehen geht überall" — aber NICHT auf ✕ oder Greifer.
         if g.state == .began {
-            let locNow = g.location(in: self)
-            let trNow = g.translation(in: self)
-            let local = CGPoint(x: locNow.x - trNow.x, y: locNow.y - trNow.y)
+            let local = g.location(in: self)
             if closeButton.frame.contains(local) || resizeGrabber.frame.contains(local) {
                 g.state = .cancelled
                 return
