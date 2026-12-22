@@ -34950,12 +34950,17 @@ extension NotebookView: UITextViewDelegate {
         guard subTool.isShapeTool, pageFrame.width > 1, pageFrame.height > 1 else { return nil }
         let prefs = FormsToolPreferences.shared
         let rounding = prefs.effectiveCornerRounding
-        let appearance = InkAppearance(
+        var appearance = InkAppearance(
             color: prefs.colorHex,
             widthMM: prefs.widthMM,
             pattern: prefs.pattern,
             kind: "ballpoint",
-            fillOpacity: prefs.effectiveFillOpacity)
+            fillOpacity: prefs.effectiveFillOpacity,
+            hideOutline: prefs.noOutline)
+        // V242 (#3c): "Ohne" ohne Füllung wäre unsichtbar — automatisch 10 %.
+        if appearance.hideOutline && appearance.fillOpacity < 0.001 {
+            appearance.fillOpacity = 0.1
+        }
 
         let rectNorm: CGRect
         if isTap {
@@ -35111,7 +35116,8 @@ extension NotebookView: UITextViewDelegate {
                 widthMM: prefs.widthMM,
                 pattern: prefs.pattern,
                 kind: "ballpoint",
-                fillOpacity: 0)
+                fillOpacity: 0,
+                hideOutline: prefs.noOutline)
             formsPreviewStroke = InkStroke(
                 tool: .drawShape,
                 samples: formsFreehandSamples,
@@ -35226,7 +35232,8 @@ extension NotebookView: UITextViewDelegate {
                 widthMM: prefs.widthMM,
                 pattern: prefs.pattern,
                 kind: "ballpoint",
-                fillOpacity: 0)
+                fillOpacity: 0,
+                hideOutline: prefs.noOutline)
             let resultShape: InkShape?
             switch subTool {
             case .roundLines:
@@ -35250,6 +35257,11 @@ extension NotebookView: UITextViewDelegate {
                 if let s = recognized,
                    (s.kind == .circle || s.kind == .ellipse || s.kind == .rectangle || s.hasMergedEndpoints) {
                     finalAppearance.fillOpacity = prefs.effectiveFillOpacity
+                }
+                // V242 (#3c): "Ohne" ohne Füllung wäre unsichtbar — wie im Lasso
+                // automatisch 10 % füllen.
+                if finalAppearance.hideOutline && finalAppearance.fillOpacity < 0.001 {
+                    finalAppearance.fillOpacity = 0.1
                 }
                 resultShape = recognized
             default:
