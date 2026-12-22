@@ -9,7 +9,7 @@ extension Notification.Name {
 }
 
 @main
-struct GoodNotesBetaV241App: App {
+struct GoodNotesBetaV242App: App {
     init() {
         // V190 (#13) / V191 (#13): Warm only the lightweight metadata index & tab list on startup
         // (NEVER preloads all documents/pages so 1,000+ docs × 1,000+ pages start instantaneously).
@@ -111,6 +111,11 @@ private final class NotebookHostViewController: UIViewController, UIGestureRecog
         pencilShadowOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         pencilShadowOverlay.isUserInteractionEnabled = false
         pencilShadowOverlay.showShadow = false
+        // V242 (#2): Adaptive Schattenfarbe auch auf dem Home-Bildschirm
+        // (dunkle Cover/Kacheln ⇒ weißer Schatten) — gleiche Probe wie im Editor.
+        pencilShadowOverlay.backgroundLuminanceProvider = { [weak self] rect in
+            self?.homeShadowBackgroundLuminance(in: rect) ?? 1
+        }
         rootView.insertSubview(pencilShadowOverlay, belowSubview: editorClipContainer)
         pencilPoseObserver.cancelsTouchesInView = false
         pencilPoseObserver.delaysTouchesBegan = false
@@ -468,6 +473,58 @@ private final class NotebookHostViewController: UIViewController, UIGestureRecog
 
     /// V224 (#7): `openAIProvider: true` öffnet direkt „KI-Anbieter" (KI-Chat
     /// ohne Anbieter/Key gesendet).
+    /// V242 (#2): Mittlere Helligkeit (0...1) des Home-Hintergrunds in einem
+    /// Rechteck (rootView-Koordinaten) für die adaptive Schattenfarbe.
+    private func homeShadowBackgroundLuminance(in rect: CGRect) -> CGFloat {
+        let sampleRect = rect.intersection(rootView.bounds)
+        guard sampleRect.width > 8, sampleRect.height > 8 else { return 1 }
+        let wasHidden = pencilShadowOverlay.isHidden
+        let wasAlpha = pencilShadowOverlay.alpha
+        pencilShadowOverlay.isHidden = true
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 0.25
+        format.opaque = true
+        let size = CGSize(width: max(8, sampleRect.width * 0.25),
+                          height: max(8, sampleRect.height * 0.25))
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let image = renderer.image { _ in
+            if let ctx = UIGraphicsGetCurrentContext() {
+                ctx.translateBy(x: -sampleRect.minX, y: -sampleRect.minY)
+            }
+            rootView.drawHierarchy(in: rootView.bounds, afterScreenUpdates: false)
+        }
+        pencilShadowOverlay.isHidden = wasHidden
+        pencilShadowOverlay.alpha = wasAlpha
+        guard let cgImage = image.cgImage, let dataProvider = cgImage.dataProvider,
+              let cfData = dataProvider.data else { return 1 }
+        let length = CFDataGetLength(cfData)
+        guard length > 0, cgImage.bitsPerPixel == 32 else { return 1 }
+        var bytes = [UInt8](repeating: 0, count: length)
+        CFDataGetBytes(cfData, CFRange(location: 0, length: length), &bytes)
+        let width = cgImage.width, height = cgImage.height
+        let stride = cgImage.bytesPerRow
+        var total: CGFloat = 0
+        var count = 0
+        var y = 0
+        while y < height {
+            let rowStart = y * stride
+            var x = 0
+            while x < width {
+                let i = rowStart + x * 4
+                if i + 2 < length {
+                    let r = CGFloat(bytes[i]) / 255
+                    let g = CGFloat(bytes[i + 1]) / 255
+                    let b = CGFloat(bytes[i + 2]) / 255
+                    total += 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    count += 1
+                }
+                x += 2
+            }
+            y += 2
+        }
+        return count > 0 ? total / CGFloat(count) : 1
+    }
+
     private func presentHomeSettingsOverlay(openAIProvider: Bool = false) {
         if let existing = homeSettingsOverlay {
             if openAIProvider { existing.openAIProviderRoute() }

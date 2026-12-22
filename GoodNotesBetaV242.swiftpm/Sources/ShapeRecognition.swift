@@ -630,6 +630,14 @@ enum ShapeRecognition {
             var verts = shape.vertices
             let isClosed = shape.isClosed
             let segmentCount = verts.count - 1
+            // V242 (#3e): Remember the open end gap — the 90° snap must never
+            // pull an open end ONTO the start (false closed form when a corner
+            // point and the start point lie close together).
+            let wasOpenPolyline = !isClosed
+            let origEndStartDist: CGFloat = (wasOpenPolyline && verts.count >= 2)
+                ? hypot(verts[verts.count - 1].x - verts[0].x,
+                        (verts[verts.count - 1].y - verts[0].y) * aspect)
+                : 0
             for i in 0..<segmentCount {
                 // Keep the closing vertex anchored to verts[0] on closed loops.
                 if isClosed && i == segmentCount - 1 { continue }
@@ -644,10 +652,15 @@ enum ShapeRecognition {
                 let delta = abs(atan2(sin(angle - snapped), cos(angle - snapped)))
                 let perpDistPt = segLen * sin(delta) * safePageW
                 if perpDistPt <= maxEndpointSnapPoints && delta <= maxAngle {
-                    if abs(step) % 2 == 0 {
-                        verts[i + 1] = CGPoint(x: b.x, y: a.y)
-                    } else {
-                        verts[i + 1] = CGPoint(x: a.x, y: b.y)
+                    let candidate: CGPoint = abs(step) % 2 == 0
+                        ? CGPoint(x: b.x, y: a.y)
+                        : CGPoint(x: a.x, y: b.y)
+                    let closesFalsely = wasOpenPolyline && i == segmentCount - 1 &&
+                        hypot(candidate.x - verts[0].x,
+                              (candidate.y - verts[0].y) * aspect) < 0.0036 &&
+                        origEndStartDist >= 0.0036
+                    if !closesFalsely {
+                        verts[i + 1] = candidate
                     }
                 }
             }
@@ -690,6 +703,199 @@ enum ShapeRecognition {
         return (pagePoint(middle), error / CGFloat(points.count))
     }
 
+
+    // MARK: - V242 (#3d/#3e): Unified segmentation pipeline.
+    // Both Draw&Hold and the Draw Shape tool (incl. live preview) run through
+    // this ONE pipeline: uniform arc-length resampling → corner detection →
+    // per-span straight/Bézier classification (splitting into TWO Béziers
+    // when one cannot fit) → assembly. This keeps recognition identical
+    // everywhere and ends the old separate heuristics per tool.
+
+    private static func polylineLength(_ pts: [CGPoint]) -> CGFloat {
+        var total: CGFloat = 0
+        for i in 1..<pts.count { total += distance(pts[i], pts[i - 1]) }
+        return total
+    }
+
+    /// Uniform resample (2–5 pt spacing, 24–220 points) so hand speed and
+    /// jitter distribution cannot bias corners or fits.
+    private static func structureResample(_ points: [CGPoint], pageWidth: CGFloat) -> [CGPoint] {
+        guard points.count >= 2 else { return points }
+        let total = polylineLength(points)
+        guard total > 0.00001 else { return points }
+        let spacingPt = min(5.0, max(2.0, total * pageWidth * 0.004))
+        let count = max(24, min(220, Int((total * pageWidth / spacingPt).rounded())))
+        return resampleUniform(points, count: count)
+    }
+
+    /// Total signed turning angle walking the polyline (rad). A genuine loop
+    /// sums to ≈ ±2π; open strokes stay well below that.
+    private static func signedWindingAngle(_ u: [CGPoint]) -> CGFloat {
+        guard u.count >= 3 else { return 0 }
+        var sum: CGFloat = 0
+        for i in 1..<(u.count - 1) {
+            let ax = u[i].x - u[i - 1].x, ay = u[i].y - u[i - 1].y
+            let bx = u[i + 1].x - u[i].x, by = u[i + 1].y - u[i].y
+            if hypot(ax, ay) < 1e-7 || hypot(bx, by) < 1e-7 { continue }
+            sum += atan2(ax * by - ay * bx, ax * bx + ay * by)
+        }
+        return sum
+    }
+
+    /// V242 (#3e): The final approach must head INTO the start point (or pass
+    /// through it) — a nearby 90° corner point must never close an open form.
+    private static func strokeApproachesStart(_ u: [CGPoint], passDist: CGFloat) -> Bool {
+        guard u.count >= 4 else { return false }
+        let n = u.count
+        var minTail = CGFloat.greatestFiniteMagnitude
+        let tailStart = max(0, Int(CGFloat(n) * 0.7))
+        for i in tailStart..<n { minTail = min(minTail, distance(u[i], u[0])) }
+        let passedStart = minTail <= passDist * 1.2
+        let tailK = max(2, min(8, n / 18))
+        let a = u[n - 1 - tailK], b = u[n - 1]
+        let tx = b.x - a.x, ty = b.y - a.y
+        let sx = u[0].x - b.x, sy = u[0].y - b.y
+        let tl = hypot(tx, ty), sl = hypot(sx, sy)
+        if tl < 1e-6 || sl < 1e-6 { return passedStart }
+        let dot = (tx * sx + ty * sy) / (tl * sl)
+        return dot > -0.25 || passedStart
+    }
+
+    /// Corner indices (incl. endpoints) via turning angle over an adaptive
+    /// chord window (±k samples). Local maxima ≥ ~24° win.
+    private static func cornerIndices(_ u: [CGPoint]) -> [Int] {
+        let n = u.count
+        guard n >= 5 else { return [0, max(0, n - 1)] }
+        let k = max(2, min(7, n / 22))
+        var turns = [CGFloat](repeating: 0, count: n)
+        for i in 0..<n {
+            let a = u[max(0, i - k)], b = u[i], c = u[min(n - 1, i + k)]
+            let ax = b.x - a.x, ay = b.y - a.y
+            let bx = c.x - b.x, by = c.y - b.y
+            turns[i] = (hypot(ax, ay) < 1e-7 || hypot(bx, by) < 1e-7)
+                ? 0 : abs(atan2(ax * by - ay * bx, ax * bx + ay * by))
+        }
+        let minTurn: CGFloat = 0.42 // ~24°
+        var result: [Int] = [0]
+        var i = 1
+        while i < n - 1 {
+            if turns[i] >= minTurn {
+                var best = i
+                var j = max(1, i - k)
+                let jEnd = min(n - 2, i + k)
+                while j <= jEnd {
+                    if turns[j] > turns[best] { best = j }
+                    j += 1
+                }
+                if turns[best] >= minTurn, best > result[result.count - 1] {
+                    result.append(best)
+                }
+                i = best + k
+            } else {
+                i += 1
+            }
+        }
+        if result[result.count - 1] != n - 1 { result.append(n - 1) }
+        return result
+    }
+
+    private static func quadPoint(_ s: CGPoint, _ c: CGPoint, _ e: CGPoint, _ t: CGFloat) -> CGPoint {
+        let u = 1 - t
+        return CGPoint(x: u * u * s.x + 2 * u * t * c.x + t * t * e.x,
+                       y: u * u * s.y + 2 * u * t * c.y + t * t * e.y)
+    }
+
+    /// Least-squares quadratic Bézier fit (arc-length t). Errors in physical
+    /// units; `worst` = index of max error (split candidate).
+    private static func fitQuadraticLSQ(_ pts: [CGPoint]) -> (control: CGPoint, mean: CGFloat, max: CGFloat, worst: Int) {
+        let start = pts[0], end = pts[pts.count - 1]
+        var distances: [CGFloat] = [0]
+        distances.reserveCapacity(pts.count)
+        for i in 1..<pts.count {
+            distances.append(distances[i - 1] + distance(pts[i], pts[i - 1]))
+        }
+        let total = max(0.00001, distances[distances.count - 1])
+        var sum: CGFloat = 0, cx: CGFloat = 0, cy: CGFloat = 0
+        for i in pts.indices {
+            let t = distances[i] / total, u = 1 - t, w = 2 * t * u
+            sum += w * w
+            cx += w * (pts[i].x - u * u * start.x - t * t * end.x)
+            cy += w * (pts[i].y - u * u * start.y - t * t * end.y)
+        }
+        let control = CGPoint(x: cx / max(0.00001, sum), y: cy / max(0.00001, sum))
+        var mean: CGFloat = 0, mx: CGFloat = 0, worst = 0
+        for i in pts.indices {
+            let t = distances[i] / total
+            let d = distance(pts[i], quadPoint(start, control, end, t))
+            mean += d
+            if d > mx { mx = d; worst = i }
+        }
+        return (control, mean / CGFloat(pts.count), mx, worst)
+    }
+
+    /// Straight test in pt; end-trim retries forgive rounded hand corners at
+    /// span boundaries (classification only — assembly keeps the node).
+    private static func isStraightSpan(_ pts: [CGPoint], pageWidth: CGFloat) -> Bool {
+        let n = pts.count
+        guard n >= 3 else { return true }
+        let totalLenPt = polylineLength(pts) * pageWidth
+        let maxCap = max(2.6, totalLenPt * 0.055)
+        let meanCap = max(1.3, totalLenPt * 0.022)
+        for trimFraction in [0.0, 0.08, 0.16] {
+            let trim = Int(CGFloat(n - 1) * trimFraction)
+            let lo = trim, hi = n - 1 - trim
+            guard hi - lo >= 2 else { continue }
+            let a = pts[lo], b = pts[hi]
+            let dx = b.x - a.x, dy = b.y - a.y
+            let len = hypot(dx, dy)
+            guard len > 1e-7 else { continue }
+            var sum: CGFloat = 0, mx: CGFloat = 0
+            for i in lo...hi {
+                let d = abs((pts[i].x - a.x) * dy - (pts[i].y - a.y) * dx) / len * pageWidth
+                sum += d
+                mx = max(mx, d)
+            }
+            if mx <= maxCap && sum / CGFloat(hi - lo + 1) <= meanCap { return true }
+        }
+        return false
+    }
+
+    private enum SpanKind { case straight, curved }
+    private struct SpanFit {
+        var kind: SpanKind
+        var startIndex: Int
+        var endIndex: Int
+        var control: CGPoint = .zero
+    }
+
+    private static func classifySpan(_ u: [CGPoint], _ a: Int, _ b: Int,
+                                     pageWidth: CGFloat, depth: Int) -> [SpanFit] {
+        let pts = Array(u[a...b])
+        guard pts.count >= 3 else {
+            return [SpanFit(kind: .straight, startIndex: a, endIndex: b)]
+        }
+        if isStraightSpan(pts, pageWidth: pageWidth) {
+            return [SpanFit(kind: .straight, startIndex: a, endIndex: b)]
+        }
+        let fit = fitQuadraticLSQ(pts)
+        let spanPt = polylineLength(pts) * pageWidth
+        let meanCap = max(2.4, spanPt * 0.05)
+        let maxCap = max(6.0, spanPt * 0.12)
+        if fit.mean * pageWidth <= meanCap && fit.max * pageWidth <= maxCap {
+            return [SpanFit(kind: .curved, startIndex: a, endIndex: b, control: fit.control)]
+        }
+        // V242 (#3d): One Bézier cannot make this bend (e.g. an S) — split at
+        // the worst point and fit TWO Béziers (recursive, depth ≤ 2).
+        if depth < 2 {
+            let split = a + fit.worst
+            if split > a + 1 && split < b - 1 {
+                return classifySpan(u, a, split, pageWidth: pageWidth, depth: depth + 1)
+                     + classifySpan(u, split, b, pageWidth: pageWidth, depth: depth + 1)
+            }
+        }
+        return [SpanFit(kind: .curved, startIndex: a, endIndex: b, control: fit.control)]
+    }
+
     static func recognize(_ samples: [StrokeSample], pageWidth: CGFloat) -> InkShape? {
         guard samples.count >= 2, pageWidth > 0 else { return nil }
         // Reject duplicates so a stationary hold doesn't create phantom turns.
@@ -724,11 +930,16 @@ enum ShapeRecognition {
             ? trimClosedOvershoot(points, size: size)
             : points
         let closureDist = distance(trimmed[0], trimmed[trimmed.count - 1])
+        // V242 (#3d/#3e): Uniform structure points for the unified pipeline +
+        // winding/approach gates so near-miss corners never close a form.
+        let structurePoints = structureResample(points, pageWidth: pageWidth)
+        let windingAngle = signedWindingAngle(structurePoints)
+        let approachesStart = strokeApproachesStart(structurePoints, passDist: maxCloseDist)
         let closed = trimmed.count >= 8 && min(maxX - minX, maxY - minY) * pageWidth > 14 &&
                      pathLength > size * 1.65 &&
                      rawEndDist <= maxCloseDist &&
-                     closureDist <= maxCloseDist
-        let tolerance = max(2.5 / pageWidth, size * 0.018)
+                     closureDist <= maxCloseDist &&
+                     approachesStart && abs(windingAngle) >= 4.4
         if closed {
             // V100 (#2): Scale-invariant physical geometry classifier:
             // compares Solidity (convexity), Triangle fit, Custom N-gon fit,
@@ -856,141 +1067,72 @@ enum ShapeRecognition {
             return closedPolyline(fallbackVerts.isEmpty ? trimmed : fallbackVerts)
         }
 
-        // Estimate the chord from several samples at each end; one shaky
-        // endpoint must not turn an almost straight stroke into a polyline.
-        let window = max(1, min(12, points.count / 10))
-        var firstMean = CGPoint.zero, lastMean = CGPoint.zero
-        for i in 0..<window {
-            firstMean.x += points[i].x; firstMean.y += points[i].y
-            lastMean.x += points[points.count - 1 - i].x
-            lastMean.y += points[points.count - 1 - i].y
+
+        // V242 (#3d): OPEN path — unified segmentation (corners → per-span
+        // straight/Bézier classification with two-Bézier splits → assembly).
+        let u = structurePoints
+        let corners = cornerIndices(u)
+        var spans: [SpanFit] = []
+        for ci in 0..<(corners.count - 1) {
+            spans.append(contentsOf: classifySpan(u, corners[ci], corners[ci + 1],
+                                                  pageWidth: pageWidth, depth: 0))
         }
-        firstMean.x /= CGFloat(window); firstMean.y /= CGFloat(window)
-        lastMean.x /= CGFloat(window); lastMean.y /= CGFloat(window)
-        let dx = lastMean.x - firstMean.x, dy = lastMean.y - firstMean.y
-        let baseline = max(0.00001, hypot(dx, dy))
-        var lineError: CGFloat = 0, maxLineError: CGFloat = 0
-        var backwards: CGFloat = 0
-        var previousProjection: CGFloat?
-        for p in points {
-            let px = p.x - firstMean.x, py = p.y - firstMean.y
-            let deviation = abs(px * dy - py * dx) / baseline
-            lineError += deviation
-            maxLineError = max(maxLineError, deviation)
-            let projection = (px * dx + py * dy) / baseline
-            if let previousProjection, previousProjection - projection > size * 0.04 {
-                backwards += previousProjection - projection
+        guard !spans.isEmpty else { return nil }
+        if spans.allSatisfy({ $0.kind == .straight }) {
+            var verts: [CGPoint] = []
+            for span in spans {
+                if verts.isEmpty { verts.append(pagePoint(u[span.startIndex])) }
+                verts.append(pagePoint(u[span.endIndex]))
             }
-            previousProjection = projection
-        }
-        lineError /= CGFloat(points.count)
-        let simplified = simplify(points, tolerance: tolerance)
-        var hardCorner = false
-        if simplified.count > 2 {
-            for i in 1..<(simplified.count - 1) {
-                let a = simplified[i - 1], b = simplified[i], c = simplified[i + 1]
-                let ax = b.x - a.x, ay = b.y - a.y
-                let bx = c.x - b.x, by = c.y - b.y
-                if min(hypot(ax, ay), hypot(bx, by)) < size * 0.1 { continue }
-                let angle = atan2(ax * by - ay * bx, ax * bx + ay * by)
-                if abs(angle) > 0.6 { hardCorner = true; break }
-            }
-        }
-        // A gentle bow (or low-frequency Pencil tremor) is still one line.
-        // Backtracking, strong kinks and substantial arcs remain polylines/
-        // curves. Test the maximum deviation as well as the mean so sparse
-        // sharp corners cannot be hidden by many nearly straight samples.
-        if baseline > size * 0.65 && backwards < size * 0.12 && !hardCorner &&
-           lineError < max(3 / pageWidth, size * 0.06) &&
-           maxLineError < max(6 / pageWidth, size * 0.12) {
-            return InkShape(kind: .line, start: start, end: end)
-        }
-        var hasSharpTurn = false
-        var previousTurn = 0
-        var changesDirection = false
-        if simplified.count >= 3 {
-            for i in 1..<(simplified.count - 1) {
-                let a = simplified[i - 1], b = simplified[i], c = simplified[i + 1]
-                let ax = b.x - a.x, ay = b.y - a.y
-                let bx = c.x - b.x, by = c.y - b.y
-                let cross = ax * by - ay * bx
-                let dot = ax * bx + ay * by
-                let angle = atan2(cross, dot)
-                if abs(angle) > 0.6 { hasSharpTurn = true }
-                if abs(angle) > 0.55 {
-                    let direction = angle > 0 ? 1 : -1
-                    if previousTurn != 0 && direction != previousTurn { changesDirection = true }
-                    previousTurn = direction
-                }
-            }
-        }
-        let fit = quadratic(points)
-        // V187 (#21): Recognize sharp 2-segment V-shapes / hand-drawn arrowheads (`>`, `<`, `^`, `V`, `L`)
-        // before quadratic Bézier fallback so small/crisp arrowheads never turn into curves.
-        if points.count >= 5 {
-            let pStart = points[0], pEnd = points[points.count - 1]
-            var bestIdx = -1
-            var bestDev: CGFloat = 0
-            let cdx = pEnd.x - pStart.x, cdy = pEnd.y - pStart.y
-            let chordLen = hypot(cdx, cdy)
-            for i in 1..<(points.count - 1) {
-                let d: CGFloat
-                if chordLen > 1e-5 {
-                    d = abs((points[i].x - pStart.x) * cdy - (points[i].y - pStart.y) * cdx) / chordLen
-                } else {
-                    d = distance(points[i], pStart)
-                }
-                if d > bestDev { bestDev = d; bestIdx = i }
-            }
-            if bestIdx > 0 && bestIdx < points.count - 1 {
-                let apex = points[bestIdx]
-                let leg1 = distance(pStart, apex)
-                let leg2 = distance(apex, pEnd)
-                if min(leg1, leg2) >= max(4.0 / pageWidth, size * 0.16) &&
-                   bestDev >= max(3.5 / pageWidth, size * 0.14) {
-                    let ax = apex.x - pStart.x, ay = apex.y - pStart.y
-                    let bx = pEnd.x - apex.x, by = pEnd.y - apex.y
+            // Drop near-collinear interior vertices (false corners).
+            if verts.count > 2 {
+                var cleaned: [CGPoint] = [verts[0]]
+                for i in 1..<(verts.count - 1) {
+                    let p0 = cleaned[cleaned.count - 1], p1 = verts[i], p2 = verts[i + 1]
+                    let ax = p1.x - p0.x, ay = (p1.y - p0.y) * aspect
+                    let bx = p2.x - p1.x, by = (p2.y - p1.y) * aspect
                     let turn = abs(atan2(ax * by - ay * bx, ax * bx + ay * by))
-                    if turn >= 34 * .pi / 180 {
-                        // Compute mean & max perpendicular distance to the 2-leg polyline [pStart, apex, pEnd].
-                        func segDist(_ p: CGPoint, _ u: CGPoint, _ v: CGPoint) -> CGFloat {
-                            let sx = v.x - u.x, sy = v.y - u.y
-                            let len2 = sx * sx + sy * sy
-                            guard len2 > 1e-10 else { return distance(p, u) }
-                            let t = max(0, min(1, ((p.x - u.x) * sx + (p.y - u.y) * sy) / len2))
-                            return hypot(p.x - (u.x + t * sx), p.y - (u.y + t * sy))
-                        }
-                        var vSum: CGFloat = 0
-                        var vMax: CGFloat = 0
-                        for i in 0...bestIdx {
-                            let e = segDist(points[i], pStart, apex)
-                            vSum += e; if e > vMax { vMax = e }
-                        }
-                        for i in bestIdx..<points.count {
-                            let e = segDist(points[i], apex, pEnd)
-                            vSum += e; if e > vMax { vMax = e }
-                        }
-                        let vMean = vSum / CGFloat(points.count + 1)
-                        let vMeanCap = max(2.8 / pageWidth, size * 0.052)
-                        let vMaxCap = max(6.5 / pageWidth, size * 0.125)
-                        // Sharp V/arrowhead wins over quadratic curve when two straight legs fit
-                        // meaningfully tighter than a smooth parabola (especially acute/right turns).
-                        let curveMargin: CGFloat = turn >= 72 * .pi / 180 ? 1.02 : 0.80
-                        if vMean < vMeanCap && vMax < vMaxCap && vMean < fit.error * curveMargin {
-                            return InkShape(kind: .polyline, start: start, end: end,
-                                            vertices: [start, pagePoint(apex), end])
-                        }
-                    }
+                    if turn >= 0.18 { cleaned.append(p1) }
+                }
+                cleaned.append(verts[verts.count - 1])
+                verts = cleaned
+            }
+            if verts.count == 2 {
+                return InkShape(kind: .line, start: verts[0], end: verts[1])
+            }
+            if verts.count >= 3 {
+                return InkShape(kind: .polyline, start: verts[0],
+                                end: verts[verts.count - 1], vertices: verts)
+            }
+            return nil
+        }
+        if spans.count == 1, let only = spans.first, only.kind == .curved {
+            let s = u[only.startIndex], e = u[only.endIndex]
+            return InkShape(kind: .curve, start: pagePoint(s), end: pagePoint(e),
+                            middle: pagePoint(quadPoint(s, only.control, e, 0.5)))
+        }
+        // Mixed spans / multiple curves: dense-fit sampling as Dynamic Curve
+        // (one smooth object, editable like the Forms dynamic curves).
+        var curveSamples: [CGPoint] = []
+        for span in spans {
+            let s = u[span.startIndex], e = u[span.endIndex]
+            if curveSamples.isEmpty { curveSamples.append(pagePoint(s)) }
+            switch span.kind {
+            case .straight:
+                curveSamples.append(pagePoint(e))
+            case .curved:
+                let slice = Array(u[span.startIndex...span.endIndex])
+                let steps = max(2, min(40, Int((polylineLength(slice) * pageWidth / 3.5).rounded())))
+                for step in 1...steps {
+                    let t = CGFloat(step) / CGFloat(steps)
+                    curveSamples.append(pagePoint(quadPoint(s, span.control, e, t)))
                 }
             }
         }
-        let sharpSingleCorner = hasSharpTurn && simplified.count <= 5 &&
-            fit.error > max(1.8 / pageWidth, size * 0.028)
-        if !changesDirection && !sharpSingleCorner && simplified.count <= 18 &&
-           fit.error < max(5 / pageWidth, size * 0.08) {
-            return InkShape(kind: .curve, start: start, end: end, middle: fit.middle)
-        }
-        return InkShape(kind: .polyline, start: start, end: end,
-                        vertices: simplified.map { pagePoint($0) })
+        guard curveSamples.count >= 2 else { return nil }
+        return InkShape(kind: .dynamicCurve, start: curveSamples[0],
+                        end: curveSamples[curveSamples.count - 1],
+                        vertices: curveSamples)
+
     }
 }

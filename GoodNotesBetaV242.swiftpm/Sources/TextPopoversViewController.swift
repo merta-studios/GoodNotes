@@ -5917,13 +5917,13 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         var title: String {
             switch self {
             case .root: return "Einstellungen"
-            case .documentEditing: return "Dokumentbearbeitung"
+            case .documentEditing: return "Editor"
             case .toolbar: return "Werkzeugleiste"
             case .lasso: return "Lasso"
-            case .stylus: return "Eingabestift"
+            case .stylus: return "Stift"
             case .stylusSensitivity: return "Empfindlichkeit"
             case .hoverPreview: return "Strichvorschau beim Hovern"
-            case .doubleTapAction: return "Doppeltippen"
+            case .doubleTapAction: return "Doppeltippen auf den Stift"
             case .squeezeAction: return "Zusammendrücken des Stifts"
             case .paletteQuickActions: return "Schnellaktionen anpassen"
             case .paletteTools: return "Werkzeuge anpassen"
@@ -6266,6 +6266,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     private let stylusHoverSectionContainer = UIView()
     private let stylusHoverSectionLabel = UILabel()
     private let stylusHoverPreviewCard = UIView()
+    private let stylusHoverHintLabel = UILabel()
     private let stylusHoverPreviewLabel = UILabel()
     private let stylusHoverPreviewSwitch = PencilSwitch(frame: .zero)
     // V199 (#7f): nav row into the structured sub-menu.
@@ -6330,6 +6331,10 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
     // Zusammendrücken Subpage
     private let squeezeScroll = BubbleScrollView()
     private var squeezeButtons: [(value: PencilActionOption, button: RoundedActionButton, divider: UIView?)] = []
+    // V242 (#4d): Kategorie-Überschriften + Halte-Optionen der Squeeze-Seite.
+    private let squeezeSingleHeaderLabel = UILabel()
+    private let squeezeHoldHeaderLabel = UILabel()
+    private var squeezeHoldButtons: [(value: PencilSqueezeHoldOption, button: RoundedActionButton, divider: UIView?)] = []
 
     // Werkzeugpalette Empty Subpages
     private let paletteQuickActionsScroll = BubbleScrollView()
@@ -6539,7 +6544,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
 
         // 1. Root page
         configureGroupedButton(rootDocEditButton,
-                               title: "Dokumentbearbeitung",
+                               title: "Editor",
                                showsArrow: true,
                                maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
         rootDocEditButton.addTarget(self, action: #selector(openDocumentEditing), for: .touchUpInside)
@@ -6549,7 +6554,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         rootScroll.addSubview(rootDivider1)
 
         configureGroupedButton(rootStylusButton,
-                               title: "Eingabestift",
+                               title: "Stift",
                                showsArrow: true,
                                maskedCorners: [])
         rootStylusButton.addTarget(self, action: #selector(openStylusPage), for: .touchUpInside)
@@ -7087,7 +7092,7 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         stylusScroll.addSubview(stylusDisconnectButton)
 
         // Section: Für alle Eingabestifte
-        stylusGeneralSectionLabel.text = "FÜR ALLE EINGABESTIFTE"
+        stylusGeneralSectionLabel.text = "FÜR ALLE STIFTE"
         stylusGeneralSectionLabel.font = AppTheme.futuraDemi(11.5)
         stylusGeneralSectionLabel.textColor = AppTheme.muted
         stylusScroll.addSubview(stylusGeneralSectionLabel)
@@ -7190,17 +7195,28 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         hoverLookCategoryLabel.text = "DARSTELLUNG"
 
         stylusHoverPreviewCard.layer.cornerRadius = 22
+        stylusHoverPreviewCard.layer.cornerCurve = .continuous
         stylusHoverPreviewCard.clipsToBounds = true
         hoverPreviewScroll.addSubview(stylusHoverPreviewCard)
 
+        // V242 (#4b): Verfügbarkeits-Hinweis — IMMER sichtbar unter dem
+        // Hauptschalter (wie eine Beschreibung der Option).
+        stylusHoverHintLabel.text = "Nur verfügbar bei einem gekoppelten Apple Pencil USB-C, 2. Generation oder Pro!"
+        stylusHoverHintLabel.font = AppTheme.futuraMedium(13)
+        stylusHoverHintLabel.textColor = AppTheme.muted
+        stylusHoverHintLabel.numberOfLines = 0
+        hoverPreviewScroll.addSubview(stylusHoverHintLabel)
+
         stylusHoverDelayCard.backgroundColor = AppTheme.modeRest
         stylusHoverDelayCard.layer.cornerRadius = 22
+        stylusHoverDelayCard.layer.cornerCurve = .continuous
         stylusHoverDelayCard.layer.cornerCurve = .continuous
         stylusHoverDelayCard.clipsToBounds = true
         hoverPreviewScroll.addSubview(stylusHoverDelayCard)
 
         stylusHoverLookCard.backgroundColor = AppTheme.modeRest
         stylusHoverLookCard.layer.cornerRadius = 22
+        stylusHoverLookCard.layer.cornerCurve = .continuous
         stylusHoverLookCard.layer.cornerCurve = .continuous
         stylusHoverLookCard.clipsToBounds = true
         hoverPreviewScroll.addSubview(stylusHoverLookCard)
@@ -7369,6 +7385,11 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         }
 
         // 5d. Zusammendrücken des Stifts Subpage (same 5 options)
+        // V242 (#4d): Kategorie über den bisherigen Optionen.
+        squeezeSingleHeaderLabel.text = "Einmaliges Zusammendrücken:"
+        squeezeSingleHeaderLabel.font = AppTheme.futuraDemi(11.5)
+        squeezeSingleHeaderLabel.textColor = AppTheme.muted
+        squeezeScroll.addSubview(squeezeSingleHeaderLabel)
         for (idx, item) in actionsAll.enumerated() {
             let btn = RoundedActionButton(frame: .zero)
             configureGroupedButton(btn,
@@ -7388,6 +7409,34 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
                 div = d
             }
             squeezeButtons.append((item, btn, div))
+        }
+
+        // V242 (#4d): Neue Kategorie UNTER den Optionen — Zusammendrücken und
+        // halten mit eigenen Optionen (lokale Tags 0...2).
+        squeezeHoldHeaderLabel.text = "Zusammendrücken und halten:"
+        squeezeHoldHeaderLabel.font = AppTheme.futuraDemi(11.5)
+        squeezeHoldHeaderLabel.textColor = AppTheme.muted
+        squeezeScroll.addSubview(squeezeHoldHeaderLabel)
+        let holdActionsAll = PencilSqueezeHoldOption.allCases
+        for (idx, item) in holdActionsAll.enumerated() {
+            let btn = RoundedActionButton(frame: .zero)
+            configureGroupedButton(btn,
+                                   title: item.title,
+                                   showsArrow: false,
+                                   maskedCorners: cornerMaskForRow(index: idx, count: holdActionsAll.count),
+                                   multiLine: true)
+            btn.tag = idx
+            btn.addTarget(self, action: #selector(squeezeHoldOptionTapped(_:)), for: .touchUpInside)
+            squeezeScroll.addSubview(btn)
+            var div: UIView?
+            if idx > 0 {
+                let d = UIView()
+                d.backgroundColor = AppTheme.border
+                d.isUserInteractionEnabled = false
+                squeezeScroll.addSubview(d)
+                div = d
+            }
+            squeezeHoldButtons.append((item, btn, div))
         }
 
         // 6. Werkzeugpalette „Werkzeuge anpassen“ page (mirrors Werkzeugleiste Einstellungen)
@@ -8226,10 +8275,12 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
             item.button.showsCheckmark = (item.value == store.stylusSensitivity)
         }
 
-        stylusHoverPreviewSwitch.isOn = store.pencilHoverToolPreviewEnabled
+        // V242 (#4b): Ohne gekoppelten Pencil bleibt das Menü ÖFFNABLE; der
+        // Schalter zeigt VISUELL "Aus" — gespeichert bleibt der echte Wert.
+        stylusHoverPreviewSwitch.isOn = connected ? store.pencilHoverToolPreviewEnabled : false
         stylusHoverPreviewSwitch.isEnabled = connected
-        stylusHoverSectionContainer.alpha = connected ? 1.0 : 0.42
-        stylusHoverSectionContainer.isUserInteractionEnabled = connected
+        stylusHoverSectionContainer.alpha = 1.0
+        stylusHoverSectionContainer.isUserInteractionEnabled = true
         // V198 (#7): sync delay slider + translucent toggle; dim when master switch is off.
         // V201 (#7): NEVER re-write the slider value while the user is dragging it — the
         // notification round-trip used to yank the knob back to the rounded step at every
@@ -8244,9 +8295,15 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
 
         stylusDoubleTapButton.setDetailValue(store.pencilDoubleTapAction.shortTitle)
         stylusDoubleTapSectionContainer.alpha = connected ? 1.0 : 0.42
-        stylusDoubleTapSectionContainer.isUserInteractionEnabled = connected
+        // V242 (#4c): Menü bleibt öffnbar; ohne Pencil sind alle Optionen
+        // transparent + deaktiviert und "Keine Aktion" ist VISUELL abgehakt.
+        stylusDoubleTapSectionContainer.isUserInteractionEnabled = true
         for item in doubleTapButtons {
-            item.button.showsCheckmark = (item.value == store.pencilDoubleTapAction)
+            item.button.showsCheckmark = connected
+                ? (item.value == store.pencilDoubleTapAction)
+                : (item.value == .none)
+            item.button.alpha = connected ? 1.0 : 0.42
+            item.button.isUserInteractionEnabled = connected
         }
 
         stylusSqueezeButton.setDetailValue(store.pencilProSqueezeAction.shortTitle)
@@ -8254,9 +8311,28 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         stylusShadowSwitch.isOn = store.pencilProShadowEnabled
         stylusSqueezeRotationSwitch.isOn = store.lassoPencilProRotationEnabled
         stylusProSectionContainer.alpha = connected ? 1.0 : 0.42
-        stylusProSectionContainer.isUserInteractionEnabled = connected
+        // V242 (#4d): Menü bleibt öffnbar; Karten-Schalter ohne Pencil
+        // deaktiviert, damit nichts versehentlich schreibt. Die Palette-
+        // Zeilen (Schnellaktionen/Werkzeuge anpassen) behalten ihr Verhalten.
+        stylusProSectionContainer.isUserInteractionEnabled = true
+        stylusShadowSwitch.isEnabled = connected
+        stylusHapticsSwitch.isEnabled = connected
+        stylusSqueezeRotationSwitch.isEnabled = connected
         for item in squeezeButtons {
-            item.button.showsCheckmark = (item.value == store.pencilProSqueezeAction)
+            item.button.showsCheckmark = connected
+                ? (item.value == store.pencilProSqueezeAction)
+                : (item.value == .none)
+            item.button.alpha = connected ? 1.0 : 0.42
+            item.button.isUserInteractionEnabled = connected
+        }
+        // V242 (#4d): Halte-Optionen — ohne Pencil transparent/deaktiviert und
+        // "Keine Aktion" VISUELL abgehakt (gespeicherter Wert bleibt unberührt).
+        for item in squeezeHoldButtons {
+            item.button.showsCheckmark = connected
+                ? (item.value == store.pencilProSqueezeHoldAction)
+                : (item.value == .none)
+            item.button.alpha = connected ? 1.0 : 0.42
+            item.button.isUserInteractionEnabled = connected
         }
         pullToAddSwitch.isOn = store.pullToAddPageEnabled
 
@@ -8730,6 +8806,10 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
                                                 width: switchW, height: switchH)
         hvY += switchRowH + 22
 
+        // V242 (#4b): Der Verfügbarkeits-Hinweis ist IMMER da.
+        stylusHoverHintLabel.frame = CGRect(x: pad + 12, y: hvY, width: listW - 24, height: 36)
+        hvY += 36 + 22
+
         hvHeader(hoverDelayCategoryLabel)
         // V200 (#9): value TOP LEFT (V199 had it centered below), no duplicate title row.
         let hoverDelayBlockH: CGFloat = 92
@@ -8761,8 +8841,21 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         }
         doubleTapScroll.contentSize = CGSize(width: w, height: max(h + 1, dtY + 24))
 
+        // V242 (#4d): Zwei Kategorien — einmaliges Zusammendrücken, dann Halten.
         var sqY: CGFloat = 20
+        let sqSingleHdrH = headerHeight(squeezeSingleHeaderLabel)
+        squeezeSingleHeaderLabel.frame = CGRect(x: pad + 12, y: sqY, width: headerMaxW, height: sqSingleHdrH)
+        sqY += sqSingleHdrH + 8
         for item in squeezeButtons {
+            item.button.setRestingFrame(CGRect(x: pad, y: sqY, width: listW, height: actionRowH))
+            item.divider?.frame = CGRect(x: pad, y: sqY - 0.5, width: listW, height: 0.6)
+            sqY += actionRowH
+        }
+        sqY += 22
+        let sqHoldHdrH = headerHeight(squeezeHoldHeaderLabel)
+        squeezeHoldHeaderLabel.frame = CGRect(x: pad + 12, y: sqY, width: headerMaxW, height: sqHoldHdrH)
+        sqY += sqHoldHdrH + 8
+        for item in squeezeHoldButtons {
             item.button.setRestingFrame(CGRect(x: pad, y: sqY, width: listW, height: actionRowH))
             item.divider?.frame = CGRect(x: pad, y: sqY - 0.5, width: listW, height: 0.6)
             sqY += actionRowH
@@ -9676,6 +9769,14 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         let all = PencilActionOption.allCases
         guard all.indices.contains(sender.tag) else { return }
         AppSettingsStore.shared.pencilProSqueezeAction = all[sender.tag]
+    }
+
+    /// V242 (#4d): Halte-Aktion („Zusammendrücken und halten“) setzen.
+    @objc private func squeezeHoldOptionTapped(_ sender: RoundedActionButton) {
+        onInteraction?(sender, sender.wasPressedByPencil)
+        let all = PencilSqueezeHoldOption.allCases
+        guard all.indices.contains(sender.tag) else { return }
+        AppSettingsStore.shared.pencilProSqueezeHoldAction = all[sender.tag]
     }
 
     @objc private func disconnectApplePencilTapped(_ sender: RoundedActionButton) {
