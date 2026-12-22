@@ -482,7 +482,27 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let autoSwitch = PencilSwitch()
     private let resetEraserButton = RoundedActionButton(frame: .zero)
     private let squeezeRing = EmptyRadialBar(frame: .zero)
-    private var squeezeArmed = false
+    // V242 (#4e–h): Squeeze-Hold-Zustandsmaschine — einmaliges Zusammendrücken
+    // (sofort bzw. beim Loslassen) vs. Zusammendrücken-und-Halten.
+    // Apple beschreibt Squeeze als schnelle, diskrete Geste; übliche
+    // Tap/Hold-Trennwerte in Apps liegen bei ~0,25–0,30 s. Die Halte-Schwelle
+    // von 0,45 s liegt bewusst über der langsamsten typischen Schnell-Geste,
+    // damit Halte-Aktionen nie versehentlich auslösen.
+    private let squeezeHoldThreshold: CFTimeInterval = 0.45
+    private enum SqueezeHoldMode { case movePage, useLasso }
+    private var squeezePressActive = false
+    private var squeezePressStartTime: CFTimeInterval = 0
+    private var squeezeHoverAtStart = false
+    private var squeezeSingleAction: PencilActionOption = .none
+    private var squeezeSingleDeferred = false
+    private var squeezePaletteShownThisPress = false
+    private var squeezeHoldTimer: Timer?
+    private var squeezeHoldMode: SqueezeHoldMode?
+    private var squeezeHoldPendingHover = false
+    private var squeezeHoldCancelledByTouch = false
+    private var squeezeMoveIconView: UIView?
+    private var squeezeMoveLastHoverPoint: CGPoint = .zero
+    private var squeezeLassoAnchor: CGPoint = .zero
     private let preparedPanel = AccessoryBubble(frame: .zero)
     private let preparedPanelTitle = UILabel()
     private let preparedPanelClose = GlassCloseButton(frame: .zero)
@@ -30079,6 +30099,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     milliseconds: (CACurrentMediaTime() - diagnosticStart) * 1000)
             }
         }
+        // V242 (#4e/4g): Berührung beendet eine laufende Halte-Aktion sofort.
+        if squeezePressActive { cancelSqueezeHoldByTouch() }
         stopSpring()
         // V106 (#5) / V112: Atomically retire any active page-switch bridge bitmap and restore
         // `pencilKitProjection.alpha = 1` as soon as the user touches the page.
@@ -31636,6 +31658,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             hoverOverlay.location = hoverLoc
             hoverOverlay.azimuth = recognizer.azimuthAngle(in: self)
             hoverOverlay.altitude = recognizer.altitudeAngle
+            // V242 (#4e/4g): Laufende Halte-Aktion live nachführen.
+            handleSqueezeHoldHover(at: hoverLoc)
             // The contextual quarter-ring is fixed where Squeeze opened it.
             if #available(iOS 17.5, *) {
                 currentNibRoll = recognizer.rollAngle
@@ -31705,7 +31729,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let modalOpen = hasActiveModalWindow
         let anyWindowOpen = modalOpen || penPanel != nil || openPopover != nil || preparedPanelKind != nil ||
             arrowheadBarPopover != nil
-        let suppressPreview = isReadOnlyMode || isSqueezeMoveDragging || suppressHoverUntilLift || anyWindowOpen || draggingFloating ||
+        let suppressPreview = isReadOnlyMode || isSqueezeMoveDragging || squeezeHoldMode != nil || suppressHoverUntilLift || anyWindowOpen || draggingFloating ||
             pencilOnAccessory || overControls || (shadowContact && activePencil == nil)
         // V97 (#16) & V100 (#12): Instant non-animated hover enlargement of Resize, Edit Points, "+", Rotation, and Table Resize controls.
         var newHoveredHandle: Int? = nil
@@ -32061,7 +32085,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             observedPencilRoll &&
             activeCapacitiveStylusTouch == nil &&
             (activePencil == nil || activePencil?.type == .pencil)
-        let showShadow = !suppressHoverUntilLift && AppSettingsStore.shared.pencilProShadowEnabled &&
+        let showShadow = squeezeHoldMode == nil && !suppressHoverUntilLift && AppSettingsStore.shared.pencilProShadowEnabled &&
             isApplePencilPro &&
             (hoverActive || activePencil != nil || shadowContact)
         if showShadow {
@@ -32898,13 +32922,237 @@ extension NotebookView: UIPencilInteractionDelegate {
         // per Z-Order über dem Fenster).
         guard !isReadOnlyMode, !hasActiveModalWindow else { return }
         AppSettingsStore.shared.recordApplePencilInputIfNeeded()
-        if squeeze.phase == .began { squeezeArmed = true }
-        else if squeeze.phase == .ended {
-            if squeezeArmed { squeezeArmed = false; return }
-        } else { return }
-        performPencilAction(AppSettingsStore.shared.pencilProSqueezeAction,
-                            hoverLocation: squeeze.hoverPose?.location)
+        // V242 (#4e–h): Zustandsmaschine für Einmal- vs. Halte-Aktion.
+        let store = AppSettingsStore.shared
+        switch squeeze.phase {
+        case .began:
+            squeezeHoldTimer?.invalidate()
+            squeezePressActive = true
+            squeezePressStartTime = CACurrentMediaTime()
+            squeezeHoldCancelledByTouch = false
+            squeezeHoldMode = nil
+            squeezeHoldPendingHover = false
+            squeezeSingleDeferred = false
+            squeezePaletteShownThisPress = false
+            let poseLocation = squeeze.hoverPose?.location
+            squeezeHoverAtStart = poseLocation != nil || (hoverActive && hasSeenPencilHover)
+            let single = store.pencilProSqueezeAction
+            squeezeSingleAction = single
+            let hold = store.pencilProSqueezeHoldAction
+            switch single {
+            case .none:
+                break // Nichts tun — die Halte-Aktion bleibt möglich.
+            case .showToolPalette:
+                // Palette wie bisher sofort einblenden (Toggle-Verhalten).
+                let wasOpen = !squeezeRing.isHidden
+                performPencilAction(.showToolPalette,
+                                    hoverLocation: poseLocation ?? (hasSeenPencilHover ? hoverOverlay.location : nil))
+                squeezePaletteShownThisPress = !wasOpen && !squeezeRing.isHidden
+            case .switchEraserAndLastTool, .switchLassoAndLastTool, .undo:
+                if hold != .none && squeezeHoverAtStart {
+                    // Hover beim Start: Wechsel/Undo erst beim Loslassen ausführen
+                    // (oder gar nicht, wenn gehalten wird) — siehe finishSqueezePress.
+                    squeezeSingleDeferred = true
+                } else {
+                    // Kein Hover beim Start: Halten greift nicht — sofort ausführen.
+                    performPencilAction(single, hoverLocation: poseLocation)
+                }
+            }
+            let holdMayRun = hold != .none &&
+                (single == .none || single == .showToolPalette || squeezeSingleDeferred)
+            if holdMayRun {
+                squeezeHoldTimer = Timer.scheduledTimer(withTimeInterval: squeezeHoldThreshold,
+                                                        repeats: false) { [weak self] _ in
+                    self?.activateSqueezeHoldIfReady()
+                }
+            }
+        case .ended:
+            squeezeHoldTimer?.invalidate()
+            squeezeHoldTimer = nil
+            squeezeHoldPendingHover = false
+            if squeezePressActive {
+                squeezePressActive = false
+                finishSqueezePress()
+            }
+        default:
+            break
+        }
     }
+
+    /// V242 (#4e–h): Halte-Aktion aktivieren (Timer oder Hover). Wartet ggf.
+    /// auf eine Hover-Position; die von diesem Druck geöffnete Palette
+    /// blendet dabei wieder aus (4f). War die Palette vorher schon offen,
+    /// bleibt sie unverändert.
+    private func activateSqueezeHoldIfReady() {
+        guard squeezePressActive, !squeezeHoldCancelledByTouch, squeezeHoldMode == nil else { return }
+        let hold = AppSettingsStore.shared.pencilProSqueezeHoldAction
+        guard hold != .none else { return }
+        guard hoverActive, hasSeenPencilHover else {
+            squeezeHoldPendingHover = true
+            return
+        }
+        squeezeHoldPendingHover = false
+        let point = hoverOverlay.location
+        if squeezePaletteShownThisPress {
+            hideSqueezeRing()
+            squeezePaletteShownThisPress = false
+        }
+        switch hold {
+        case .none:
+            break
+        case .movePage:
+            squeezeHoldMode = .movePage
+            squeezeMoveLastHoverPoint = point
+            isSqueezeMoveDragging = true
+            fingerScrollView.setContentOffset(fingerScrollView.contentOffset, animated: false)
+            showSqueezeMoveIcon(at: point)
+        case .useLasso:
+            squeezeHoldMode = .useLasso
+            squeezeLassoAnchor = point
+            lassoPoints = [point]
+            updateSelectionOverlay()
+        }
+    }
+
+    /// V242 (#4e–h): Loslassen auswerten — Halte-Aktion beenden oder die
+    /// aufgeschobene Einmal-Aktion (Wechsel/Undo) jetzt ausführen.
+    private func finishSqueezePress() {
+        if let mode = squeezeHoldMode {
+            squeezeHoldMode = nil
+            switch mode {
+            case .movePage:
+                isSqueezeMoveDragging = false
+                hideSqueezeMoveIcon()
+                if isZoomViewActive, zoomAreaGestureRect != nil {
+                    endZoomAreaGesture()
+                }
+                adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
+            case .useLasso:
+                finishSqueezeHoldLasso()
+            }
+            squeezeSingleDeferred = false
+            return
+        }
+        // Kurz gedrückt (< Schwelle) oder Halten durch Berührung abgebrochen:
+        // aufgeschobene Aktion nur im ersten Fall ausführen.
+        if squeezeSingleDeferred && !squeezeHoldCancelledByTouch {
+            performPencilAction(squeezeSingleAction,
+                                hoverLocation: hasSeenPencilHover ? hoverOverlay.location : nil)
+        }
+        squeezeSingleDeferred = false
+    }
+
+    /// V242 (#4g): Halte-Lasso beim Loslassen übernehmen — nur wenn die
+    /// Halte-Schwelle überschritten war und die Umrandung eine Auswahl ergibt;
+    /// sonst bleibt alles unverändert.
+    private func finishSqueezeHoldLasso() {
+        let points = lassoPoints
+        let elapsed = CACurrentMediaTime() - squeezePressStartTime
+        guard elapsed >= squeezeHoldThreshold, points.count >= 2, let last = points.last else {
+            lassoPoints.removeAll()
+            updateSelectionOverlay()
+            return
+        }
+        if lassoMode == .rectangle {
+            lassoPoints = [points[0]]
+        } else {
+            lassoPoints = points
+        }
+        finishLasso(at: last)
+        guard !selectedIDs.isEmpty else { return }
+        let acceptedIDs = selectedIDs
+        select(.lasso, pencilGesture: true)
+        selectedIDs = acceptedIDs
+        updateSelectionOverlay()
+    }
+
+    /// V242 (#4e/4g): Bildschirm-Berührung während des Haltens bricht die
+    /// Halte-Aktion sofort ab — alles Normale läuft weiter (Zeichnen etc.).
+    private func cancelSqueezeHoldByTouch() {
+        guard squeezePressActive else { return }
+        squeezeHoldCancelledByTouch = true
+        squeezeHoldTimer?.invalidate()
+        squeezeHoldTimer = nil
+        squeezeHoldPendingHover = false
+        if squeezeHoldMode == .useLasso {
+            lassoPoints.removeAll()
+            updateSelectionOverlay()
+        }
+        if squeezeHoldMode == .movePage {
+            isSqueezeMoveDragging = false
+            if isZoomViewActive, zoomAreaGestureRect != nil {
+                endZoomAreaGesture()
+            }
+            adoptFingerScrollViewState(fingerScrollView, allowsHighResolutionRefresh: true)
+        }
+        squeezeHoldMode = nil
+        hideSqueezeMoveIcon()
+    }
+
+    /// V242 (#4e/4g/4i): Live-Nachführung der Halte-Aktion bei Hover-Bewegung.
+    private func handleSqueezeHoldHover(at point: CGPoint) {
+        if squeezeHoldPendingHover {
+            activateSqueezeHoldIfReady()
+            return
+        }
+        guard squeezePressActive, let mode = squeezeHoldMode, !squeezeHoldCancelledByTouch else { return }
+        switch mode {
+        case .movePage:
+            let delta = CGPoint(x: point.x - squeezeMoveLastHoverPoint.x,
+                                y: point.y - squeezeMoveLastHoverPoint.y)
+            squeezeMoveLastHoverPoint = point
+            moveSqueezeMoveIcon(to: point)
+            panCanvasForSqueezeMove(delta: delta)
+        case .useLasso:
+            if lassoMode == .rectangle {
+                lassoPoints = [squeezeLassoAnchor,
+                               CGPoint(x: point.x, y: squeezeLassoAnchor.y),
+                               point,
+                               CGPoint(x: squeezeLassoAnchor.x, y: point.y),
+                               squeezeLassoAnchor]
+            } else if let last = lassoPoints.last,
+                      hypot(point.x - last.x, point.y - last.y) >= 2 {
+                lassoPoints.append(point)
+            }
+            updateSelectionOverlay()
+        }
+    }
+
+    /// V242 (#4e): Verschieben-Icon an der Hover-Position (wie von der
+    /// Schnell-Aktionen-Blitz-Bar) — ersetzt den Schatten beim Halten.
+    private func showSqueezeMoveIcon(at point: CGPoint) {
+        hideSqueezeMoveIcon()
+        let icon = UIView(frame: CGRect(x: point.x - 26, y: point.y - 26, width: 52, height: 52))
+        icon.backgroundColor = UIColor.white.withAlphaComponent(0.92)
+        icon.layer.cornerRadius = 26
+        icon.layer.cornerCurve = .continuous
+        icon.layer.borderWidth = 0.75
+        icon.layer.borderColor = UIColor.black.withAlphaComponent(0.18).cgColor
+        icon.layer.shadowColor = UIColor.black.cgColor
+        icon.layer.shadowOpacity = 0.18
+        icon.layer.shadowRadius = 6
+        icon.layer.shadowOffset = CGSize(width: 0, height: 2)
+        let glyph = UIImageView(image: BlattwerkArtwork.image("B03Move", selected: true,
+                                                              traits: traitCollection))
+        glyph.contentMode = .scaleAspectFit
+        glyph.frame = CGRect(x: 11, y: 11, width: 30, height: 30)
+        icon.addSubview(glyph)
+        icon.isUserInteractionEnabled = false
+        addSubview(icon)
+        bringSubviewToFront(icon)
+        bringSubviewToFront(hoverOverlay)
+        squeezeMoveIconView = icon
+    }
+
+    private func moveSqueezeMoveIcon(to point: CGPoint) {
+        squeezeMoveIconView?.center = point
+    }
+
+    private func hideSqueezeMoveIcon() {
+        squeezeMoveIconView?.removeFromSuperview()
+        squeezeMoveIconView = nil
+    }
+
     @available(iOS 17.5, *)
     func pencilInteraction(_ interaction: UIPencilInteraction,
                            didReceiveTap tap: UIPencilInteraction.Tap) {
