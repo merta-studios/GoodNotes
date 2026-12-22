@@ -79,14 +79,9 @@ assert "shape.end = snappedLineEnd(from: template.start," in view
 assert "if let anchor {" in view
 assert "if tool == .fineliner { reportSnap(strokeStartSnap) }" not in view
 assert "counts.contains(where: { $0 < minimumSupport })" in fit
-# V242 (#3d): The unified segmentation pipeline replaces the old chord/V
-# heuristics — corner detection, per-span straight/Bezier classification,
-# two-Bezier splits, and the winding/approach closure gates are the contracts.
-assert "private static func cornerIndices(_ u: [CGPoint]) -> [Int]" in fit
-assert "private static func classifySpan(" in fit
-assert "if depth < 2 {" in fit
-assert "abs(windingAngle) >= 4.4" in fit
-assert "strokeApproachesStart(structurePoints" in fit
+assert "sharpSingleCorner" in fit
+assert "lineError < max(3 / pageWidth, size * 0.06)" in fit
+assert "maxLineError < max(6 / pageWidth, size * 0.12)" in fit
 assert "recordCompletedGesture(suppressFinalLineResnap: wasDrawAndHoldStroke)" in view  # V198 (#4b)
 assert "if undoStack.count > 30" in view and "if redoStack.count > 30" in view
 assert "historyWidth = 2 * barHeight" in view
