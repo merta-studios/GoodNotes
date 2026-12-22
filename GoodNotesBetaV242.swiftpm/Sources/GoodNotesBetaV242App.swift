@@ -481,6 +481,10 @@ private final class NotebookHostViewController: UIViewController, UIGestureRecog
         let wasHidden = pencilShadowOverlay.isHidden
         let wasAlpha = pencilShadowOverlay.alpha
         pencilShadowOverlay.isHidden = true
+        // Die schwebende Live-Vorschau (45 %) nicht mitproben — sie würde helle
+        // Flächen dunkler (Strich) oder umgekehrt verfälschen.
+        let previewWasHidden = livePreviewViews.map { $0.isHidden }
+        livePreviewViews.forEach { $0.isHidden = true }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 0.25
         format.opaque = true
@@ -495,6 +499,7 @@ private final class NotebookHostViewController: UIViewController, UIGestureRecog
         }
         pencilShadowOverlay.isHidden = wasHidden
         pencilShadowOverlay.alpha = wasAlpha
+        for (view, hidden) in zip(livePreviewViews, previewWasHidden) { view.isHidden = hidden }
         guard let cgImage = image.cgImage, let dataProvider = cgImage.dataProvider,
               let cfData = dataProvider.data else { return 1 }
         let length = CFDataGetLength(cfData)
