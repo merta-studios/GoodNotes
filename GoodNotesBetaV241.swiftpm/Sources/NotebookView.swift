@@ -1211,9 +1211,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let selectionBar = SelectionActionBar(frame: .zero)
     /// V228 (#2): Pulsierende Suchtreffer-Markierung auf der Zeichenfläche.
     private let searchHitPulseView = UIView()
-    private let searchHitPulseBox = UIView()
+    /// V242 (#1): Eine Puls-Box pro Vorkommens-Stelle des gewählten Treffers.
+    private var searchHitPulseBoxes: [UIView] = []
     private var searchHitPulsePageIndex: Int?
-    private var searchHitPulseRectNorm: CGRect?
+    private var searchHitPulseRectsNorm: [CGRect] = []
     /// V232 (#1): Puls-Zustand bleibt beim Schließen der Suche erhalten, wird
     /// nur ausgeblendet (suspendiert) und beim erneuten Öffnen wieder gezeigt.
     private var searchHitPulseSuspended = false
@@ -3142,6 +3143,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         hoverOverlay.isUserInteractionEnabled = false
         hoverOverlay.backgroundColor = .clear
         hoverOverlay.alpha = 0
+        // V242 (#2): Adaptive Schattenfarbe über Helligkeitsproben des Hintergrunds.
+        hoverOverlay.backgroundLuminanceProvider = { [weak self] rect in
+            self?.hoverShadowBackgroundLuminance(in: rect) ?? 1
+        }
         addSubview(hoverOverlay) // Above both bars, including their outward corners.
         hoverOverlay.layer.zPosition = 1001
         laserOverlay.backgroundColor = .clear
@@ -3500,13 +3505,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V228 (#2): Suchtreffer-Puls (Container folgt der Seitenlage, Box pulsiert).
         searchHitPulseView.isHidden = true
         searchHitPulseView.isUserInteractionEnabled = false
-        searchHitPulseBox.isUserInteractionEnabled = false
-        searchHitPulseBox.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.20)
-        searchHitPulseBox.layer.borderColor = AppTheme.penSelection.cgColor
-        searchHitPulseBox.layer.borderWidth = 2.5
-        searchHitPulseBox.layer.cornerRadius = 6
-        searchHitPulseBox.layer.cornerCurve = .continuous
-        searchHitPulseView.addSubview(searchHitPulseBox)
         insertSubview(searchHitPulseView, belowSubview: selectionOverlay)
         selectionBar.isHidden = true
         selectionBar.onAction = { [weak self] action in self?.performSelectionAction(action) }
@@ -5256,12 +5254,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
         // V228 (#2): Suchtreffer — Seite wechseln, Treffer mittig zeigen + pulsieren.
-        pagesSidebar.onSelectSearchHit = { [weak self] index, rect in
+        pagesSidebar.onSelectSearchHit = { [weak self] index, rects in
             guard let self else { return }
             if self.sidebarPresentedAsSheet || self.sidebarPresentedAsWindow {
                 self.setSidebarOpen(false, animated: true)
             }
-            self.focusSearchHit(pageIndex: index, visionRect: rect)
+            self.focusSearchHit(pageIndex: index, visionRects: rects)
             if self.isZoomViewActive {
                 self.syncZoomOverviewOverlay()
                 self.syncZoomAreaProjection(forceCommitted: true, allowsHighResolutionRefresh: true)
@@ -21336,8 +21334,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// V228 (#2): Suchtreffer anspringen — Seite wechseln (ohne Seiten-Zentrierung),
     /// den Treffer MITTIG in die Zeichenfläche rücken und ihn dort pulsieren lassen.
     /// `visionRect` ist Vision-normalisiert (0...1, Ursprung unten-links).
-    private func focusSearchHit(pageIndex: Int, visionRect: CGRect) {
-        guard pages.indices.contains(pageIndex), pageSize.width > 0, canvasRect.height > 0 else { return }
+    private func focusSearchHit(pageIndex: Int, visionRects: [CGRect]) {
+        guard let visionRect = visionRects.first,
+              pages.indices.contains(pageIndex), pageSize.width > 0, canvasRect.height > 0 else { return }
         switchActivePage(to: pageIndex, scrollToVisible: false)
         if ownedNavigationActive || ownedMotionLink != nil {
             stopOwnedMotion()
@@ -21363,32 +21362,40 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         fingerScrollView.contentInset = insets
         syncingFingerScrollView = false
         startCanvasOffsetAnimation(from: fromOffset, to: target, duration: 0.34)
-        showSearchHitPulse(pageIndex: pageIndex, visionRect: visionRect)
+        showSearchHitPulse(pageIndex: pageIndex, visionRects: visionRects)
     }
 
     /// V228 (#2): Treffer grün pulsieren lassen (atmet ~3 s, blendet dann aus).
-    private func showSearchHitPulse(pageIndex: Int, visionRect: CGRect) {
+    private func showSearchHitPulse(pageIndex: Int, visionRects: [CGRect]) {
+        guard !visionRects.isEmpty else { return }
         searchHitPulseGeneration &+= 1
         let generation = searchHitPulseGeneration
         searchHitPulsePageIndex = pageIndex
-        searchHitPulseRectNorm = visionRect
+        searchHitPulseRectsNorm = visionRects
         searchHitPulseSuspended = false
+        ensureSearchHitPulseBoxes(count: visionRects.count)
         searchHitPulseView.layer.removeAllAnimations()
         searchHitPulseView.alpha = 1
         searchHitPulseView.isHidden = false
         syncSearchHitPulseFrame()
-        searchHitPulseBox.layer.removeAllAnimations()
+        for box in searchHitPulseBoxes {
+            box.layer.removeAllAnimations()
+        }
         // V229 (#2): Der Rahmen darf seine GRÖSSE NIE verändern (der
         // V228-Transform-Scale 1.1/1.22 + gleichzeitiges Frame-Setzen beim
         // Pan/Zoom verzerrte die Box). Pulsiert werden nur Deckkraft und
         // Rahmenstärke — der Frame folgt exakt der Trefferposition.
-        searchHitPulseBox.transform = .identity
-        searchHitPulseBox.alpha = 1
-        searchHitPulseBox.layer.borderWidth = 2.5
+        for box in searchHitPulseBoxes {
+            box.transform = .identity
+            box.alpha = 1
+            box.layer.borderWidth = 2.5
+        }
         UIView.animate(withDuration: 0.55, delay: 0,
                        options: [.autoreverse, .repeat, .allowUserInteraction]) {
-            self.searchHitPulseBox.alpha = 0.5
-            self.searchHitPulseBox.layer.borderWidth = 4
+            for box in self.searchHitPulseBoxes where !box.isHidden {
+                box.alpha = 0.5
+                box.layer.borderWidth = 4
+            }
         }
         // V230 (#2): KEIN automatisches Ausblenden mehr nach 3,4 s — die
         // Markierung bleibt stehen (atmend), bis ein neuer Treffer, ein
@@ -21403,16 +21410,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         guard generation == searchHitPulseGeneration else { return }
         searchHitPulseHideWork = nil
         searchHitPulsePageIndex = nil
-        searchHitPulseRectNorm = nil
-        searchHitPulseBox.layer.removeAllAnimations()
+        searchHitPulseRectsNorm = []
+        for box in searchHitPulseBoxes {
+            box.layer.removeAllAnimations()
+        }
         UIView.animate(withDuration: 0.35, delay: 0,
                        options: [.allowUserInteraction]) {
             self.searchHitPulseView.alpha = 0
         } completion: { [weak self] _ in
             guard let self, generation == self.searchHitPulseGeneration else { return }
-            self.searchHitPulseBox.transform = .identity
-            self.searchHitPulseBox.alpha = 1
-            self.searchHitPulseBox.layer.borderWidth = 2.5
+            for box in self.searchHitPulseBoxes {
+                box.transform = .identity
+                box.alpha = 1
+                box.layer.borderWidth = 2.5
+            }
             self.searchHitPulseView.alpha = 1
             self.searchHitPulseView.isHidden = true
         }
@@ -21424,12 +21435,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         searchHitPulseHideWork?.cancel()
         searchHitPulseHideWork = nil
         searchHitPulsePageIndex = nil
-        searchHitPulseRectNorm = nil
+        searchHitPulseRectsNorm = []
         searchHitPulseSuspended = false
-        searchHitPulseBox.layer.removeAllAnimations()
-        searchHitPulseBox.transform = .identity
-        searchHitPulseBox.alpha = 1
-        searchHitPulseBox.layer.borderWidth = 2.5
+        for box in searchHitPulseBoxes {
+            box.layer.removeAllAnimations()
+            box.transform = .identity
+            box.alpha = 1
+            box.layer.borderWidth = 2.5
+        }
         searchHitPulseView.layer.removeAllAnimations()
         searchHitPulseView.alpha = 1
         searchHitPulseView.isHidden = true
@@ -21437,8 +21450,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     /// V228 (#2): Treffer-Markierung an die aktuelle Seitenlage anpassen
     /// (Pan/Zoom verfolgen; bei anderer Seite oder offenem Modal-Fenster ausblenden).
+    /// V242 (#1): Pool-Boxen bereitstellen — eine pro Vorkommens-Stelle.
+    private func ensureSearchHitPulseBoxes(count: Int) {
+        while searchHitPulseBoxes.count < count {
+            let box = UIView()
+            box.isUserInteractionEnabled = false
+            box.backgroundColor = AppTheme.penSelection.withAlphaComponent(0.20)
+            box.layer.borderColor = AppTheme.penSelection.cgColor
+            box.layer.borderWidth = 2.5
+            box.layer.cornerRadius = 6
+            box.layer.cornerCurve = .continuous
+            searchHitPulseView.addSubview(box)
+            searchHitPulseBoxes.append(box)
+        }
+    }
+
     private func syncSearchHitPulseFrame() {
-        guard let pageIndex = searchHitPulsePageIndex, let norm = searchHitPulseRectNorm,
+        guard let pageIndex = searchHitPulsePageIndex, !searchHitPulseRectsNorm.isEmpty,
               !searchHitPulseSuspended,
               pageIndex == activePageIndex, activeModalOverlay == nil else {
             if !searchHitPulseView.isHidden { searchHitPulseView.isHidden = true }
@@ -21450,13 +21478,29 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Der Guard oben stellt sicher, dass `pageIndex == activePageIndex`.
         let page = presentationAwarePageFrame()
         // Vision-Norm (unten-links) → Bildschirm (oben-links), mit etwas Luft.
-        let rect = CGRect(x: page.minX + norm.minX * page.width,
-                          y: page.minY + (1 - norm.maxY) * page.height,
-                          width: norm.width * page.width,
-                          height: norm.height * page.height)
-            .insetBy(dx: -5, dy: -3)
-        searchHitPulseView.frame = rect
-        searchHitPulseBox.frame = searchHitPulseView.bounds
+        // V242 (#1): Jede Vorkommens-Stelle einzeln markieren — der Container
+        // spannt die Vereinigung, die Pool-Boxen sitzen exakt auf ihren Stellen.
+        var unionRect = CGRect.null
+        var screenRects: [CGRect] = []
+        screenRects.reserveCapacity(searchHitPulseRectsNorm.count)
+        for norm in searchHitPulseRectsNorm {
+            let rect = CGRect(x: page.minX + norm.minX * page.width,
+                              y: page.minY + (1 - norm.maxY) * page.height,
+                              width: norm.width * page.width,
+                              height: norm.height * page.height)
+                .insetBy(dx: -5, dy: -3)
+            screenRects.append(rect)
+            unionRect = unionRect.isNull ? rect : unionRect.union(rect)
+        }
+        searchHitPulseView.frame = unionRect
+        for (index, box) in searchHitPulseBoxes.enumerated() {
+            if screenRects.indices.contains(index) {
+                box.frame = screenRects[index].offsetBy(dx: -unionRect.minX, dy: -unionRect.minY)
+                box.isHidden = false
+            } else {
+                box.isHidden = true
+            }
+        }
         if searchHitPulseView.isHidden { searchHitPulseView.isHidden = false }
     }
 
@@ -31447,6 +31491,60 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         updateSelectionOverlay()
     }
 
+    /// V242 (#2): Mittlere Helligkeit (0...1) des sichtbaren Hintergrunds in
+    /// einem Rechteck (eigene Koordinaten) für die adaptive Pencil-Schattenfarbe.
+    /// Das Hover-Overlay wird für die Probe kurz ausgeblendet (synchron, ohne
+    /// dass ein Frame dazwischen gerendert wird).
+    private func hoverShadowBackgroundLuminance(in rect: CGRect) -> CGFloat {
+        let sampleRect = rect.intersection(bounds)
+        guard sampleRect.width > 8, sampleRect.height > 8 else { return 1 }
+        let wasHidden = hoverOverlay.isHidden
+        let wasAlpha = hoverOverlay.alpha
+        hoverOverlay.isHidden = true
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 0.25
+        format.opaque = true
+        let size = CGSize(width: max(8, sampleRect.width * 0.25),
+                          height: max(8, sampleRect.height * 0.25))
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let image = renderer.image { _ in
+            if let ctx = UIGraphicsGetCurrentContext() {
+                ctx.translateBy(x: -sampleRect.minX, y: -sampleRect.minY)
+            }
+            drawHierarchy(in: bounds, afterScreenUpdates: false)
+        }
+        hoverOverlay.isHidden = wasHidden
+        hoverOverlay.alpha = wasAlpha
+        guard let cgImage = image.cgImage, let dataProvider = cgImage.dataProvider,
+              let cfData = dataProvider.data else { return 1 }
+        let length = CFDataGetLength(cfData)
+        guard length > 0, cgImage.bitsPerPixel == 32 else { return 1 }
+        var bytes = [UInt8](repeating: 0, count: length)
+        CFDataGetBytes(cfData, CFRange(location: 0, length: length), &bytes)
+        let width = cgImage.width, height = cgImage.height
+        let stride = cgImage.bytesPerRow
+        var total: CGFloat = 0
+        var count = 0
+        var y = 0
+        while y < height {
+            let rowStart = y * stride
+            var x = 0
+            while x < width {
+                let i = rowStart + x * 4
+                if i + 2 < length {
+                    let r = CGFloat(bytes[i]) / 255
+                    let g = CGFloat(bytes[i + 1]) / 255
+                    let b = CGFloat(bytes[i + 2]) / 255
+                    total += 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    count += 1
+                }
+                x += 2
+            }
+            y += 2
+        }
+        return count > 0 ? total / CGFloat(count) : 1
+    }
+
     @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
         hoverExpiry?.invalidate()
         switch recognizer.state {
@@ -33351,6 +33449,15 @@ final class PencilHoverOverlay: UIView {
     private let shadowSpriteLayer = CALayer()
     private var renderedTilt: CGFloat = -1
     private var renderedScale: CGFloat = 0
+    /// V242 (#2): Helligkeits-Probe des Hintergrunds (liefert 0...1); dunkler
+    /// Hintergrund ⇒ weißer Schatten statt schwarzem.
+    var backgroundLuminanceProvider: ((CGRect) -> CGFloat)?
+    private var isLightShadow = false
+    private var renderedLightShadow = false
+    private var lastShadowSampleLocation: CGPoint = .zero
+    private var lastShadowSampleTime: CFTimeInterval = 0
+    private var isSamplingShadowBackground = false
+    private var currentSpriteSize: CGSize = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -33390,17 +33497,41 @@ final class PencilHoverOverlay: UIView {
         }
         let scale = window?.screen.scale ?? UIScreen.main.scale
         let tilt = pow(max(0, min(1, 1 - altitude / (.pi / 2))), 1.5)
+        // V242 (#2): Adaptive Schattenfarbe — liegt der größte Teil des
+        // Schattens auf dunkleren Farben, wird er vorübergehend WEISS.
+        // Die Helligkeitsprobe ist stark gedrosselt (Bewegung oder Zeit),
+        // damit das Hovern flüssig bleibt.
+        if !isSamplingShadowBackground, let provider = backgroundLuminanceProvider {
+            let now = CACurrentMediaTime()
+            let moved = hypot(location.x - lastShadowSampleLocation.x,
+                              location.y - lastShadowSampleLocation.y)
+            if shadowSpriteLayer.contents == nil || moved > 28 || now - lastShadowSampleTime > 0.4 {
+                lastShadowSampleLocation = location
+                lastShadowSampleTime = now
+                let spriteLength = max(80, currentSpriteSize.width)
+                let forwardX = cos(azimuth), forwardY = sin(azimuth)
+                let center = CGPoint(x: location.x + forwardX * spriteLength * 0.32,
+                                     y: location.y + forwardY * spriteLength * 0.32)
+                let rect = CGRect(x: center.x - spriteLength * 0.36, y: center.y - 45,
+                                  width: spriteLength * 0.72, height: 90)
+                isSamplingShadowBackground = true
+                let luminance = provider(rect)
+                isSamplingShadowBackground = false
+                isLightShadow = luminance < 0.42
+            }
+        }
         if shadowSpriteLayer.contents == nil ||
             abs(tilt - renderedTilt) > 0.02 ||
-            abs(scale - renderedScale) > 0.01 {
-            rebuildShadowSprite(tilt: tilt, screenScale: scale)
+            abs(scale - renderedScale) > 0.01 ||
+            isLightShadow != renderedLightShadow {
+            rebuildShadowSprite(tilt: tilt, screenScale: scale, light: isLightShadow)
         }
         shadowSpriteLayer.isHidden = false
         shadowSpriteLayer.position = location
         shadowSpriteLayer.setAffineTransform(CGAffineTransform(rotationAngle: azimuth))
     }
 
-    private func rebuildShadowSprite(tilt: CGFloat, screenScale: CGFloat) {
+    private func rebuildShadowSprite(tilt: CGFloat, screenScale: CGFloat, light: Bool) {
         // 2.25× the previous silhouette. Upright => short visible shaft;
         // shallow shading => a long projected shaft and correspondingly long fade.
         let scale: CGFloat = 2.25
@@ -33460,9 +33591,11 @@ final class PencilHoverOverlay: UIView {
             // At a vertical angle the body vanishes quickly; when shading the
             // gradient covers almost the entire, much longer body.
             let fadeEnd = length * (0.65 + 0.35 * tilt) // The longer tip stays visible upright.
-            let colors = [UIColor.black.withAlphaComponent(0.16).cgColor,
-                          UIColor.black.withAlphaComponent(0.12).cgColor,
-                          UIColor.black.withAlphaComponent(0).cgColor] as CFArray
+            // V242 (#2): Weißer Schatten auf dunklem Hintergrund, schwarzer sonst.
+            let shadowColor: UIColor = light ? .white : .black
+            let colors = [shadowColor.withAlphaComponent(0.16).cgColor,
+                          shadowColor.withAlphaComponent(0.12).cgColor,
+                          shadowColor.withAlphaComponent(0).cgColor] as CFArray
             if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
                                          colors: colors, locations: [0, 0.24, 1]) {
                 ctx.drawLinearGradient(gradient, start: p(0, 0), end: p(fadeEnd, 0), options: [])
@@ -33471,6 +33604,8 @@ final class PencilHoverOverlay: UIView {
         }
         renderedTilt = tilt
         renderedScale = screenScale
+        renderedLightShadow = light
+        currentSpriteSize = CGSize(width: spriteWidth, height: spriteHeight)
         shadowSpriteLayer.contentsScale = screenScale
         shadowSpriteLayer.bounds = CGRect(x: 0, y: 0, width: spriteWidth, height: spriteHeight)
         shadowSpriteLayer.anchorPoint = CGPoint(x: originPadX / spriteWidth, y: 0.5)
