@@ -940,7 +940,6 @@ enum ShapeRecognition {
                      rawEndDist <= maxCloseDist &&
                      closureDist <= maxCloseDist &&
                      approachesStart && abs(windingAngle) >= 4.4
-        let tolerance = max(2.5 / pageWidth, size * 0.018)
         if closed {
             // V100 (#2): Scale-invariant physical geometry classifier:
             // compares Solidity (convexity), Triangle fit, Custom N-gon fit,

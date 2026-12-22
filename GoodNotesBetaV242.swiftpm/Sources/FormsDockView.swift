@@ -906,12 +906,12 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
         // 1. Pattern cards (V242 #3c: vier Typen inkl. "Ohne")
         patternRow.frame = CGRect(x: 12, y: 3, width: w - 24, height: 82)
         // 2. Stärke + Abrundung NEBENEINANDER (V242 #3c) — kein An/Aus-Schalter.
-        let colGap: CGFloat = 16
-        let colW = (w - 40 - colGap) / 2
+        let sliderColGap: CGFloat = 16
+        let colW = (w - 40 - sliderColGap) / 2
         thicknessLabel.frame = CGRect(x: 20, y: 94, width: colW, height: 24)
         thicknessSlider.frame = CGRect(x: 18, y: 120, width: colW + 4, height: 84)
-        roundedSliderLabel.frame = CGRect(x: 20 + colW + colGap + 2, y: 94, width: colW, height: 24)
-        roundedSlider.frame = CGRect(x: 18 + colW + colGap + 2, y: 120, width: colW + 4, height: 84)
+        roundedSliderLabel.frame = CGRect(x: 20 + colW + sliderColGap + 2, y: 94, width: colW, height: 24)
+        roundedSlider.frame = CGRect(x: 18 + colW + sliderColGap + 2, y: 120, width: colW + 4, height: 84)
         // 3. Category "Pfeilspitzen"
         arrowsDivider.frame = CGRect(x: 16, y: 216, width: w - 32, height: 1)
         arrowsHeading.frame = CGRect(x: 20, y: 225, width: w - 40, height: 18)
@@ -1002,7 +1002,7 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
                 let angle = CGFloat(i) * .pi / 4 + .pi / 8
                 let point = CGPoint(x: center.x + cos(angle) * radius,
                                     y: center.y + sin(angle) * radius)
-                if i == 0 { path.move(to: point) } else { path.line(to: point) }
+                if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
             }
             path.close()
             (selected ? UIColor.white : UIColor.systemRed).setFill()

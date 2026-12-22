@@ -309,7 +309,7 @@ final class SelectionStrokeSettingsViewController: UIViewController, BubbleHoste
                 let angle = CGFloat(i) * .pi / 4 + .pi / 8
                 let point = CGPoint(x: center.x + cos(angle) * radius,
                                     y: center.y + sin(angle) * radius)
-                if i == 0 { path.move(to: point) } else { path.line(to: point) }
+                if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
             }
             path.close()
             (selected ? UIColor.white : UIColor.systemRed).setFill()
