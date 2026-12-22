@@ -907,11 +907,11 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
         patternRow.frame = CGRect(x: 12, y: 3, width: w - 24, height: 82)
         // 2. Stärke + Abrundung NEBENEINANDER (V242 #3c) — kein An/Aus-Schalter.
         let sliderColGap: CGFloat = 16
-        let colW = (w - 40 - sliderColGap) / 2
-        thicknessLabel.frame = CGRect(x: 20, y: 94, width: colW, height: 24)
-        thicknessSlider.frame = CGRect(x: 18, y: 120, width: colW + 4, height: 84)
-        roundedSliderLabel.frame = CGRect(x: 20 + colW + sliderColGap + 2, y: 94, width: colW, height: 24)
-        roundedSlider.frame = CGRect(x: 18 + colW + sliderColGap + 2, y: 120, width: colW + 4, height: 84)
+        let sliderColW = (w - 40 - sliderColGap) / 2
+        thicknessLabel.frame = CGRect(x: 20, y: 94, width: sliderColW, height: 24)
+        thicknessSlider.frame = CGRect(x: 18, y: 120, width: sliderColW + 4, height: 84)
+        roundedSliderLabel.frame = CGRect(x: 20 + sliderColW + sliderColGap + 2, y: 94, width: sliderColW, height: 24)
+        roundedSlider.frame = CGRect(x: 18 + sliderColW + sliderColGap + 2, y: 120, width: sliderColW + 4, height: 84)
         // 3. Category "Pfeilspitzen"
         arrowsDivider.frame = CGRect(x: 16, y: 216, width: w - 32, height: 1)
         arrowsHeading.frame = CGRect(x: 20, y: 225, width: w - 40, height: 18)
