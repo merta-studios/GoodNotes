@@ -1739,6 +1739,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // Geisterstrich verdoppelt die Deckkraft an der Schreibposition
         // („zweiter Textmarker“).
         if ghost.tool == .highlighter || ghost.tool == .tape { return }
+        // V242 (#3a): Beim Formen-Zeichnen rechnet die Vorschau-Erkennung die
+        // Predicted-Samples bereits ein — ein separater Geistertupfer würde
+        // die durchgehende Linie wieder punktieren.
+        if ghost.tool == .drawShape && previewShape != nil { return }
         renderInk(ghost, in: ctx, frame: frame, preview: false, opacity: 0.55,
                   stage: .predictedGhost)
     }
@@ -26048,21 +26052,20 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if let preview = formsPreviewStroke {
                 liveItems.append((stroke: preview, alpha: 1.0, cacheAsPrimary: false))
             }
-            // V157 (P7): BOTH lines are ALWAYS visible while drawing — the raw
-            // stroke under the pencil (28 %) and the recognized shape preview
-            // on top (45 %, slightly stronger). The old V116 behaviour hid the
-            // raw stroke as soon as a shape was recognized; the user
-            // explicitly rejected the resulting "es ist nur eine Linie da".
-            // The CG and tile paths below use the same 28/45 pairing.
-            var rawStroke = stroke
-            if !predictedGhostSamples.isEmpty && rawStroke.shape == nil {
-                rawStroke.samples.append(contentsOf: predictedGhostSamples)
-            }
-            liveItems.append((stroke: rawStroke, alpha: 0.28, cacheAsPrimary: false))
+            // V242 (#3a): INTENTIONALLY replaces the V157 28/45 stacking — the
+            // user now requires ONE continuous transparent line while drawing
+            // (the stacked raw+preview+ghost showed dots of differing alpha).
+            // The preview already includes the predicted tip samples.
             if let shape = previewShape {
                 var shaped = stroke
                 shaped.setShape(shape)
                 liveItems.append((stroke: shaped, alpha: 0.45, cacheAsPrimary: false))
+            } else {
+                var rawStroke = stroke
+                if !predictedGhostSamples.isEmpty && rawStroke.shape == nil {
+                    rawStroke.samples.append(contentsOf: predictedGhostSamples)
+                }
+                liveItems.append((stroke: rawStroke, alpha: 0.45, cacheAsPrimary: false))
             }
             metalPageScene.setLiveStrokes(items: liveItems, aspect: aspect)
         } else if legacyLiveStroke != nil || formsPreviewStroke != nil {
@@ -26274,22 +26277,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if let stroke = legacyLiveStroke, layer == nil || inkLayer(for: stroke) == layer {
             if activePencil != nil, stroke.tool == .drawShape {
-                // V155 (P7): BOTH layers are ALWAYS visible while drawing —
-                // the raw stroke under the pencil and the recognized preview
-                // shape on top, each as a translucent line, the preview a
-                // little stronger than the raw stroke (direct user spec).
-                // V116 used to hide the raw stroke once a shape was
-                // recognized; that single-layer behaviour is reversed here.
-                renderInk(stroke, in: context, frame: frame, preview: false,
-                          opacity: 0.28, stage: .liveCanvas)
-                if let ghost = predictedGhostInk {
-                    renderInk(ghost, in: context, frame: frame, preview: false,
-                              opacity: 0.28, stage: .predictedGhost)
-                }
+                // V242 (#3a): ONE continuous transparent line (see Metal path) —
+                // recognized preview only; raw stroke only until recognition
+                // first succeeds (tiny strokes). No ghost dots on top.
                 if let shape = previewShape {
                     var preview = stroke
                     preview.setShape(shape)
                     renderInk(preview, in: context, frame: frame, preview: false,
+                              opacity: 0.45, stage: .liveCanvas)
+                } else {
+                    renderInk(stroke, in: context, frame: frame, preview: false,
                               opacity: 0.45, stage: .liveCanvas)
                 }
             } else if activePencil != nil,
@@ -27057,15 +27054,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     guard inkLayer(for: current) == layerIndex else { continue }
                     if writing, index == page.strokes.count - 1,
                        tool == .drawShape {
-                        // V157 (P7): both lines simultaneously — raw 28 % under
-                        // the pencil, recognized shape preview 45 % on top
-                        // (identical pairing to the CG and Metal paths).
-                        renderInk(current, in: ctx, frame: frame, preview: false,
-                                  opacity: 0.28, stage: .liveCanvas)
+                        // V242 (#3a): single continuous preview line (no stacking).
                         if let shape = previewShape {
                             var preview = current
                             preview.setShape(shape)
                             renderInk(preview, in: ctx, frame: frame, preview: false,
+                                      opacity: 0.45, stage: .liveCanvas)
+                        } else {
+                            renderInk(current, in: ctx, frame: frame, preview: false,
                                       opacity: 0.45, stage: .liveCanvas)
                         }
                     } else {
@@ -28003,6 +27999,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         var preview = stroke
                         preview.setShape(shape)
                         renderInk(preview, in: ctx, frame: frame, preview: true,
+                                  stage: diagnosticStage)
+                    } else if stroke.id == page.strokes.last?.id, tool == .drawShape,
+                              activePencil != nil {
+                        // V242 (#3a): before first recognition — same single
+                        // translucent line instead of a full-opacity raw stroke.
+                        renderInk(stroke, in: ctx, frame: frame, preview: true,
                                   stage: diagnosticStage)
                     } else {
                         renderInk(stroke, in: ctx, frame: frame, preview: false,
@@ -29646,12 +29648,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 let baseStab = effectiveStabilization(for: pages[activeIdx].strokes[lastIdx])
                 let adjusted = Int((CGFloat(baseStab) * (1.0 - 0.18 * speedFactor)).rounded())
                 if adjusted > 0 { stabilizeCurrentStroke(amount: adjusted) }
-                if tool == .drawShape, update.timestamp - lastShapePreviewTime >= 0.09 {
+                if tool == .drawShape {
                     lastShapePreviewTime = update.timestamp
-                    let recognized = ShapeRecognition.recognize(
-                        pages[activeIdx].strokes[lastIdx].samples, pageWidth: pageFrame.width)
-                    // V88 (#14): Live Draw Shape preview without mid-stroke snapping or haptics.
-                    previewShape = recognized
+                    // V242 (#3a): Vorschau bei JEDEM Paket neu erkennen (der alte
+                    // 90-ms-Takt ließ die Linie in Transparenz-Stufen springen)
+                    // und die Predicted-Samples einrechnen, damit die eine
+                    // durchgehende Linie bis zur Spitze reicht. Ohne Snapping/Haptik.
+                    var previewSamples = pages[activeIdx].strokes[lastIdx].samples
+                    previewSamples.append(contentsOf: predictedGhostSamples)
+                    previewShape = ShapeRecognition.recognize(
+                        previewSamples, pageWidth: pageFrame.width)
                 } else if allowShapeHold && tool != .drawShape && penSettings.options(activePenFamily).drawAndHold && tool != .tape {
                     scheduleShapeHold(at: update.location(in: self))
                 }
