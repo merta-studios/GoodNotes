@@ -58,7 +58,6 @@ final class FormsToolPreferences {
         static let widthMM = "goodnotes.forms.widthMM"
         static let roundedCornersEnabled = "goodnotes.forms.roundedCornersEnabled"
         static let cornerRoundingPercent = "goodnotes.forms.cornerRoundingPercent"
-        static let noOutline = "goodnotes.forms.noOutline"
         static let startArrowhead = "goodnotes.forms.startArrowhead"
         static let endArrowhead = "goodnotes.forms.endArrowhead"
     }
@@ -109,14 +108,6 @@ final class FormsToolPreferences {
         }
     }
 
-    /// V242 (#3c): Strich-Typ "Ohne" — Kontur unsichtbar; `widthMM` bleibt die
-    /// letzte Stärke (wird nie auf 0 geschrieben, Anzeige zeigt 0,00 mm).
-    var noOutline: Bool {
-        didSet {
-            UserDefaults.standard.set(noOutline, forKey: Key.noOutline)
-        }
-    }
-
     var cornerRoundingPercent: Int {
         didSet {
             let clamped = max(0, min(100, cornerRoundingPercent))
@@ -142,15 +133,13 @@ final class FormsToolPreferences {
     }
 
     var effectiveCornerRounding: CGFloat {
-        // V242 (#3c): Kein An/Aus-Schalter mehr — die Abrundung selbst IST der
-        // Schalter (0 % = eckig).
-        CGFloat(max(0, min(100, cornerRoundingPercent))) / 100.0
+        roundedCornersEnabled ? CGFloat(max(0, min(100, cornerRoundingPercent))) / 100.0 : 0.0
     }
 
     var isStrokeSettingsDefault: Bool {
         pattern == .solid &&
-            !noOutline &&
             abs(widthMM - Self.defaultWidthMM) < 0.005 &&
+            !roundedCornersEnabled &&
             cornerRoundingPercent == 0 &&
             startArrowhead == .none &&
             endArrowhead == .none
@@ -158,7 +147,6 @@ final class FormsToolPreferences {
 
     func resetStrokeSettings() {
         pattern = .solid
-        noOutline = false
         widthMM = Self.defaultWidthMM
         roundedCornersEnabled = false
         cornerRoundingPercent = 0
@@ -186,7 +174,7 @@ final class FormsToolPreferences {
         roundedCornersEnabled = defaults.bool(forKey: Key.roundedCornersEnabled)
         let savedRounded = max(0, min(100, defaults.integer(forKey: Key.cornerRoundingPercent)))
         cornerRoundingPercent = ((savedRounded + 5) / 10) * 10
-        noOutline = defaults.bool(forKey: Key.noOutline)
+        if !roundedCornersEnabled { cornerRoundingPercent = 0 }
         let savedStartArrow = defaults.string(forKey: Key.startArrowhead) ?? ""
         startArrowhead = FormsArrowheadStyle(rawValue: savedStartArrow) ?? .none
         let savedEndArrow = defaults.string(forKey: Key.endArrowhead) ?? ""
@@ -680,10 +668,13 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
 
     private let patternRow = UIStackView()
     private var patternCards: [AccessoryButton] = []
-    private var patternCardValues: [PenLinePattern?] = []
     private let thicknessLabel = UILabel()
     private let thicknessSlider = PenThicknessSlider(frame: .zero)
 
+    private let cornersDivider = UIView()
+    private let cornersHeading = UILabel()
+    private let roundedSwitchLabel = UILabel()
+    private let roundedSwitch = PencilSwitch(frame: CGRect(x: 0, y: 0, width: 58, height: 34))
     private let roundedSliderLabel = UILabel()
     private let roundedSlider = CornerRoundingSlider(frame: .zero)
     private var lastRoundedStep = -1
@@ -693,12 +684,12 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
     private var startArrowButtons: [(FormsArrowheadStyle, AccessoryButton)] = []
     private var endArrowButtons: [(FormsArrowheadStyle, AccessoryButton)] = []
 
-    private static let mainPreferredHeight: CGFloat = 458
+    private static let mainPreferredHeight: CGFloat = 636
     private static let settingsPreferredHeight: CGFloat = 148
 
     init() {
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 452, height: Self.mainPreferredHeight)
+        preferredContentSize = CGSize(width: 352, height: Self.mainPreferredHeight)
     }
     required init?(coder: NSCoder) { fatalError("Use init()") }
 
@@ -745,14 +736,11 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
         patternRow.spacing = 8
         patternRow.distribution = .fillEqually
         mainContent.addSubview(patternRow)
-        // V242 (#3c): Vierter Typ ganz links — "Ohne" (Stopp-Schild).
-        var cardOptions: [PenLinePattern?] = [nil]
-        cardOptions.append(contentsOf: PenLinePattern.allCases.map { $0 as PenLinePattern? })
-        for option in cardOptions {
+        for option in PenLinePattern.allCases {
             let card = AccessoryButton(frame: .zero)
             card.restingColor = AppTheme.modeRest
             card.selectedSurfaceColor = AppTheme.penSelection
-            card.accessibilityLabel = option?.title ?? "Ohne"
+            card.accessibilityLabel = option.title
             let icon = UIImageView()
             icon.tag = 101
             icon.contentMode = .scaleAspectFit
@@ -760,7 +748,7 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
             card.addSubview(icon)
             let label = UILabel()
             label.tag = 102
-            label.text = option?.title ?? "Ohne"
+            label.text = option.title
             label.font = AppTheme.futuraDemi(10)
             label.textAlignment = .center
             label.adjustsFontSizeToFitWidth = true
@@ -781,7 +769,6 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
                 self.selectPattern(chosen, source: card)
             }, for: .touchUpInside)
             patternCards.append(card)
-            patternCardValues.append(option)
             patternRow.addArrangedSubview(card)
         }
 
@@ -790,11 +777,29 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
         thicknessLabel.textColor = AppTheme.ink
         mainContent.addSubview(thicknessLabel)
 
-        thicknessSlider.minimumValue = 0
+        thicknessSlider.minimumValue = 0.10
         thicknessSlider.maximumValue = 2.00
         thicknessSlider.accessibilityLabel = "Strichstärke"
         thicknessSlider.addTarget(self, action: #selector(thicknessChanged), for: .valueChanged)
         mainContent.addSubview(thicknessSlider)
+
+        // 3. Category "Ecken"
+        cornersDivider.backgroundColor = AppTheme.border
+        mainContent.addSubview(cornersDivider)
+
+        cornersHeading.text = "Ecken"
+        cornersHeading.font = AppTheme.futuraDemi(13)
+        cornersHeading.textColor = AppTheme.muted
+        mainContent.addSubview(cornersHeading)
+
+        roundedSwitchLabel.text = "Abgerundete Ecken"
+        roundedSwitchLabel.font = AppTheme.futuraDemi(15)
+        roundedSwitchLabel.textColor = AppTheme.ink
+        mainContent.addSubview(roundedSwitchLabel)
+
+        roundedSwitch.accessibilityLabel = "Abgerundete Ecken"
+        roundedSwitch.addTarget(self, action: #selector(toggledRoundedCorners(_:)), for: .valueChanged)
+        mainContent.addSubview(roundedSwitch)
 
         roundedSliderLabel.font = AppTheme.futuraDemi(14)
         roundedSliderLabel.textColor = AppTheme.ink
@@ -903,24 +908,27 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
         mainScroll.isScrollEnabled = needsScroll
         mainScroll.alwaysBounceVertical = needsScroll
 
-        // 1. Pattern cards (V242 #3c: vier Typen inkl. "Ohne")
+        // 1. Pattern cards
         patternRow.frame = CGRect(x: 12, y: 3, width: w - 24, height: 82)
-        // 2. Stärke + Abrundung NEBENEINANDER (V242 #3c) — kein An/Aus-Schalter.
-        let sliderColGap: CGFloat = 16
-        let sliderColW = (w - 40 - sliderColGap) / 2
-        thicknessLabel.frame = CGRect(x: 20, y: 94, width: sliderColW, height: 24)
-        thicknessSlider.frame = CGRect(x: 18, y: 120, width: sliderColW + 4, height: 84)
-        roundedSliderLabel.frame = CGRect(x: 20 + sliderColW + sliderColGap + 2, y: 94, width: sliderColW, height: 24)
-        roundedSlider.frame = CGRect(x: 18 + sliderColW + sliderColGap + 2, y: 120, width: sliderColW + 4, height: 84)
-        // 3. Category "Pfeilspitzen"
-        arrowsDivider.frame = CGRect(x: 16, y: 216, width: w - 32, height: 1)
-        arrowsHeading.frame = CGRect(x: 20, y: 225, width: w - 40, height: 18)
+        // 2. Thickness slider
+        thicknessLabel.frame = CGRect(x: 20, y: 94, width: w - 40, height: 24)
+        thicknessSlider.frame = CGRect(x: 18, y: 120, width: w - 36, height: 96)
+        // 3. Category "Ecken"
+        cornersDivider.frame = CGRect(x: 16, y: 224, width: w - 32, height: 1)
+        cornersHeading.frame = CGRect(x: 20, y: 233, width: w - 40, height: 18)
+        roundedSwitchLabel.frame = CGRect(x: 20, y: 256, width: w - 104, height: 34)
+        roundedSwitch.frame = CGRect(x: w - 76, y: 256, width: 58, height: 34)
+        roundedSliderLabel.frame = CGRect(x: 20, y: 296, width: w - 40, height: 22)
+        roundedSlider.frame = CGRect(x: 18, y: 318, width: w - 36, height: 60)
+        // 4. Category "Pfeilspitzen"
+        arrowsDivider.frame = CGRect(x: 16, y: 398, width: w - 32, height: 1)
+        arrowsHeading.frame = CGRect(x: 20, y: 407, width: w - 40, height: 18)
 
         let colGap: CGFloat = 10
         let colW = (w - 32 - colGap) * 0.5
         let btnH: CGFloat = 38
         let rowGap: CGFloat = 6
-        let gridTop: CGFloat = 254
+        let gridTop: CGFloat = 432
         for (idx, (_, btn)) in startArrowButtons.enumerated() {
             btn.frame = CGRect(x: 16, y: gridTop + CGFloat(idx) * (btnH + rowGap),
                                width: colW, height: btnH)
@@ -943,31 +951,31 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
             settingsContainer.isHidden = !showingSettings
         }
 
-        // Pattern cards (V242 #3c: idx 0 = "Ohne")
+        // Pattern cards
         for (idx, card) in patternCards.enumerated() {
-            let option = patternCardValues[idx]
-            let selected = option.map { !prefs.noOutline && $0 == prefs.pattern } ?? prefs.noOutline
+            let option = PenLinePattern.allCases[idx]
+            let selected = (option == prefs.pattern)
             card.isSelectedMode = selected
             (card.viewWithTag(102) as? UILabel)?.textColor = selected ? .white : UIColor {
                 $0.userInterfaceStyle == .dark ? .white : .black
             }
-            (card.viewWithTag(101) as? UIImageView)?.image =
-                option.map { patternImage($0, selected: selected) } ?? noOutlineImage(selected: selected)
+            (card.viewWithTag(101) as? UIImageView)?.image = patternImage(option, selected: selected)
         }
 
-        // Thickness (V242 #3c: "Ohne" zeigt 0,00 mm)
+        // Thickness
         updateThicknessCaption()
         if !thicknessSlider.isDraggingThumb {
-            thicknessSlider.value = prefs.noOutline ? 0 : Float(prefs.widthMM)
+            thicknessSlider.value = Float(prefs.widthMM)
         }
 
-        // Corners ("Ecken") — V242 (#3c): kein An/Aus-Schalter mehr; der Regler
-        // ist immer aktiv (0 % = eckig). Custom CornerRoundingSlider, 10 %-Schritte.
-        let step = max(0, min(10, (prefs.cornerRoundingPercent + 5) / 10))
+        // Corners ("Ecken") — V97 (#6, #14) / V187 (#18): Custom CornerRoundingSlider with exact 10% steps.
+        let cornersOn = prefs.roundedCornersEnabled
+        let step = cornersOn ? max(0, min(10, (prefs.cornerRoundingPercent + 5) / 10)) : 0
+        roundedSwitch.isOn = cornersOn
         updateRoundingCaption()
-        roundedSliderLabel.alpha = 1.0
-        roundedSlider.isEnabled = true
-        roundedSlider.alpha = 1.0
+        roundedSliderLabel.alpha = cornersOn ? 1.0 : 0.42
+        roundedSlider.isEnabled = cornersOn || roundedSlider.isDraggingThumb
+        roundedSlider.alpha = cornersOn ? 1.0 : 0.42
         if !roundedSlider.isDraggingThumb {
             roundedSlider.setStep(step, animated: false)
         }
@@ -990,32 +998,6 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
         let canReset = !prefs.isStrokeSettingsDefault
         resetButton.isEnabled = canReset
         resetButton.alpha = canReset ? 1.0 : 0.42
-    }
-
-    /// V242 (#3c): Stopp-Schild-Vorschau für den "Ohne"-Typ.
-    private func noOutlineImage(selected: Bool) -> UIImage {
-        UIGraphicsImageRenderer(size: CGSize(width: 60, height: 28)).image { _ in
-            let center = CGPoint(x: 30, y: 14)
-            let radius: CGFloat = 11
-            let path = UIBezierPath()
-            for i in 0..<8 {
-                let angle = CGFloat(i) * .pi / 4 + .pi / 8
-                let point = CGPoint(x: center.x + cos(angle) * radius,
-                                    y: center.y + sin(angle) * radius)
-                if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
-            }
-            path.close()
-            (selected ? UIColor.white : UIColor.systemRed).setFill()
-            path.fill()
-            if selected {
-                path.lineWidth = 1.6
-                UIColor.systemRed.setStroke()
-                path.stroke()
-            }
-            let bar = UIBezierPath(rect: CGRect(x: center.x - 6.5, y: center.y - 1.8, width: 13, height: 3.6))
-            (selected ? UIColor.systemRed : UIColor.white).setFill()
-            bar.fill()
-        }
     }
 
     private func patternImage(_ option: PenLinePattern, selected: Bool) -> UIImage {
@@ -1103,23 +1085,9 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
         }.withRenderingMode(.alwaysOriginal)
     }
 
-    private func selectPattern(_ option: PenLinePattern?, source: AccessoryButton) {
-        if let option {
-            if prefs.noOutline {
-                // V242 (#3c): Von "Ohne" weg ⇒ letzte Stärke (widthMM) gilt wieder.
-                prefs.noOutline = false
-                prefs.pattern = option
-                syncControls()
-                onInteraction?(source, source.wasPressedByPencil)
-                onChange?()
-                return
-            }
-            guard prefs.pattern != option else { return }
-            prefs.pattern = option
-        } else {
-            guard !prefs.noOutline else { return }
-            prefs.noOutline = true
-        }
+    private func selectPattern(_ option: PenLinePattern, source: AccessoryButton) {
+        guard prefs.pattern != option else { return }
+        prefs.pattern = option
         syncControls()
         onInteraction?(source, source.wasPressedByPencil)
         onChange?()
@@ -1128,31 +1096,33 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
     private func updateThicknessCaption() {
         thicknessLabel.text = thicknessSlider.isDraggingThumb
             ? "Stärke des Stiftes"
-            : String(format: "Stärke des Stiftes  %.2f mm", prefs.noOutline ? 0.0 : prefs.widthMM)
+            : String(format: "Stärke des Stiftes  %.2f mm", prefs.widthMM)
     }
 
     private func updateRoundingCaption() {
-        let pct = max(0, min(10, (prefs.cornerRoundingPercent + 5) / 10)) * 10
+        let pct = prefs.roundedCornersEnabled
+            ? max(0, min(10, (prefs.cornerRoundingPercent + 5) / 10)) * 10 : 0
         roundedSliderLabel.text = roundedSlider.isDraggingThumb ? "Abrundung" : "Abrundung  \(pct)%"
     }
 
     @objc private func thicknessChanged() {
         let quantized = (Double(thicknessSlider.value) * 20).rounded() / 20
-        if quantized <= 0.001 {
-            // V242 (#3c): Auf 0,00 mm gezogen ⇒ Typ "Ohne" (widthMM bleibt gespeichert).
-            guard !prefs.noOutline else { return }
-            prefs.noOutline = true
-            syncControls()
-            onChange?()
-            return
-        }
-        if prefs.noOutline {
-            // V242 (#3c): Von "Ohne" größer gezogen ⇒ "Durchgezogen".
-            prefs.noOutline = false
-            prefs.pattern = .solid
-        }
         prefs.widthMM = quantized
         updateThicknessCaption()
+        onChange?()
+    }
+
+    @objc private func toggledRoundedCorners(_ sender: PencilSwitch) {
+        let on = sender.isOn
+        prefs.roundedCornersEnabled = on
+        if on {
+            prefs.cornerRoundingPercent = 10
+        } else {
+            prefs.cornerRoundingPercent = 0
+        }
+        lastRoundedStep = on ? 1 : 0
+        syncControls()
+        onInteraction?(sender, sender.wasPressedByPencil)
         onChange?()
     }
 
@@ -1162,11 +1132,13 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
         lastRoundedStep = step
         let pct = step * 10
         prefs.cornerRoundingPercent = pct
+        prefs.roundedCornersEnabled = pct > 0
         syncControls()
         onChange?()
     }
 
     @objc private func roundedSliderFinished() {
+        roundedSlider.isEnabled = prefs.roundedCornersEnabled
         syncControls()
     }
 
@@ -1201,7 +1173,7 @@ final class FormsStrokeSettingsViewController: UIViewController, BubbleHostedPan
 
         syncControls()
         preferredContentSize = CGSize(
-            width: 452,
+            width: 352,
             height: toSettings ? Self.settingsPreferredHeight : Self.mainPreferredHeight)
         onBubbleSizeChange?()
 

@@ -96,30 +96,6 @@ enum PencilActionOption: String, CaseIterable {
     }
 }
 
-/// V242 (#4d): Zusammendrücken UND HALTEN (ab ~0,45 s) — separate Aktion
-/// neben dem einmaligen Zusammendrücken (`PencilActionOption`).
-enum PencilSqueezeHoldOption: String, CaseIterable {
-    case none = "none"
-    case movePage = "movePage"
-    case useLasso = "useLasso"
-
-    var title: String {
-        switch self {
-        case .none: return "Keine Aktion"
-        case .movePage: return "Seite verschieben"
-        case .useLasso: return "Lasso benutzen"
-        }
-    }
-
-    var shortTitle: String {
-        switch self {
-        case .none: return "Keine Aktion"
-        case .movePage: return "Seite verschieben"
-        case .useLasso: return "Lasso benutzen"
-        }
-    }
-}
-
 enum ExportFormatOption: String, CaseIterable {
     case pdf = "pdf"
     case image = "image"
@@ -333,7 +309,6 @@ final class AppSettingsStore {
         static let pencilHoverPreviewTranslucent = "goodnotes.settings.pencilHoverPreviewTranslucent.v198"
         static let pencilDoubleTapAction = "goodnotes.settings.pencilDoubleTapAction"
         static let pencilProSqueezeAction = "goodnotes.settings.pencilProSqueezeAction"
-        static let pencilProSqueezeHoldAction = "goodnotes.settings.pencilProSqueezeHoldAction"
         static let selectedExportFormat = "goodnotes.export.selectedFormat"
         static let exportKeepTemplate = "goodnotes.export.keepTemplate"
         // V189 (#15): Reset persisted default to `false` ("Als Zip-Datei" off by default).
@@ -420,15 +395,6 @@ final class AppSettingsStore {
         didSet {
             guard oldValue != pencilProSqueezeAction else { return }
             defaults.set(pencilProSqueezeAction.rawValue, forKey: Keys.pencilProSqueezeAction)
-            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
-        }
-    }
-
-    /// V242 (#4d): Aktion beim Zusammendrücken UND HALTEN (~0,45 s).
-    var pencilProSqueezeHoldAction: PencilSqueezeHoldOption {
-        didSet {
-            guard oldValue != pencilProSqueezeHoldAction else { return }
-            defaults.set(pencilProSqueezeHoldAction.rawValue, forKey: Keys.pencilProSqueezeHoldAction)
             NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         }
     }
@@ -544,12 +510,6 @@ final class AppSettingsStore {
         } else {
             self.pencilProSqueezeAction = .showToolPalette
         }
-        if let rawHold = defaults.string(forKey: Keys.pencilProSqueezeHoldAction),
-           let hold = PencilSqueezeHoldOption(rawValue: rawHold) {
-            self.pencilProSqueezeHoldAction = hold
-        } else {
-            self.pencilProSqueezeHoldAction = .none
-        }
         self.pencilProHapticsEnabled = defaults.object(forKey: Keys.pencilProHapticsEnabled) == nil
             ? true : defaults.bool(forKey: Keys.pencilProHapticsEnabled)
         self.pencilProShadowEnabled = defaults.object(forKey: Keys.pencilProShadowEnabled) == nil
@@ -627,7 +587,6 @@ final class AppSettingsStore {
         pencilHoverToolPreviewEnabled = true
         pencilDoubleTapAction = .switchEraserAndLastTool
         pencilProSqueezeAction = .showToolPalette
-        pencilProSqueezeHoldAction = .none
         pencilProHapticsEnabled = true
         pencilProShadowEnabled = true
         stylusInputMode = .otherStylus

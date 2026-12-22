@@ -52,8 +52,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
     var onSelectPage: ((Int) -> Void)?
     /// V228 (#2): Suchtreffer gewählt — Host springt zur Seite, zentriert den
     /// Treffer auf der Zeichenfläche und lässt ihn pulsieren.
-    /// V242 (#1): Der Host bekommt ALLE Vorkommens-Stellen dieser Sache.
-    var onSelectSearchHit: ((_ pageIndex: Int, _ visionRects: [CGRect]) -> Void)?
+    var onSelectSearchHit: ((_ pageIndex: Int, _ visionRect: CGRect) -> Void)?
     var onDeletePage: ((Int) -> Void)?
     var onMovePage: ((Int, Int) -> Void)?
     var onToggleBookmark: ((Int) -> Void)?
@@ -240,10 +239,6 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         // Zeile (proportional aus dem UTF-16-Offset) — Puls auf dem Blatt und
         // Vorschau-Marker markieren nur das Wort, nicht die ganze Zeile.
         let wordRect: CGRect
-        // V242 (#1): ALLE Vorkommens-Stellen des Suchbegriffs in dieser Sache
-        // (proportional aus jedem Treffer-Bereich) — beim Wählen werden alle
-        // Stellen im Sichtbereich pulsierend markiert, nicht nur die erste.
-        let wordRects: [CGRect]
         let snippet: String
         // V231 (#2): ALLE Vorkommen des Suchbegriffs in dieser Zeile — ein
         // Treffer-Feld pro Zeile mit mehreren markierten Stellen (statt ein
@@ -959,18 +954,9 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
                         y: line.bounds.minY,
                         width: max(0.008, line.bounds.width * CGFloat(first.length) / CGFloat(lineLen)),
                         height: line.bounds.height)
-                    // V242 (#1): Jede Vorkommens-Stelle einzeln als Wort-Rechteck
-                    // (gleiche proportionale Abbildung wie bei `wordRect`).
-                    let wordRects = lineRanges.map { range in
-                        CGRect(
-                            x: line.bounds.minX + line.bounds.width * CGFloat(range.location) / CGFloat(lineLen),
-                            y: line.bounds.minY,
-                            width: max(0.008, line.bounds.width * CGFloat(range.length) / CGFloat(lineLen)),
-                            height: line.bounds.height)
-                    }
                     hits.append(SearchHit(pageIndex: summary.index, pageID: summary.id,
                                           revision: summary.revision, rect: line.bounds,
-                                          wordRect: wordRect, wordRects: wordRects,
+                                          wordRect: wordRect,
                                           snippet: snippet, matchRanges: snippetRanges))
                 }
             }
@@ -1492,7 +1478,7 @@ final class PagesSidebarView: UIView, UIGestureRecognizerDelegate, UIScrollViewD
         // zeigen und pulsieren lassen (NotebookView.focusSearchHit).
         // V232 (#1): Nur das Wort pulsiert, nicht die ganze Zeile.
         if let onSelectSearchHit {
-            onSelectSearchHit(hit.pageIndex, hit.wordRects.isEmpty ? [hit.wordRect] : hit.wordRects)
+            onSelectSearchHit(hit.pageIndex, hit.wordRect)
         } else {
             onSelectPage?(hit.pageIndex)
         }
