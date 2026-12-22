@@ -183,25 +183,21 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // über/hinter das Feld hovert, darf KEIN Touch-Down (Handballen,
         // Hover-Nachlauf, versprengter Tap) den Commit in den normalen
         // Textfeld-Bearbeiten-Modus auslösen.
-        if textWritingProtectedByPencil {
+        if textEditingHasActivePalm, activePencil != nil || pencilTouchIsDown {
             let began = (event?.allTouches ?? []).filter { $0.phase == .began }
-            let isPencilDown = began.contains { $0.type == .pencil }
             let palmTouch = began.first { t in
                 t.type != .pencil
                     && hypot(t.location(in: self).x - point.x,
                              t.location(in: self).y - point.y) < 32
             }
-            if !isPencilDown, let palmTouch,
-               palmIsCurrentlyResting || isPalmLikeTouch(palmTouch) {
+            if let palmTouch, palmIsCurrentlyResting || isPalmLikeTouch(palmTouch) {
                 let local = textEditorContainer.convert(point, from: self)
                 if textEditorContainer.bounds.insetBy(dx: -20, dy: -20).contains(local) {
-                    // Handballen hinter/auf dem Feld → nie an die UITextView
-                    // (die sonst Scribble/Caret unterbricht) und nie als Commit.
                     return self
                 }
             }
         }
-        if event != nil, editingTextStrokeID != nil, !textWritingProtectedByPencil {
+        if event != nil, editingTextStrokeID != nil {
             // V223 (#5): „beim Schreiben mit Apple Pencil im Textfeld springt es
             // ständig in den normalen Textfeld-Modus" — Palm-Rejection: der Hook feuert
             // NICHT für Handballen-Touches (großer Radius, ggf. während der Pencil
@@ -718,23 +714,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         CACurrentMediaTime() - lastPalmTouchSeenAt < 0.6
     }
 
-    /// V241 (#2): Zentrale Schutz-Invariante während der Pencil-Texteingabe.
-    /// Solange der Pencil schreibt, kürzlich abgehoben hat oder über das
-    /// Textfeld schwebt (Schatten!), darf KEIN Palm-/Hover-/Tap-Pfad die
-    /// Eingabe in den normalen Textfeld-Bearbeiten-Modus (.textBoxEdit)
-    /// kippen. Gilt auch für eine gerade aufliegende Hand, deren Radius
-    /// beim Aufsetzen noch klein war.
-    private var textWritingProtectedByPencil: Bool {
-        guard editingTextStrokeID != nil else { return false }
-        let now = CACurrentMediaTime()
-        // `pencilIntentUntil` wird auch vom Hover-Schatten laufend aufgefrischt;
-        // zusammen mit dem Lift-Fenster schützt das die komplette Schreibpause
-        // zwischen zwei Wörtern (inkl. aufliegender Hand). Bewusste Finger-
-        // Aktionen nach dem Ablegen des Pencil bleiben unberührt.
-        return activePencil != nil || pencilTouchIsDown
-            || now < pencilIntentUntil
-            || now - lastPencilLiftTime < 1.2
-    }
     /// V221 (#10): 90°-Pan-Snap (V220 #14) RÜCKGÄNIG (aus Zoom-Bereich UND Zoom-Ansicht).
     /// Neu NUR im Zoombereich: solange die breiteste Seite rausgezoomt zwischen den
     /// iPad-Rändern passt, gibt es AUSSCHLIESSLICH vertikales Verschieben; sobald die
@@ -2236,37 +2215,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// explizit zur Ziel-Lage — `updateBar3CornerClips` darf ihn in dieser
     /// Phase nicht durch einen frischen (Ziel-)Pfad ersetzen.
     private var bar2MaskMorphActive = false
-    /// V241 (#3): Während einer Bar-3-Bewegung muss der Bar-2-Clip JEDES
-    /// Frames aus der tatsächlichen Presentation-Geometrie neu berechnet
-    /// werden. Eine statische Maske aus der Start- oder Offscreen-Lage ließ
-    /// Bar 3 beim Klick-Werkzeugwechsel sichtbar über Bar 2 rutschen.
-    private var bar2ClipDisplayLink: CADisplayLink?
-    private var bar2MaskNeedsLiveSync: Bool {
-        animatingFloatingVisibility || dockSettleAnimation
-            || animatingPenDockWidth || animatingTopBarsHidden
-    }
-    private func startBar2ClipLiveSync() {
-        guard bar2ClipDisplayLink == nil else { return }
-        let link = CADisplayLink(target: self, selector: #selector(syncBar2ClipDuringAnimation))
-        link.add(to: .main, forMode: .common)
-        bar2ClipDisplayLink = link
-    }
-    private func stopBar2ClipLiveSync() {
-        bar2ClipDisplayLink?.invalidate()
-        bar2ClipDisplayLink = nil
-    }
-    @objc private func syncBar2ClipDuringAnimation() {
-        guard bar2MaskNeedsLiveSync, !compactStickyActive, floatingBar.superview === self else {
-            stopBar2ClipLiveSync()
-            return
-        }
-        // Z-Order-Invariante auch während der Fahrt: Bar 3 strikt UNTER Bar 2.
-        if let fi = subviews.firstIndex(of: floatingBar),
-           let bi = subviews.firstIndex(of: barContainer), fi > bi {
-            insertSubview(floatingBar, belowSubview: barContainer)
-        }
-        updateBar3CornerClips()
-    }
+    /// V242 (#3): Statt die Maske pro Frame neu aufzubauen (V241-Flackern)
+    /// wird sie EINMAL auf die Ziel-Docklage gesetzt und beim Animationsende
+    /// finalisiert. Die feste Z-Order (Bar 3 strikt UNTER Bar 2) verhindert
+    /// zusätzlich, dass sie beim Werkzeug-/Lasso-Wechsel jemals darüber rutscht.
+    private var bar2ClipCacheKey: String = ""
     private var outgoingBar: UIView?
     private let eraserSizesClip = UIView()
     private let floatingIcon = UIImageView()
@@ -3751,10 +3704,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V239 (#2)/V241 (#2): Während eines Pencil-Strichs, Hovers oder
         // eines aufliegenden Handballens beendet ein Tap die Eingabe NICHT —
         // die ruhende Hand feuert sonst beim Abheben genau diesen Recognizer.
-        if textWritingProtectedByPencil
-            || activePencil != nil || palmRecentlySeen()
-            || CACurrentMediaTime() < pencilIntentUntil
-            || CACurrentMediaTime() - lastPencilLiftTime < 0.9 { return }
+        if textEditingHasActivePalm && (activePencil != nil || pencilTouchIsDown) { return }
         // V238 (#1): Taps IM Weltkugel-Fenster gehören dem Fenster — sie dürfen
         // weder die Eingabe beenden (Fokus-Verhalten regelt `hitTest`/der Chat
         // selbst) noch sonst eine Seite-Aktion auslösen. Nur der Fokus der
@@ -3831,7 +3781,6 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
         if let settingsResetObserver { NotificationCenter.default.removeObserver(settingsResetObserver) }
         metalPresTrackDisplayLink?.invalidate()
-        bar2ClipDisplayLink?.invalidate()
         ownedMotionLink?.invalidate()
         ownedGlideLink?.invalidate()
         inkTileBakeLink?.invalidate()
@@ -4090,6 +4039,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             outgoingBar = departing
             // V188 (#9): Keep outgoing Bar 3 snapshot strictly behind Bar 2 (`barContainer`).
             insertSubview(departing, belowSubview: barContainer)
+            departing.layer.mask = bar2ClippedMaskForFloatingBar(
+                targetFrame: departing.frame, targetBounds: departing.bounds)
             UIView.animate(withDuration: 0.26, delay: 0,
                            options: [.curveEaseInOut, .allowUserInteraction]) {
                 departing.center = self.offscreenCenter(for: self.floatingDock)
@@ -4867,6 +4818,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             previous.isUserInteractionEnabled = false
             outgoingBar = previous
             insertSubview(previous, belowSubview: barContainer)
+            previous.layer.mask = bar2ClippedMaskForFloatingBar(
+                targetFrame: previous.frame, targetBounds: previous.bounds)
             UIView.animate(withDuration: 0.26, delay: 0,
                            options: [.curveEaseInOut, .allowUserInteraction]) {
                 previous.center = self.offscreenCenter(for: self.floatingDock)
@@ -4971,8 +4924,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 self.animatingFloatingVisibility = false
                 self.setNeedsLayout()
             }
-            // V241 (#3): Maske aufs Dock-ZIEL (nicht auf die Offscreen-Startlage)
-            // und während der gesamten Fahrt per Display-Link an Bar 2 halten.
+            // V242 (#3): Maske aufs Dock-ZIEL; feste Z-Order unter Bar 2.
+            // Kein per-Frame Display-Link mehr (verursachte Flackern).
             let dc = dockCenter(floatingDock)
             updateBar3CornerClips(targetFrame: CGRect(
                 x: dc.x - floatingBar.bounds.width * 0.5,
@@ -9015,8 +8968,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                    (penPanel != nil && penBubble.frame.contains(point)) {
                     return
                 }
-                // V241 (#2): Kein Palm-/Hover-Commit im Pencil-Schreibmodus.
-                if textWritingProtectedByPencil { return }
+                // V242 (#2): Nur echter Handballen schützt, ein bewusster
+                // Finger-Tap außerhalb beendet die Eingabe wie gewünscht.
+                if textEditingHasActivePalm && (activePencil != nil || pencilTouchIsDown) { return }
                 commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
                 return
             }
@@ -11832,11 +11786,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard images.count == 1, let target = images.first else { return }
             openImageCropWindow(for: target)
         case .resize:
+            // V242 (#2): Der Lasso-„Größe ändern“-Button bei Textfeldern muss
+            // zuverlässig in den Box-Bearbeiten-Modus wechseln. `fromCommit: true`
+            // umgeht die 0,5-s-Tap-Wiederöffnungs-Sperre (die sonst genau durch
+            // das vorangehende `commitActiveTextEditing` ausgelöst wurde) sowie
+            // den Palm-Guard — das ist eine bewusste Button-Aktion, kein Tap.
             if editingTextStrokeID != nil {
                 let editID = editingTextStrokeID
                 commitActiveTextEditing(returnIfUnpinned: false)
                 if let editID, indexedStroke(withID: editID) != nil {
-                    enterTextBoxEdit(for: editID)
+                    enterTextBoxEdit(for: editID, fromCommit: true)
                     return
                 }
             }
@@ -11845,7 +11804,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V91 (#29): Selecting a SINGLE Text Box and tapping Resize directly enters
             // Text Box Edit Mode (width handles [6, 7] + top rotation + 6 text options).
             if selectedStrokes.count == 1, selectedStrokes[0].isText {
-                enterTextBoxEdit(for: selectedStrokes[0].id)
+                enterTextBoxEdit(for: selectedStrokes[0].id, fromCommit: true)
                 return
             }
             // V99 (#10): Selecting a single Table enters custom cell-edge-grip Table Resize mode.
@@ -16018,12 +15977,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// Bars versteckt, Bar 3 komplett unterhalb von Bar 2).
     private func bar2ClippedMaskForFloatingBar(targetFrame: CGRect? = nil,
                                               targetBounds: CGRect? = nil) -> CALayer? {
-        // V241 (#3): Während Animationen kommt die sichtbare Geometrie aus
-        // der Presentation-Layer — die Modell-Frame-Daten stehen noch auf
-        // der Start-/Offscreen-Position und ließen die Maske fehlen.
-        let presented = floatingBar.layer.presentation()
-        let frame = targetFrame ?? presented?.frame ?? floatingBar.frame
-        let bounds = targetBounds ?? presented?.bounds ?? floatingBar.bounds
+        // V242 (#3): Immer die stabile Ziel-/Modell-Geometrie — das
+        // Presentation-Layer-Sampling pro Frame ließ die Clip-Kante flackern.
+        let frame = targetFrame ?? floatingBar.frame
+        let bounds = targetBounds ?? floatingBar.bounds
         guard let path = bar2ClippedMaskPathForFloatingBar(frame: frame, bounds: bounds) else { return nil }
         let mask = CAShapeLayer()
         mask.path = path
@@ -16125,15 +16082,23 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V231 (#8): Während der Settle-Morph (s. dragFloating .ended) den
             // morphen­den Pfad nicht durch einen statischen ersetzen.
             if !bar2MaskMorphActive {
-                // V241 (#3): Explizites Ziel-Frame (Slide-Start) oder die
-                // Live-Presentation-Geometrie verwenden; solange Bar 3 sich
-                // bewegt, hält `bar2ClipDisplayLink` die Maske Frame für Frame
-                // exakt an Bar 2s Unterkante. So rutscht sie nie über Bar 2.
-                floatingBar.layer.mask = bar2ClippedMaskForFloatingBar(
-                    targetFrame: targetFrame,
-                    targetBounds: targetFrame == nil ? nil : floatingBar.bounds)
-                if bar2MaskNeedsLiveSync { startBar2ClipLiveSync() }
-                else { stopBar2ClipLiveSync() }
+                // V242 (#3): Z-Order zuerst — Bar 3 darf NIEMALS über Bar 2
+                // liegen, auch nicht während eines Werkzeug-/Lasso-Wechsels.
+                if let fi = subviews.firstIndex(of: floatingBar),
+                   let bi = subviews.firstIndex(of: barContainer), fi > bi {
+                    insertSubview(floatingBar, belowSubview: barContainer)
+                }
+                // Masse nur neu bauen, wenn sich Ziel-Geometrie oder Bar-2-
+                // Unterkante wirklich geändert haben (kein Flackern pro Frame).
+                let desiredFrame = targetFrame ?? floatingBar.frame
+                let b = floatingBar.bounds
+                let cacheKey = "\(round(desiredFrame.minX)),\(round(desiredFrame.minY)),\(round(b.width)),\(round(b.height)),\(round(upperGreenBaseHeight + secondBarHeight + resolvedStatusInset()))"
+                if cacheKey != bar2ClipCacheKey {
+                    bar2ClipCacheKey = cacheKey
+                    floatingBar.layer.mask = bar2ClippedMaskForFloatingBar(
+                        targetFrame: targetFrame,
+                        targetBounds: targetFrame == nil ? nil : floatingBar.bounds)
+                }
             }
             floatingBar.layer.cornerRadius = 12
             floatingBar.layer.borderWidth = 1
@@ -18828,11 +18793,13 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         }
         if animated {
             animatingTopBarsHidden = true
+            bar2ClipCacheKey = "" // V242 (#3): Bar-2-Unterkante ändert sich mit.
             UIView.animate(withDuration: 0.28, delay: 0,
                            usingSpringWithDamping: 0.90, initialSpringVelocity: 0.14,
                            options: [.beginFromCurrentState, .allowUserInteraction],
                            animations: apply) { _ in
                 self.animatingTopBarsHidden = false
+                self.updateBar3CornerClips()
                 if !self.isTopBarsHidden {
                     self.revealTopBarButton.isHidden = true
                 }
@@ -20800,9 +20767,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                (penPanel != nil && penBubble.frame.contains(location)) {
                 return
             }
-            // V241 (#2): Palm/Hover-Schutz — kein Tap-Commit während des
-            // Pencil-Schreibens (sonst ständiger Flip in .textBoxEdit).
-            if textWritingProtectedByPencil { return }
+            // V242 (#2): Ein bewusster Tap AUSSERHALB des Feldes beendet die
+            // Eingabe immer; nur echter Handballen darf ihn schlucken.
+            if textEditingHasActivePalm && (activePencil != nil || pencilTouchIsDown) { return }
             // V218 (#5): „klick außerhalb … geht in den normalen Text bearbeiten Modus.
             // Das soll nicht so sein" — ein Tap außerhalb beendet die Eingabe SAUBER
             // (Commit) und bleibt im Text-Tool — KEIN Wechsel in den Box-Bearbeiten-Modus.
@@ -21574,6 +21541,12 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             return pages
         }
+        // V242 (#4/#6): Original-`.goodnotes`-Archiv in unsere App-Seiten
+        // konvertieren (Texte, Wortboxes, OCR, Bildanhänge).
+        if url.pathExtension.lowercased() == "goodnotes" {
+            return GoodNotesArchiveImporter.pages(from: url, progress: progress,
+                                                  isCancelled: isCancelled)
+        }
         // V222 (#8): „Share Sheet (Teilen mit der App)" — `.godnotesadvanced` liefert
         // die EXAKTEN Seiten-Daten (Striche/Radieren/Text) zurück.
         if url.pathExtension.lowercased() == GodNotesAdvancedFile.fileExtension {
@@ -21592,6 +21565,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// Einzelbild für „Als Bild einfügen" — Bilddatei direkt, PDF über die bestehende
     /// Raster-Pipeline (erste Seite aus dem Template-Asset-Cache).
     static func shareImportImage(from url: URL) -> UIImage? {
+        if url.pathExtension.lowercased() == "goodnotes" {
+            return GoodNotesArchiveImporter.firstAttachmentImage(from: url)
+        }
         if url.pathExtension.lowercased() == "pdf" {
             guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
             let pages = renderAllPDFPages(fromData: data)
@@ -30217,8 +30193,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         if !isPalmLikeTouch(touch), isPointNearTextEditor(location, margin: 120), pencilRecentlyActive { // V239 (#2): Palm nie als Scribble-Strich werten.
                             continue
                         }
-                        // V241 (#2): Zentraler Pencil-/Palm-/Hover-Schutz.
-                        if textWritingProtectedByPencil { continue }
+                        // V242 (#2): Nur echter Palm während aktivem Pencil-Kontakt schützt.
+                        if textEditingHasActivePalm && (activePencil != nil || pencilTouchIsDown) { continue }
                         // V218 (#5): Tap außerhalb = sauber beenden, KEIN Box-Bearbeiten-Modus.
                         commitActiveTextEditing(returnIfUnpinned: false, enterTextBoxEditOnCommit: true)
                         continue
@@ -30610,7 +30586,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // Pencil-Intention auf der Canvas, während geschrieben wird.
             if let pending0 = pendingTextCommitTap, pending0.deferred,
                touch.type == .direct,
-               textWritingProtectedByPencil || isPalmLikeTouch(touch)
+               (textEditingHasActivePalm && isPalmLikeTouch(touch)) || isPalmLikeTouch(touch)
                 || CACurrentMediaTime() - pending0.at > 0.9 { // V241 (#2): Pencil/Hover/Palm verwirft jeden deferred Commit.
                 pendingTextCommitTap = nil
             }
@@ -33414,6 +33390,23 @@ final class PencilHoverOverlay: UIView {
     private let shadowSpriteLayer = CALayer()
     private var renderedTilt: CGFloat = -1
     private var renderedScale: CGFloat = 0
+    /// V242 (#5): 0 = dunkler Schatten, 1 = weißer Schatten. Wird bei
+    /// Hintergrundwechsel sanft animiert statt hart umzuschalten.
+    private var whiteBlend: CGFloat = 0 {
+        didSet {
+            if abs(whiteBlend - oldValue) > 0.001 {
+                renderedTilt = -1 // Sprite mit neuem Mischwert neu rendern
+                if showShadow { updateShadowSprite() }
+            }
+        }
+    }
+    private var darkBlendLink: CADisplayLink?
+    private var darkBlendTarget: CGFloat = 0
+    private var darkBlendStart: CGFloat = 0
+    private var darkBlendStartTime: CFTimeInterval = 0
+    private let darkBlendDuration: CFTimeInterval = 0.65
+    private var lastDarkFraction: CGFloat = -1
+    private var lastRenderedTone: CGFloat = -1
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -33431,6 +33424,8 @@ final class PencilHoverOverlay: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    deinit { darkBlendLink?.invalidate() }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -33451,16 +33446,80 @@ final class PencilHoverOverlay: UIView {
             shadowSpriteLayer.isHidden = true
             return
         }
+        updateAdaptiveShadowTone(at: location)
         let scale = window?.screen.scale ?? UIScreen.main.scale
         let tilt = pow(max(0, min(1, 1 - altitude / (.pi / 2))), 1.5)
+        let toneKey = whiteBlend
         if shadowSpriteLayer.contents == nil ||
             abs(tilt - renderedTilt) > 0.02 ||
-            abs(scale - renderedScale) > 0.01 {
+            abs(scale - renderedScale) > 0.01 ||
+            abs(toneKey - lastRenderedTone) > 0.035 {
             rebuildShadowSprite(tilt: tilt, screenScale: scale)
         }
         shadowSpriteLayer.isHidden = false
         shadowSpriteLayer.position = location
         shadowSpriteLayer.setAffineTransform(CGAffineTransform(rotationAngle: azimuth))
+    }
+
+    /// V242 (#5): Anteil der dunklen Fläche unter dem Schatten messen —
+    /// bevorzugt die echte Hintergrundfarbe des Fensters, sonst eine
+    /// konservative Schätzung aus Hell-/Dunkelmodus und Papier-/Bar-Flächen.
+    private func darkBackgroundFraction(at location: CGPoint) -> CGFloat {
+        let sampleSize: CGFloat = 64
+        let sampleRect = CGRect(x: location.x - sampleSize * 0.5,
+                                y: location.y - sampleSize * 0.15,
+                                width: sampleSize, height: sampleSize * 0.7)
+        var darkWeight: CGFloat = 0
+        var totalWeight: CGFloat = 0
+        func add(_ rect: CGRect, isDark: Bool, weight: CGFloat = 1) {
+            let inter = rect.intersection(sampleRect)
+            guard !inter.isNull, inter.width > 0, inter.height > 0 else { return }
+            let area = inter.width * inter.height
+            totalWeight += area * weight
+            if isDark { darkWeight += area * weight }
+        }
+        // Fensterhintergrund (dunkel im Dark Mode, hell im Light Mode)
+        let portrait = traitCollection.userInterfaceStyle == .dark
+        add(bounds, isDark: portrait, weight: 0.45)
+        // Papier ist immer hell — die weiße Seite ist der Haupthellbereich.
+        if let host = superview as? NotebookView {
+            let paper = host.convert(host.presentationAwarePageFrame(), to: self)
+            add(paper, isDark: false, weight: 1.4)
+            let topBars = host.convert(host.barContainer.frame, to: self)
+            add(topBars, isDark: true, weight: 1.1)
+            if !host.floatingBar.isHidden {
+                add(host.convert(host.floatingBar.frame, to: self), isDark: false, weight: 1)
+            }
+        }
+        guard totalWeight > 0 else { return portrait ? 1 : 0 }
+        return darkWeight / totalWeight
+    }
+
+    /// V242 (#5): Langsame, weiche Animation des Schattenfarbe-Wechsels
+    /// (≈0,65 s) — kein harter Farbsprung beim Überqueren dunkler Bereiche.
+    private func updateAdaptiveShadowTone(at location: CGPoint) {
+        let fraction = darkBackgroundFraction(at: location)
+        guard abs(fraction - lastDarkFraction) > 0.04 else { return }
+        lastDarkFraction = fraction
+        let target: CGFloat = fraction >= 0.55 ? 1 : 0
+        guard target != darkBlendTarget else { return }
+        darkBlendTarget = target
+        darkBlendStart = whiteBlend
+        darkBlendStartTime = CACurrentMediaTime()
+        if darkBlendLink == nil {
+            let link = CADisplayLink(target: self, selector: #selector(stepAdaptiveShadowTone))
+            link.add(to: .main, forMode: .common)
+            darkBlendLink = link
+        }
+    }
+
+    @objc private func stepAdaptiveShadowTone() {
+        let elapsed = CACurrentMediaTime() - darkBlendStartTime
+        let t = min(1, max(0, elapsed / darkBlendDuration))
+        // Sanfte Ease-in-out-Kurve, kein Sprung.
+        let eased = t * t * (3 - 2 * t)
+        whiteBlend = darkBlendStart + (darkBlendTarget - darkBlendStart) * eased
+        if t >= 1 { darkBlendLink?.invalidate(); darkBlendLink = nil }
     }
 
     private func rebuildShadowSprite(tilt: CGFloat, screenScale: CGFloat) {
@@ -33523,9 +33582,14 @@ final class PencilHoverOverlay: UIView {
             // At a vertical angle the body vanishes quickly; when shading the
             // gradient covers almost the entire, much longer body.
             let fadeEnd = length * (0.65 + 0.35 * tilt) // The longer tip stays visible upright.
-            let colors = [UIColor.black.withAlphaComponent(0.16).cgColor,
-                          UIColor.black.withAlphaComponent(0.12).cgColor,
-                          UIColor.black.withAlphaComponent(0).cgColor] as CFArray
+            // V242 (#5): Kontinuierliche Mischung Schwarz → Weiß je nachdem,
+            // wie viel der Schatten auf dunklem Hintergrund liegt.
+            let w = max(0, min(1, self.whiteBlend))
+            let shadowColor = UIColor(white: w, alpha: 1)
+            let alphaBoost: CGFloat = 1 + 0.35 * w
+            let colors = [shadowColor.withAlphaComponent(min(1, 0.16 * alphaBoost)).cgColor,
+                          shadowColor.withAlphaComponent(min(1, 0.12 * alphaBoost)).cgColor,
+                          shadowColor.withAlphaComponent(0).cgColor] as CFArray
             if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
                                          colors: colors, locations: [0, 0.24, 1]) {
                 ctx.drawLinearGradient(gradient, start: p(0, 0), end: p(fadeEnd, 0), options: [])
@@ -33534,6 +33598,7 @@ final class PencilHoverOverlay: UIView {
         }
         renderedTilt = tilt
         renderedScale = screenScale
+        lastRenderedTone = whiteBlend
         shadowSpriteLayer.contentsScale = screenScale
         shadowSpriteLayer.bounds = CGRect(x: 0, y: 0, width: spriteWidth, height: spriteHeight)
         shadowSpriteLayer.anchorPoint = CGPoint(x: originPadX / spriteWidth, y: 0.5)
@@ -34168,7 +34233,14 @@ extension NotebookView: UITextViewDelegate {
     private func isPointInsideTextEditor(_ screenPoint: CGPoint) -> Bool {
         guard editingTextStrokeID != nil, !textEditorContainer.isHidden else { return false }
         let local = textEditorContainer.convert(screenPoint, from: self)
-        return textEditorContainer.bounds.insetBy(dx: -8, dy: -8).contains(local)
+        if textEditorContainer.bounds.insetBy(dx: -10, dy: -10).contains(local) { return true }
+        // V242 (#2): Falls der Host-Container nach einem Zoom-/Layout-Pass
+        // versetzt ist, gilt zusätzlich die stabile Modellposition des Feldes —
+        // so bleibt der sichtbare Text antippbar und der Editor nicht „tot“.
+        guard let id = editingTextStrokeID, let idx = indexOfStroke(withID: id) else { return false }
+        let box = TextBoxGeometry.boxTransform(of: page.strokes[idx], in: pageFrame)
+        return hypot(screenPoint.x - box.center.x, screenPoint.y - box.center.y)
+            <= max(box.width, box.height) * 0.75 + 12
     }
 
     /// V232 (#5): Großzügige Editor-Nähe (Scribble-Kante) — ein Pencil-Strich,
@@ -34251,8 +34323,7 @@ extension NotebookView: UITextViewDelegate {
             // öffnen die Box nicht — die ruhende Hand oder der Pencil-Schatten
             // landete sonst als „Tap auf der Box“ und flippt mitten im
             // Schreiben in den Box-Modus.
-            if textWritingProtectedByPencil || palmRecentlySeen()
-                || CACurrentMediaTime() - lastPencilLiftTime < 0.9 { return }
+            if textEditingHasActivePalm && (activePencil != nil || pencilTouchIsDown) { return }
         }
         guard let stroke = indexedStroke(withID: id), stroke.isText else { return }
         if editingTextStrokeID != nil {
@@ -34279,7 +34350,7 @@ extension NotebookView: UITextViewDelegate {
         // ruhende Hand (Palm-Radius gesehen) oder schrieb der Pencil gerade,
         // wird das Pending verworfen UND der Tap geschluckt: kein Commit
         // (kein Flip in .textBoxEdit), keine Canvas-Aktion.
-        if pending.deferred, textWritingProtectedByPencil || palmRecentlySeen()
+        if pending.deferred, palmRecentlySeen()
             || CACurrentMediaTime() < pencilIntentUntil
             || CACurrentMediaTime() - lastPencilLiftTime < 0.9
             || CACurrentMediaTime() - pending.at > 0.9 { // V241 (#2): Pencil/Hover/Palm schlucken jeden Canvas-Tap.
@@ -39814,8 +39885,18 @@ extension NotebookView: UITextViewDelegate {
         guard let id = editingTextStrokeID, let idx = indexOfStroke(withID: id),
               let data = page.strokes[idx].textData else { return }
         let pf = presentationAwarePageFrame()
-        let scale = max(0.25, pf.width / TextBoxGeometry.referenceWidth)
-        let box = TextBoxGeometry.boxTransform(of: page.strokes[idx], in: pf)
+        // V242 (#2): Wenn die CA-Presentation nach einem Layout-Pass (Zoom,
+        // Sidebar, Tastatur) vom stabilen Modell-`pageFrame` abweicht, springt
+        // das Textfeld sonst um eine ganze Feldhöhe nach unten und ist nur noch
+        // über das unsichtbare Feld antippbar. Für das aktive Textfeld ist das
+        // Modell-Frame die Autorität; gelegentliches Flackern der Presentation
+        // darf die Eingabe-Position nicht verschieben.
+        let stableFrame = pageFrame
+        let effectivePF = (abs(pf.width - stableFrame.width) > 1 ||
+                           abs(pf.height - stableFrame.height) > 1)
+            ? stableFrame : pf
+        let scale = max(0.25, effectivePF.width / TextBoxGeometry.referenceWidth)
+        let box = TextBoxGeometry.boxTransform(of: page.strokes[idx], in: effectivePF)
 
         textEditorContainer.transform = .identity
         // V184 (#16): Low minimum floors so live text box auto-sizing shrinks cleanly below font size 10.
@@ -39832,10 +39913,11 @@ extension NotebookView: UITextViewDelegate {
             x: inset, y: inset,
             width: max(2, textEditorContainer.bounds.width - inset * 2),
             height: max(2, textEditorContainer.bounds.height - inset * 2))
-        // V219 (#3) / V220 (#5): bei Pencil-Scribble scrollt UITextView intern nach —
-        // ohne Indikatoren/Bounce (siehe oben) ist das harmlos; der Reset fängt nur
-        // echte Anomalien ab (>2.5 pt), damit er nicht mit dem Caret-Follow kämpft.
-        if abs(textEditorView.contentOffset.x) > 2.5 || abs(textEditorView.contentOffset.y) > 2.5 {
+        // V242 (#2): Während der Eingabe KEIN internes UITextView-Scrolling —
+        // Scribble/IME darf den Text nicht um ganze Zeilen nach unten rutschen
+        // lassen; `ensureEditingCaretVisible` scrollt bei Bedarf die Seite.
+        if editingTextStrokeID != nil,
+           (abs(textEditorView.contentOffset.x) > 0.5 || abs(textEditorView.contentOffset.y) > 0.5) {
             textEditorView.contentOffset = .zero
         }
 
@@ -39870,7 +39952,8 @@ extension NotebookView: UITextViewDelegate {
         // Hide, Tap-Handler oder Tool-Aktion) darf während aktivem
         // Pencil-Schreiben/Hover oder aufliegendem Handballen in den
         // normalen Textfeld-Bearbeiten-Modus (.textBoxEdit) kippen.
-        let enterBoxEdit = enterTextBoxEditOnCommit && !textWritingProtectedByPencil
+        let enterBoxEdit = enterTextBoxEditOnCommit &&
+            !(textEditingHasActivePalm && (activePencil != nil || pencilTouchIsDown))
         let before = editingTextBeforeStrokes
         let wasNew = editingTextWasNewlyCreated
         let attributedSnapshot = textEditorView.attributedText ?? NSAttributedString()

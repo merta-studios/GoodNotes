@@ -96,17 +96,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// Koordinaten. Die view-basierten Standard-Generatoren (V239) liefen
     /// auf dem iPad ins Leere (keine Taptic Engine; ohne Punkt kein
     /// Pencil-Routing) — komplett entfernt.
-    private lazy var globeCanvasFeedback: UIFeedbackGenerator? = {
-        if #available(iOS 17.5, *) {
-            return UICanvasFeedbackGenerator(view: self)
-        }
-        return nil
-    }()
     /// Letzter Pencil-Kontakt (vom sofort faileden Beobachter-Recognizer) — die
     /// Handler-Haptiken feuern nur im frischen Pencil-Kontext (≈1,5 s),
     /// weil Canvas-Feedback nur mit Pencil-Kontakt im Pencil buzzed.
-    private var globeLastPencilPoint: CGPoint = .zero
-    private var globeLastPencilAt: TimeInterval = -10
     private let chatPlusButton = UIButton(type: .system)
     private let chatInputTextView = UITextView()
     private let chatHelpLabel = UILabel()
@@ -274,6 +266,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         backButton.layer.cornerRadius = 0
         backButton.layer.borderWidth = 1
         backButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        GlobeGrayHoverButton.install(on: backButton)
         backButton.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
         detailView.addSubview(backButton)
 
@@ -464,6 +457,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatMenuButton.layer.cornerRadius = 0
         chatMenuButton.layer.borderWidth = 1
         chatMenuButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        GlobeGrayHoverButton.install(on: chatMenuButton)
         chatMenuButton.addTarget(self, action: #selector(chatMenuTapped), for: .touchUpInside)
         detailView.addSubview(chatMenuButton)
         // V241 (#1): Weder Leiste noch Toast — native UIKit-Auswahl + Kopieren.
@@ -746,28 +740,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         dragPan.delegate = self
         addGestureRecognizer(dragPan)
 
-        // V241 (#1): Passiver Pencil-Beobachter, der sich in `touchesBegan`
-        // SOFORT auf `.failed` setzt. Ein Custom-Recognizer, der dauerhaft in
-        // `.possible` bleibt (V240), hielt mit dem Standard
-        // `delaysTouchesEnded = true` alle Touch-Ends zurück: kein Button
-        // löste `.touchUpInside` aus, Kacheln blieben hell und danach ging
-        // gar nichts mehr (auch ✕ nicht). Durch sofortiges Failen fließen
-        // alle Touches ungehindert an Controls und native Textauswahl.
-        let pencilObserver = GlobePassivePencilObserver()
-        pencilObserver.cancelsTouchesInView = false
-        pencilObserver.delaysTouchesBegan = false
-        pencilObserver.delaysTouchesEnded = false
-        pencilObserver.onPencilContact = { [weak self] point in
-            guard let self else { return }
-            globeLastPencilPoint = point
-            globeLastPencilAt = CACurrentMediaTime()
-            if #available(iOS 17.5, *),
-               let gen = globeCanvasFeedback as? UICanvasFeedbackGenerator {
-                gen.prepare()
-                gen.alignmentOccurred(at: point)
-            }
-        }
-        addGestureRecognizer(pencilObserver)
+        // V242 (#1): Haptik NUR an echten Buttons (siehe
+        // `globeHaptic(in:)` / `GlobeButtonHaptics`), NICHT mehr über einen
+        // fensterweiten Pencil-Beobachter: sonst buzzed es beimTippen in
+        // Textfelder, Scrollen, Markieren und überall im Fenster.
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(clampOnScreen),
@@ -790,6 +766,23 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// GESAMTE Kopfband links neben dem ✕ (64 pt hoch) PLUS die Randstreifen (16 pt)
     /// links/rechts/unten um den Inhalt herum: großzügig greifbar, ohne dass Karten
     /// oder der Greifer mitziehen.
+    /// V242 (#1): Merkt sich den per Pencil berührten Button — nur für diesen
+    /// echten Button wird danach Haptik ausgelöst (kein Fenster-weites Feedback).
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        var cur: UIView? = hit
+        while let v = cur {
+            if let control = v as? UIControl, !control.isHidden, control.isEnabled {
+                if let event, event.allTouches?.contains(where: { $0.type == .pencil && $0.phase == .began }) == true {
+                    GlobeButtonHaptics.notePencilTouch(on: control)
+                }
+                break
+            }
+            cur = v.superview
+        }
+        return hit
+    }
+
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if let pan = gestureRecognizer as? UIPanGestureRecognizer, pan.view === self {
             // V241 (#1): Zuerst PRÜFEN, was berührt wurde — erst danach die
@@ -1246,7 +1239,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func playTapped() {
         // V236 (#1): Haptik an jedem Element des Fensters.
-        globeImpactHaptic()
+        globeImpactHaptic(in: playButton)
         guard let text = videoLinkField.text, !text.trimmingCharacters(in: .whitespaces).isEmpty,
               let videoID = Self.youtubeVideoID(from: text) else {
             // Ungültiger Link — Feld kurz visuell anmahnen.
@@ -1334,7 +1327,18 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private func browserLoadFromAddressField() {
         var text = (browserAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        if !text.contains("://") {
+        // V242 (#1): Ein einzelnes Wort / ein Begriff ohne Link → automatische
+        // Google-Suche (kein „https://begriff“, das zu einer ungültigen Domain wird).
+        let looksLikeURL = text.contains("://")
+            || text.contains(".") && text.range(of: #"[A-Za-z0-9]\.[A-Za-z]{2,}"#,
+                                               options: .regularExpression) != nil
+            || text.hasPrefix("localhost")
+        if !looksLikeURL {
+            var comps = URLComponents(string: "https://www.google.com/search")!
+            comps.queryItems = [URLQueryItem(name: "q", value: text)]
+            guard let searchURL = comps.url else { return }
+            text = searchURL.absoluteString
+        } else if !text.contains("://") {
             text = "https://" + text
         }
         guard let url = URL(string: text) else { return }
@@ -1345,13 +1349,13 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func browserGoTapped() {
         // V236 (#1): Haptik an jedem Element des Fensters.
-        globeSelectionHaptic()
+        globeSelectionHaptic(in: browserGoButton)
         browserLoadFromAddressField()
     }
 
     @objc private func browserReloadTapped() {
         // V236 (#1): Haptik an jedem Element des Fensters.
-        globeSelectionHaptic()
+        globeSelectionHaptic(in: browserReloadButton)
         if browserWebView.url != nil {
             browserWebView.reload()
         } else {
@@ -1361,7 +1365,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func browserBackTapped() {
         // V236 (#1): Haptik an jedem Element des Fensters.
-        globeSelectionHaptic()
+        globeSelectionHaptic(in: browserBackButton)
         if browserWebView.canGoBack {
             browserWebView.goBack()
         }
@@ -1369,7 +1373,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func browserForwardTapped() {
         // V236 (#1): Haptik an jedem Element des Fensters.
-        globeSelectionHaptic()
+        globeSelectionHaptic(in: browserForwardButton)
         if browserWebView.canGoForward {
             browserWebView.goForward()
         }
@@ -1430,7 +1434,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func chatPlusTapped() {
         // V236 (#1): Haptik an jedem Element des Fensters.
-        globeImpactHaptic()
+        globeImpactHaptic(in: chatPlusButton)
         // Plus-Button → Foto-Galerie, max. 3 Bilder insgesamt.
         guard chatAttachments.count < 3 else { return }
         var config = PHPickerConfiguration(photoLibrary: .shared())
@@ -1515,8 +1519,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func chatChipCloseTapped(_ sender: UIButton) {
-        // V236 (#1): Haptik an jedem Element des Fensters.
-        globeSelectionHaptic()
+        globeSelectionHaptic(in: sender)
         // Kleines ✕ am Vorschau-Feld löscht genau dieses Bild.
         let index = sender.tag
         guard index >= 0 && index < chatAttachments.count else { return }
@@ -1595,7 +1598,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             return
         }
         chatSendInFlight = true
-        globeSelectionHaptic()
+        globeSelectionHaptic(in: chatSendButton)
         // V226 (#7f): Bildanhänge MIT senden (JPEG, max. 5 — das Vision-Modell
         // unterstützt nur eine begrenzte Zahl Bilder pro Anfrage).
         let sentImages = Array(chatAttachments.prefix(5))
@@ -1832,7 +1835,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         }
         let tap = UITapGestureRecognizer(target: self, action: #selector(dismissChatImageViewer))
         viewer.addGestureRecognizer(tap)
-        globeSelectionHaptic()
     }
 
     @objc private func dismissChatImageViewer() {
@@ -1853,35 +1855,18 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         })
         chatImageViewerView = nil
         chatImageViewerSourceView = nil
-        globeSelectionHaptic()
     }
 
-    /// V239 (#1): view-basierte Standard-Generatoren — auf dem iPad wirkungslos
-    /// (keine Taptic Engine; ohne Punkt kein Pencil-Routing; vom Nutzer
-    /// bestätigt: „keine Sache hat haptisches Feedback“).
-    /// V240 (#1): EINZIGER Kanal = UICanvasFeedbackGenerator (iOS 17.5+) MIT
-    /// Interaktionspunkt (WWDC24: View + Punkt = Kontext fürs Routing zum
-    /// Pencil Pro). Feuert nur im frischen Pencil-Kontext — Finger-Taps
-    /// bleiben wie gehabt still (Pencil buzzed nur bei Pencil-Kontakt).
-    private func globeSelectionHaptic() {
-        guard #available(iOS 17.5, *),
-              let gen = globeCanvasFeedback as? UICanvasFeedbackGenerator,
-              CACurrentMediaTime() - globeLastPencilAt < 1.5 else { return }
-        gen.prepare()
-        gen.alignmentOccurred(at: globeLastPencilPoint)
-    }
-
-    private func globeImpactHaptic() {
-        globeImpactHaptic(in: self)
+    /// V242 (#1): Haptik ausschließlich bei echter Button-Aktion, mit dem
+    /// Button als View-Kontext für `UICanvasFeedbackGenerator` (iOS 17.5+).
+    /// Kein fensterweiter Beobachter mehr — Textfelder, Scrollen, Markieren
+    /// und Hintergrundflächen bleiben ohne Feedback.
+    private func globeSelectionHaptic(in button: UIView) {
+        GlobeButtonHaptics.selection(in: button)
     }
 
     private func globeImpactHaptic(in view: UIView) {
-        guard #available(iOS 17.5, *),
-              let gen = globeCanvasFeedback as? UICanvasFeedbackGenerator,
-              CACurrentMediaTime() - globeLastPencilAt < 1.5 else { return }
-        let center = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: self)
-        gen.prepare()
-        gen.pathCompleted(at: center)
+        GlobeButtonHaptics.impact(in: view)
     }
 
     private func removeChatMessage(_ label: UITextView) {
@@ -1905,8 +1890,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // Das Overlay bleibt als unsichtbarer Platzhalter im Layout liegen.
 
     @objc private func chatErrorTapped() {
-        // V236 (#1): Haptik an jedem Element des Fensters.
-        globeSelectionHaptic()
         UIView.animate(withDuration: 0.16, delay: 0,
                        options: [.beginFromCurrentState, .curveEaseIn]) {
             self.chatErrorOverlay.alpha = 0
@@ -2174,8 +2157,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func chatSidebarDimTapped() {
-        // V236 (#1): Haptik an jedem Element des Fensters.
-        globeSelectionHaptic()
         // V232 (#3): Klick rechts außerhalb der geöffneten Seitenleiste
         // schließt sie (Dim-Bereich). Ersetzt die V223-Entscheidung, nach der
         // nur der Zurück-Knopf schließen durfte.
@@ -2183,8 +2164,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func browserHideBarTapped() {
-        // V236 (#1): Haptik an jedem Element des Fensters.
-        globeSelectionHaptic()
         // V218 (#9): Pfeil-nach-oben blendet die Link-Zeile aus (mehr Platz).
         browserBarHidden = true
         browserAddressField.resignFirstResponder()
@@ -2197,7 +2176,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func browserShowBarTapped() {
         // V236 (#1): Haptik an jedem Element des Fensters.
-        globeSelectionHaptic()
+        globeSelectionHaptic(in: browserShowBarButton)
         // V218 (#9): Pfeil-nach-unten mittig oben blendet die Link-Zeile wieder ein.
         browserBarHidden = false
         UIView.animate(withDuration: 0.22, delay: 0,
@@ -2211,7 +2190,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // oben eingeklappt mit Pfeil-nach-unten)".
     @objc private func videoCollapseTapped() {
         // V236 (#1): Haptik an jedem Element des Fensters.
-        globeSelectionHaptic()
+        globeSelectionHaptic(in: videoCollapseButton)
         guard !videoCollapsed else { return }
         // V222 (#4c): „Klick auf den Knopf: Fenster bitte nicht verkleinern, sondern
         // das Video wachsen lassen bis an die Ränder." — das FENSTER bleibt wie es
@@ -2226,7 +2205,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func videoExpandTapped() {
         // V236 (#1): Haptik an jedem Element des Fensters.
-        globeSelectionHaptic()
+        globeSelectionHaptic(in: videoExpandButton)
         guard videoCollapsed else { return }
         videoCollapsed = false
         // V222 (#4c): Keine Fenster-Geometrie mehr — nur das Layout zurückschalten.
@@ -2246,7 +2225,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // rechts" — der Knopf ÖFFNET nur (kein Toggle, spamfest), und bei offener
         // Sidebar verschwindet er komplett. Schließen = NUR der Zurück-Knopf.
         guard !chatSidebarVisible else { return }
-        globeImpactHaptic()
+        globeImpactHaptic(in: chatMenuButton)
         chatSidebarVisible = true
         // V229 (#4): Liste aus dem Store neu aufbauen (inkl. Markierung).
         refreshChatSidebarRows()
@@ -2361,7 +2340,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func sidebarButtonPressed(_ btn: UIButton) {
-        globeSelectionHaptic()
+        globeSelectionHaptic(in: btn)
         chatSidebarPressedButton = btn
         refreshSidebarButtonShade(btn)
     }
@@ -2400,8 +2379,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     }
 
     @objc private func chatSidebarRowTapped(_ sender: UIButton) {
-        // V236 (#1): Haptik an jedem Element des Fensters.
-        globeSelectionHaptic()
+        globeSelectionHaptic(in: sender)
         // V230 (#5): Tippen direkt nach der Anzeige des Kontextmenüs ignorieren
         // (Loslassen des langen Drucks darf den Chat nicht versehentlich öffnen).
         if CACurrentMediaTime() - chatContextMenuEndedAt < 1.2 { return }
@@ -2421,7 +2399,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func chatSidebarNewChatTapped() {
         // V236 (#1): Haptik an jedem Element des Fensters.
-        globeImpactHaptic()
+        globeImpactHaptic(in: chatSidebarNewButton)
         // V229 (#4): Seitenleiste schließen + neuen (leeren) Chat beginnen.
         // Der Store-Eintrag entsteht beim ersten Senden (`ensureActiveChat`).
         startNewChat()
@@ -2430,7 +2408,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func chatSidebarSettingsTapped() {
         // V236 (#1): Haptik an jedem Element des Fensters.
-        globeSelectionHaptic()
+        globeSelectionHaptic(in: chatSidebarSettingsButton)
         // V229 (#4): Einstellungen-Knopf unten → KI-Anbieter-Einstellungen.
         closeChatSidebar(animated: true)
         onOpenAISettings?()
@@ -2631,7 +2609,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func chatSidebarCloseTapped() {
         // V236 (#1): Haptik an jedem Element des Fensters.
-        globeSelectionHaptic()
+        globeSelectionHaptic(in: chatSidebarCloseButton)
         closeChatSidebar(animated: true)
     }
 
@@ -2684,7 +2662,6 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         installKeyboardObserversIfNeeded()
         guard !detailVisible else { return }
         // V235 (#1): Kachel-Tap mit Auswahl-Haptik (wie die übrigen Seiten).
-        globeSelectionHaptic()
         exitChatSelectionMode()
         detailVisible = true
         detailView.isHidden = false
@@ -2757,7 +2734,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func backTapped() {
         // V236 (#1): Haptik an jedem Element des Fensters.
-        globeSelectionHaptic()
+        globeSelectionHaptic(in: backButton)
         guard detailVisible else { return }
         // V216 (G3): „mit dem Zurück Button oben links macht man die Seitenleiste wieder
         // weg" — solange die „Chats:"-Seite offen ist, schließt NUR sie.
@@ -2809,7 +2786,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     @objc private func closeTapped() {
         // V236 (#1): Haptik an jedem Element des Fensters.
-        globeImpactHaptic()
+        globeImpactHaptic(in: closeButton)
         // V223 (#8): „Tastatur bleibt auch nach Schließen des Globe-Fensters offen"
         // — beim Schließen wird IMMER die Texteingabe beendet.
         endEditing(true)
@@ -3022,40 +2999,85 @@ final class GlobeGridButton: UIControl {
     }
 }
 
-/// V241 (#1): Passiver Pencil-Kontakt-Beobachter. Setzt sich in
-/// `touchesBegan` SOFORT auf `.failed` ("fail early, fail often"): Er
-/// verzögert/verbraucht also NIEMALS einen Touch und bleibt nie in
-/// `.possible` hängen (das war der V240-Freeze: mit dem Standard
-/// `delaysTouchesEnded = true` kamen keine `.ended`-Touches mehr bei den
-/// Buttons an, Kacheln blieben hell, das ganze Fenster war blockiert).
-/// Einziger Zweck: die view-gebundene Canvas-Haptik beim Pencil-Kontakt.
-final class GlobePassivePencilObserver: UIGestureRecognizer {
-    var onPencilContact: ((CGPoint) -> Void)?
+/// V242 (#1): Graues Hover-/Klick-Feedback für Zurück- und KI-Menü-Knopf.
+final class GlobeGrayHoverButton {
+    private static var hoverRecognizers: [ObjectIdentifier: UIHoverGestureRecognizer] = [:]
+    private static var stateViews: [ObjectIdentifier: UIView] = [:]
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesBegan(touches, with: event)
-        if let view, let pencil = touches.first(where: { $0.type == .pencil }) {
-            onPencilContact?(pencil.location(in: view))
+    static func install(on button: UIButton) {
+        let key = ObjectIdentifier(button)
+        let state = UIView(frame: .zero)
+        state.isUserInteractionEnabled = false
+        state.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+        state.alpha = 0
+        button.insertSubview(state, at: 0)
+        stateViews[key] = state
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        button.addGestureRecognizer(hover)
+        hoverRecognizers[key] = hover
+        button.addTarget(self, action: #selector(touchDown(_:)), for: .touchDown)
+        button.addTarget(self, action: #selector(touchUp(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+    }
+
+    private static func update(_ button: UIButton?, hovered: Bool, pressed: Bool) {
+        guard let button else { return }
+        let state = stateViews[ObjectIdentifier(button)]
+        state?.frame = button.bounds
+        let target: CGFloat = pressed ? 0.28 : (hovered ? 0.16 : 0)
+        UIView.animate(withDuration: pressed ? 0.05 : 0.12) {
+            state?.alpha = target
         }
-        state = .failed
     }
 
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesMoved(touches, with: event)
-        state = .failed
+    @objc private static func handleHover(_ g: UIHoverGestureRecognizer) {
+        guard let button = g.view as? UIButton else { return }
+        switch g.state {
+        case .began, .changed: update(button, hovered: true, pressed: button.isHighlighted)
+        default: update(button, hovered: false, pressed: button.isHighlighted)
+        }
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesEnded(touches, with: event)
-        state = .failed
+    @objc private static func touchDown(_ button: UIButton) {
+        let hovered = hoverRecognizers[ObjectIdentifier(button)]?.state == .began ||
+            hoverRecognizers[ObjectIdentifier(button)]?.state == .changed
+        update(button, hovered: hovered, pressed: true)
     }
 
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesCancelled(touches, with: event)
-        state = .failed
+    @objc private static func touchUp(_ button: UIButton) {
+        let hovered = hoverRecognizers[ObjectIdentifier(button)]?.state == .began ||
+            hoverRecognizers[ObjectIdentifier(button)]?.state == .changed
+        update(button, hovered: hovered, pressed: false)
+    }
+}
+
+/// V242 (#1): Haptik NUR für echte Buttons des Weltkugel-Fensters.
+/// Der Button selbst ist View-Kontext für `UICanvasFeedbackGenerator` mit
+/// Punkt (iOS 17.5+); damit kommt das Feedback genau von der betätigten
+/// Kontrolle und nicht vom ganzen Fenster. Ein Pencil-Kontext wird am
+/// Button selbst erkannt (frischer Pencil-Touch auf genau diesem Button).
+enum GlobeButtonHaptics {
+    private static var lastPencilTouch: [ObjectIdentifier: CFTimeInterval] = [:]
+
+    static func notePencilTouch(on view: UIView) {
+        lastPencilTouch[ObjectIdentifier(view)] = CACurrentMediaTime()
     }
 
-    override func reset() {
-        super.reset()
+    static func selection(in view: UIView) {
+        emit(in: view, strong: false)
+    }
+
+    static func impact(in view: UIView) {
+        emit(in: view, strong: true)
+    }
+
+    private static func emit(in view: UIView, strong: Bool) {
+        guard #available(iOS 17.5, *) else { return }
+        let now = CACurrentMediaTime()
+        guard let touched = lastPencilTouch[ObjectIdentifier(view)],
+              now - touched < 1.5 else { return }
+        let gen = UICanvasFeedbackGenerator(view: view)
+        gen.prepare()
+        let p = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        if strong { gen.pathCompleted(at: p) } else { gen.alignmentOccurred(at: p) }
     }
 }
