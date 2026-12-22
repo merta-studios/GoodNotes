@@ -19270,8 +19270,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if !stroke.isClosedFragment && !stroke.isSnappedClosedForm { continue }
             page.strokes[index].appearance.fillOpacity = Double(step) / 10
             // V99 (#11): If fill transparency is turned off (0%), automatically re-enable the outline.
+            // V242 (#3b): Typ war "Ohne" ⇒ zurück auf "Durchgezogen".
             if step == 0 && page.strokes[index].appearance.hideOutline {
                 page.strokes[index].appearance.hideOutline = false
+                page.strokes[index].appearance.pattern = .solid
             }
         }
         commitSelectionMutation(before)
