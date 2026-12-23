@@ -30,9 +30,11 @@ permissions:
 jobs:
   build-ipa:
     name: Build Unsigned iPadOS IPA (Sideloadly)
-    # macos-15 (Apple Silicon M1 3-core) is the fastest & lowest-cost standard
-    # GitHub-hosted macOS runner for native iphoneos Release compilation.
-    runs-on: macos-15
+    # V242: Apple-Silicon-macOS-15-Runner sind chronisch überlastet (15-min-
+    # Queue-Timeouts, siehe Runs 51163097990 / 51371638295 / 51375416247).
+    # Der Intel-macOS-15-Runner hat deutlich kürzere Wartezeiten und baut
+    # denselben unsigned iphoneos arm64-Release-IPA-Build zuverlässig.
+    runs-on: macos-15-intel
     # V193: A full -O Release build of the ~118k-line app plus IPA packaging does
     # NOT fit into 15 minutes on the 3-core macos-15 runner. The V193 build was
     # killed at 15m33s exactly at the old limit (run 48139200441, step 4 cancelled).
