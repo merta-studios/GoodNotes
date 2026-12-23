@@ -22,9 +22,7 @@ on:
 
 jobs:
   interaction-contracts:
-    # V243: macos-15 (arm64) blieb wiederholt >15 min in der Runner-Queue;
-    # macos-15-intel ist verlässlich verfügbar (Präzedenz build-ipa.yml).
-    runs-on: macos-15-intel
+    runs-on: macos-15
     # V221: 15 min töteten den Job im QUEUE-Zustand (run 49583788796: 16:02 queued →
     # 16:17 cancelled, 0 Schritte). Präzedenz build-ipa.yml („killed at 15m33s exactly
     # at the old limit"): macOS-15-Runner sind oft ausgelastet — die Wartezeit zählt.

@@ -596,7 +596,7 @@ final class MarkdownTableView: UIScrollView {
 
 // MARK: - Markdown-Nachrichtenansicht
 
-final class MarkdownMessageView: UIView, UIGestureRecognizerDelegate {
+final class MarkdownMessageView: UIView {
     private var blocks: [(view: UIView, spacing: CGFloat)] = []
     private let markdown: String
 
@@ -604,20 +604,6 @@ final class MarkdownMessageView: UIView, UIGestureRecognizerDelegate {
     var plainTextForCopy: String { markdown }
     private var lastWidth: CGFloat = 0
     private var laidOutHeight: CGFloat = 0
-    /// V243 (#2): Eine einzige,魔 durchgehende `UITextView` mit dem kompletten
-    /// Plaintext dieser Nachricht. Die gerenderten Markdown-Blöcke liegen als
-    /// rein visuelles Overlay darüber; die Layout-Höhe kommt weiterhin exakt
-    /// aus `layoutBlocks`, sodass sich am Aussehen nichts ändert. Beim
-    /// Long-Press auf den Text wird selectionOverlay aktiv (einziger
-    /// First-Responder) → die System-Auswahl kann über ALLE Zeilen, Blöcke,
-    /// Tabellen und Absätze hinweg markieren statt nur innerhalb eines
-    /// einzelnen Markdown-Fragments.
-    private let selectionTextView = ChatSelectableTextView()
-    private var selectionOverlayVisible = false
-    private var selectionGesture: UILongPressGestureRecognizer?
-    private var lastSelectionWidth: CGFloat = 0
-    private var builtPlainText: String = ""
-    private var markdownBlocksHidden = false
     /// V234 (#3a): Während einer Live-Größenänderung des Weltkugel-Fensters
     /// wird das teure Neuvermessen aller Blöcke (`layoutBlocks`) aufgeschoben.
     /// `preferredHeight` liefert in dieser Phase die zuletzt gültige Höhe,
@@ -672,25 +658,36 @@ final class MarkdownMessageView: UIView, UIGestureRecognizerDelegate {
     /// Nachrichtengrenzen). Die Reihenfolge folgt der Subview-Hierarchie
     /// (Blöcke werden nacheinander aufgebaut/angeordnet).
     var allTextViews: [UITextView] {
-        return [selectionTextView]
+        var out: [UITextView] = []
+        func visit(_ view: UIView) {
+            if let textView = view as? ChatSelectableTextView { out.append(textView) }
+            for sub in view.subviews { visit(sub) }
+        }
+        for sub in subviews { visit(sub) }
+        return out
     }
 
     func setSelectionMode(_ enabled: Bool) {
-        // V243 (#2): Der Modus schaltet die durchgehende Auswahl-TextView
-        // ein/aus und hebt Tabellen hervor. Kein Layout-Wechsel im Normalmodus.
+        // V236 (#1): TextViews sind IMMER selektierbar (native Markierung);
+        // der Modus steuert nur noch Tabellen-Hervorhebung + „Fertig“.
         func visit(_ view: UIView) {
             if let table = view as? MarkdownTableView {
                 table.setSelectionHighlighted(enabled)
             }
             for sub in view.subviews { visit(sub) }
         }
-        for sub in subviews where sub !== selectionTextView { visit(sub) }
-        if !enabled { exitWholeMessageSelection(); clearSelections() }
+        for sub in subviews { visit(sub) }
+        if !enabled { clearSelections() }
     }
 
     /// V236 (#1): Existiert in dieser Nachricht irgendwo eine Markierung?
     func hasActiveSelection() -> Bool {
-        selectionOverlayVisible && selectionTextView.selectedRange.length > 0
+        func visit(_ view: UIView) -> Bool {
+            if let textView = view as? ChatSelectableTextView,
+               textView.selectedRange.length > 0 { return true }
+            return view.subviews.contains(where: visit)
+        }
+        return subviews.contains(where: visit)
     }
 
     /// V235 (#1): Markiert den Inhalt des Long-Press-Ankers komplett. Bei
@@ -698,17 +695,23 @@ final class MarkdownMessageView: UIView, UIGestureRecognizerDelegate {
     /// von der System-Auswahl übernommen); Tabellen sind über den Modus
     /// bereits hervorgehoben.
     func selectAllText(in anchor: UIView) {
-        enterWholeMessageSelection()
-        let len = (selectionTextView.text as NSString).length
-        selectionTextView.selectedRange = NSRange(location: 0, length: len)
+        if let textView = anchor as? ChatSelectableTextView {
+            let len = (textView.text as NSString).length
+            textView.selectedRange = NSRange(location: 0, length: len)
+        }
     }
 
     /// V234 (#3d): Kollabiert jede aktive Textmarkierung in den Block-TextViews
     /// (die Auswahl lebt immer in der jeweiligen Nachricht selbst — In-Place-
     /// Markierung ohne Gesamt-Transkript-Swap).
     func clearSelections() {
-        selectionTextView.selectedRange = NSRange(location: 0, length: 0)
-        if selectionOverlayVisible { exitWholeMessageSelection() }
+        func visit(_ view: UIView) {
+            if let textView = view as? ChatSelectableTextView {
+                textView.selectedRange = NSRange(location: 0, length: 0)
+            }
+            for sub in view.subviews { visit(sub) }
+        }
+        for sub in subviews { visit(sub) }
     }
 
     init(markdown: String) {
@@ -716,110 +719,7 @@ final class MarkdownMessageView: UIView, UIGestureRecognizerDelegate {
         super.init(frame: .zero)
         backgroundColor = .clear
         rebuild()
-        setupWholeMessageSelection()
     }
-
-    // MARK: - V243 (#2): Durchgehende Auswahl über die GANZE Nachricht
-
-    /// Der gerenderte Markdown-Block besteht aus vielen kleinen `UITextView`s
-    /// (eine pro Absatz/Listenzeile/Tabellenzelle/Mathe-Formel), was die
-    /// System-Auswahl auf einzelne Zeilen beschränkte. Eine vollständige
-    /// `ChatSelectableTextView` übernimmt auf Long-Press die Auswahl: Layout
-    /// und Darstellung bleiben 1:1 erhalten, aber der Nutzer kann von der
-    /// ersten bis zur letzten Zeile durchgehend markieren.
-    private func setupWholeMessageSelection() {
-        builtPlainText = plainTextForMarkdownSelection(markdown)
-        selectionTextView.text = builtPlainText
-        selectionTextView.font = UIFont.systemFont(ofSize: 16)
-        selectionTextView.textColor = .white
-        // Nicht `isHidden`, sondern alpha 0.02 + interaction OFF: so übernimmt
-        // beim Long-Press EXACT diese TextView die native System-Lupe und die
-        // blauen Auswahlgriffe für die ganze Nachricht (kein Konflikt mit den
-        // vielen kleinen Block-TextViews darunter).
-        selectionTextView.isHidden = false
-        selectionTextView.alpha = 0.02
-        selectionTextView.isUserInteractionEnabled = false
-        selectionTextView.backgroundColor = .clear
-        selectionTextView.textContainerInset = .zero
-        selectionTextView.onOpenLink = { [weak self] url in self?.onOpenLink?(url) }
-        selectionTextView.onSelectionChange = { [weak self] _ in
-            self?.onSelectionChange?()
-        }
-        addSubview(selectionTextView)
-        bringSubviewToFront(selectionTextView)
-        let longPress = UILongPressGestureRecognizer(
-            target: self, action: #selector(beginWholeMessageSelection(_:)))
-        longPress.minimumPressDuration = 0.35
-        longPress.cancelsTouchesInView = false
-        longPress.delegate = self
-        addGestureRecognizer(longPress)
-        selectionGesture = longPress
-    }
-
-    private func plainTextForMarkdownSelection(_ md: String) -> String {
-        var out: [String] = []
-        var inCode = false
-        for rawLine in md.components(separatedBy: "\n") {
-            var line = rawLine
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") { inCode.toggle(); continue }
-            if !inCode {
-                line = line.replacingOccurrences(of: "\\", with: "")
-                          .replacingOccurrences(of: "[", with: "")
-                          .replacingOccurrences(of: "]", with: "")
-                          .replacingOccurrences(of: "(", with: "")
-                          .replacingOccurrences(of: ")", with: "")
-            }
-            // Tabellen-Trennzeichen ausblenden, Inhalt behalten.
-            if !inCode, trimmed.hasPrefix("|") {
-                line = line.replacingOccurrences(of: "|", with: "  ")
-            }
-            out.append(line)
-        }
-        return out.joined(separator: "\n")
-    }
-
-    @objc private func beginWholeMessageSelection(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began else { return }
-        enterWholeMessageSelection(at: gesture.location(in: self))
-    }
-
-    func enterWholeMessageSelection(at point: CGPoint? = nil) {
-        guard !selectionOverlayVisible else { return }
-        selectionOverlayVisible = true
-        markdownBlocksHidden = true
-        for sub in subviews where sub !== selectionTextView { sub.isHidden = true }
-        selectionTextView.frame = CGRect(x: 0, y: 0, width: max(20, bounds.width),
-                                         height: max(20, laidOutHeight))
-        selectionTextView.alpha = 1
-        selectionTextView.isUserInteractionEnabled = true
-        selectionTextView.becomeFirstResponder()
-        bringSubviewToFront(selectionTextView)
-        if let point {
-            let tapped = selectionTextView.closestPosition(to: point)
-            if let tapped {
-                selectionTextView.selectedTextRange = selectionTextView.textRange(
-                    from: tapped, to: tapped)
-            }
-        }
-        onSelectionChange?()
-    }
-
-    func exitWholeMessageSelection() {
-        let wasVisible = selectionOverlayVisible
-        selectionOverlayVisible = false
-        selectionTextView.resignFirstResponder()
-        selectionTextView.selectedRange = NSRange(location: 0, length: 0)
-        selectionTextView.alpha = 0.02
-        selectionTextView.isUserInteractionEnabled = false
-        if wasVisible {
-            markdownBlocksHidden = false
-            for sub in subviews where sub !== selectionTextView { sub.isHidden = false }
-            onSelectionChange?()
-        }
-    }
-
-    var isWholeMessageSelectionActive: Bool { selectionOverlayVisible }
 
     required init?(coder: NSCoder) { fatalError("init(markdown:)") }
 
@@ -835,11 +735,6 @@ final class MarkdownMessageView: UIView, UIGestureRecognizerDelegate {
         super.layoutSubviews()
         if !defersContentLayout && abs(bounds.width - lastWidth) > 0.5 {
             layoutBlocks(width: bounds.width)
-        }
-        if selectionOverlayVisible, abs(bounds.width - lastSelectionWidth) > 0.5 {
-            lastSelectionWidth = bounds.width
-            selectionTextView.frame = CGRect(x: 0, y: 0, width: max(20, bounds.width),
-                                             height: max(20, laidOutHeight))
         }
     }
 
@@ -1339,22 +1234,13 @@ final class MarkdownMessageView: UIView, UIGestureRecognizerDelegate {
         return out
     }
 
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        true
-    }
-
     // MARK: - Layout
 
     private func layoutBlocks(width: CGFloat) {
         lastWidth = width
         var y: CGFloat = 0
         for (v, spacing) in blocks {
-            if v.superview !== self {
-                v.isHidden = selectionOverlayVisible
-                addSubview(v)
-            }
-            if selectionOverlayVisible { bringSubviewToFront(selectionTextView) }
+            if v.superview !== self { addSubview(v) }
             var h: CGFloat = 1
             if let table = v as? MarkdownTableView {
                 h = max(1, table.layoutCells(width: width))
