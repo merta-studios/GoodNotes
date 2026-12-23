@@ -43687,7 +43687,6 @@ extension NotebookView {
                                          y: fingerScrollView.contentOffset.y)
         squeezeHoldStartedWithPalette = !squeezeRing.isHidden
 
-        let store = AppSettingsStore.shared
         let hold = squeezeHoldAction
         let once = squeezeOnceAction
 
@@ -43814,9 +43813,10 @@ extension NotebookView {
             squeezeHoldLassoPoints.append(norm)
         }
         let path = UIBezierPath()
-        let screen = { (p: CGPoint) -> CGPoint in
-            CGPoint(x: pageFrame.minX + p.x * pageFrame.width,
-                    y: pageFrame.minY + p.y * pageFrame.height)
+        let screen = { [weak self] (p: CGPoint) -> CGPoint in
+            let frame = self?.pageFrame ?? .zero
+            return CGPoint(x: frame.minX + p.x * frame.width,
+                           y: frame.minY + p.y * frame.height)
         }
         if let first = squeezeHoldLassoPoints.first {
             path.move(to: screen(first))

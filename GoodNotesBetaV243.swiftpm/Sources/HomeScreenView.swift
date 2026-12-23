@@ -4268,7 +4268,6 @@ final class ImportModalOverlayView: UIView {
     @objc private func importTapped() {
         guard !importInFlight, let url = shareURL else { return }
         HomePencilHaptics.confirmImpact(in: importButton)
-        let current = selectedImportOption === currentDocButton
         let pickMode = selectedImportOption === pickDocButton
         let position: PageInsertPosition
         switch insertPositionChoice {
