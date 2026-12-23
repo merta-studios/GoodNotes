@@ -634,12 +634,12 @@ enum GoodNotesArchiveImporter {
                 if case .fixed32(let h)? = cf.first(where: { $0.number == 2 })?.value { ch = CGFloat(Float(bitPattern: h)) }
             }
             if cw != nil || paper != nil {
-                let prev = layerInfo[layer]
-                let newPaper = paper ?? prev?.paper
-                let newPage = paper != nil ? page : (prev?.page ?? 0)
-                let newW = cw ?? prev?.w
-                let newH = ch ?? prev?.h
-                layerInfo[layer] = (newPaper, newW, newH, newPage)
+                var prev = layerInfo[layer]
+                prev?.paper = paper ?? prev?.paper
+                prev?.page = paper != nil ? page : (prev?.page ?? 0)
+                prev?.w = cw ?? prev?.w
+                prev?.h = ch ?? prev?.h
+                layerInfo[layer] = prev ?? (paper, cw, ch, page)
             }
         }
         // Papier-UUID → Attachments-Dateiname (f1 Paper, f6.f2 Attachment)
