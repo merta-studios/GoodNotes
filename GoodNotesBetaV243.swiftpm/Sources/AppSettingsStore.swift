@@ -96,6 +96,21 @@ enum PencilActionOption: String, CaseIterable {
     }
 }
 
+/// V243 (#7): Optionen für „Zusammendrücken und halten“.
+enum PencilSqueezeHoldAction: String, CaseIterable {
+    case none = "none"
+    case movePage = "movePage"
+    case lasso = "lasso"
+
+    var title: String {
+        switch self {
+        case .none: return "Keine Aktion"
+        case .movePage: return "Seite verschieben"
+        case .lasso: return "Lasso benutzen"
+        }
+    }
+}
+
 enum ExportFormatOption: String, CaseIterable {
     case pdf = "pdf"
     case image = "image"
@@ -309,6 +324,7 @@ final class AppSettingsStore {
         static let pencilHoverPreviewTranslucent = "goodnotes.settings.pencilHoverPreviewTranslucent.v198"
         static let pencilDoubleTapAction = "goodnotes.settings.pencilDoubleTapAction"
         static let pencilProSqueezeAction = "goodnotes.settings.pencilProSqueezeAction"
+        static let pencilProHoldAction = "goodnotes.settings.pencilProHoldAction"
         static let selectedExportFormat = "goodnotes.export.selectedFormat"
         static let exportKeepTemplate = "goodnotes.export.keepTemplate"
         // V189 (#15): Reset persisted default to `false` ("Als Zip-Datei" off by default).
@@ -395,6 +411,15 @@ final class AppSettingsStore {
         didSet {
             guard oldValue != pencilProSqueezeAction else { return }
             defaults.set(pencilProSqueezeAction.rawValue, forKey: Keys.pencilProSqueezeAction)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    /// V243 (#7): „Zusammendrücken und halten“ (Standard: Keine Aktion).
+    var pencilProHoldAction: PencilSqueezeHoldAction {
+        didSet {
+            guard oldValue != pencilProHoldAction else { return }
+            defaults.set(pencilProHoldAction.rawValue, forKey: Keys.pencilProHoldAction)
             NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         }
     }
@@ -510,6 +535,8 @@ final class AppSettingsStore {
         } else {
             self.pencilProSqueezeAction = .showToolPalette
         }
+        self.pencilProHoldAction = PencilSqueezeHoldAction(rawValue:
+            defaults.string(forKey: Keys.pencilProHoldAction) ?? "") ?? .none
         self.pencilProHapticsEnabled = defaults.object(forKey: Keys.pencilProHapticsEnabled) == nil
             ? true : defaults.bool(forKey: Keys.pencilProHapticsEnabled)
         self.pencilProShadowEnabled = defaults.object(forKey: Keys.pencilProShadowEnabled) == nil
@@ -587,6 +614,7 @@ final class AppSettingsStore {
         pencilHoverToolPreviewEnabled = true
         pencilDoubleTapAction = .switchEraserAndLastTool
         pencilProSqueezeAction = .showToolPalette
+        pencilProHoldAction = .none
         pencilProHapticsEnabled = true
         pencilProShadowEnabled = true
         stylusInputMode = .otherStylus

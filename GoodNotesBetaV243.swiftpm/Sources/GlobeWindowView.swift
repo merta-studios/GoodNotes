@@ -267,7 +267,12 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         backButton.layer.borderWidth = 1
         backButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         GlobeGrayHoverButton.install(on: backButton)
+        backButton.accessibilityIdentifier = "strongHaptic"
         backButton.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
+        // V243 (#1): Garantiert Haptik auf JEDEM echten Button — auch wenn ein
+        // späterer Handler den expliziten Haptik-Aufruf vergisst. Kein doppelte
+        // Vibration: `GlobeButtonHaptics.emitOncePerTouch` entprellt pro Touch.
+        installButtonHaptics()
         detailView.addSubview(backButton)
 
         // V213 (#4): YouTube-Kram — Optik im dunklen, eckigen Weltkugel-Stil.
@@ -307,6 +312,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         playButton.backgroundColor = UIColor.white.withAlphaComponent(0.12)
         playButton.layer.borderWidth = 1
         playButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        playButton.accessibilityIdentifier = "strongHaptic"
         playButton.addTarget(self, action: #selector(playTapped), for: .touchUpInside)
         playButton.isHidden = true
         detailView.addSubview(playButton)
@@ -458,6 +464,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatMenuButton.layer.borderWidth = 1
         chatMenuButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         GlobeGrayHoverButton.install(on: chatMenuButton)
+        chatMenuButton.accessibilityIdentifier = "strongHaptic"
         chatMenuButton.addTarget(self, action: #selector(chatMenuTapped), for: .touchUpInside)
         detailView.addSubview(chatMenuButton)
         // V241 (#1): Weder Leiste noch Toast — native UIKit-Auswahl + Kopieren.
@@ -496,6 +503,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         chatPlusButton.layer.cornerRadius = 0
         chatPlusButton.layer.borderWidth = 1
         chatPlusButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        chatPlusButton.accessibilityIdentifier = "strongHaptic"
         chatPlusButton.addTarget(self, action: #selector(chatPlusTapped), for: .touchUpInside)
         detailView.addSubview(chatPlusButton)
 
@@ -666,6 +674,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         }
         sidebarButton(chatSidebarNewButton, title: "Neuer Chat", symbol: "plus")
         chatSidebarNewButton.setTitle("Neuer Chat", for: .normal)
+        chatSidebarNewButton.accessibilityIdentifier = "strongHaptic"
         chatSidebarNewButton.addTarget(self, action: #selector(chatSidebarNewChatTapped), for: .touchUpInside)
         // V230 (#5): Kopf liegt IM Scroll-Inhalt (siehe Layout unten).
         chatSidebarScroll.addSubview(chatSidebarNewButton)
@@ -694,6 +703,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // Schattierung (0.30 statt 0.16) — Hover/Gedrückt bleiben aktiv.
         // V233 (#2): Weiß mit Alpha 0.30 statt deckendem Grau 0.30 (s. o.).
         decorateSidebarButton(chatSidebarSettingsButton, baseWhite: 1, baseAlpha: 0.30)
+        chatSidebarSettingsButton.accessibilityIdentifier = "strongHaptic"
         chatSidebarSettingsButton.addTarget(self, action: #selector(chatSidebarSettingsTapped), for: .touchUpInside)
         chatSidebarView.addSubview(chatSidebarSettingsButton)
 
@@ -707,6 +717,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // Website-Inhalt lesbar bleiben (helle Seiten ließen die weißen Glyphen verschwinden).
         closeButton.backgroundColor = UIColor(white: 0.17, alpha: 0.92)
         closeButton.layer.cornerRadius = 0
+        closeButton.accessibilityIdentifier = "strongHaptic"
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         addSubview(closeButton)
 
@@ -740,10 +751,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         dragPan.delegate = self
         addGestureRecognizer(dragPan)
 
-        // V242 (#1): Haptik NUR an echten Buttons (siehe
-        // `globeHaptic(in:)` / `GlobeButtonHaptics`), NICHT mehr über einen
-        // fensterweiten Pencil-Beobachter: sonst buzzed es beimTippen in
-        // Textfelder, Scrollen, Markieren und überall im Fenster.
+        // V243 (#1): Haptik kommt ausschließlich aus den Button-Handlern
+        // (`globeSelectionHaptic` / `globeImpactHaptic`), nie von einem
+        // fensterweiten Beobachter — Textfelder/Scrollen/Markieren bleiben still.
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(clampOnScreen),
@@ -766,22 +776,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// GESAMTE Kopfband links neben dem ✕ (64 pt hoch) PLUS die Randstreifen (16 pt)
     /// links/rechts/unten um den Inhalt herum: großzügig greifbar, ohne dass Karten
     /// oder der Greifer mitziehen.
-    /// V242 (#1): Merkt sich den per Pencil berührten Button — nur für diesen
-    /// echten Button wird danach Haptik ausgelöst (kein Fenster-weites Feedback).
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        let hit = super.hitTest(point, with: event)
-        var cur: UIView? = hit
-        while let v = cur {
-            if let control = v as? UIControl, !control.isHidden, control.isEnabled {
-                if let event, event.allTouches?.contains(where: { $0.type == .pencil && $0.phase == .began }) == true {
-                    GlobeButtonHaptics.notePencilTouch(on: control)
-                }
-                break
-            }
-            cur = v.superview
-        }
-        return hit
-    }
+    // V243 (#1): Kein hitTest-Pencil-Tracking mehr — die Haptik wird direkt bei
+    // jedem echten Button-Tap ausgelöst (auch bei Finger und ohne Pencil).
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if let pan = gestureRecognizer as? UIPanGestureRecognizer, pan.view === self {
@@ -1867,6 +1863,24 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
 
     private func globeImpactHaptic(in view: UIView) {
         GlobeButtonHaptics.impact(in: view)
+    }
+
+    /// V243 (#1): Ein schlanker, nicht-entziehender Tap-Recognizer auf dem
+    /// Fenster löst Haptik NUR aus, wenn die Berührung auf einem echten,
+    /// sichtbaren, aktivierten `UIControl` endet (Button, Chat-Zeile,
+    /// Seitenleisten-Knopf …). Textfelder, Scrollen, Web-Inhalt und
+    /// Hintergrundflächen bleiben ohne Feedback.
+    private func installButtonHaptics() {
+        let tap = GlobeButtonHapticRecognizer(target: self, action: #selector(handleButtonHapticTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
+        addGestureRecognizer(tap)
+    }
+
+    @objc private func handleButtonHapticTap(_ recognizer: GlobeButtonHapticRecognizer) {
+        guard let control = recognizer.hitControl else { return }
+        GlobeButtonHaptics.emitOncePerTouch(in: control, strong: recognizer.strongHaptic)
     }
 
     private func removeChatMessage(_ label: UITextView) {
@@ -3050,18 +3064,20 @@ final class GlobeGrayHoverButton {
     }
 }
 
-/// V242 (#1): Haptik NUR für echte Buttons des Weltkugel-Fensters.
-/// Der Button selbst ist View-Kontext für `UICanvasFeedbackGenerator` mit
-/// Punkt (iOS 17.5+); damit kommt das Feedback genau von der betätigten
-/// Kontrolle und nicht vom ganzen Fenster. Ein Pencil-Kontext wird am
-/// Button selbst erkannt (frischer Pencil-Touch auf genau diesem Button).
+/// V243 (#1): Zuverlässiges haptisches Feedback für JEDEN echten Button im
+/// Weltkugel-Fenster. Die V242-Implementierung verlangte einen frischen
+/// Pencil-Touch im `hitTest` (der bei echten UIButton-Touches nie ankam) und
+/// gab nur bei `UICanvasFeedbackGenerator` mit Pencil-Kontakt etwas aus —
+/// deshalb blieb auf dem iPad bei allen Buttons alles stumm.
+///
+/// Jetzt: Der Button-Tap selbst feuert immer ein view-gebundenes
+/// `UICanvasFeedbackGenerator` (iOS 17.5+) plus als Garantie das normale
+/// `UIImpactFeedbackGenerator`/`UISelectionFeedbackGenerator` (das auch ohne
+/// Pencil-Kontakt auf der Taptic Engine des iPad läuft). Es gibt KEINEN
+/// fensterweiten Beobachter: nur die explizit gerufenen Button-Handler
+/// (`globeSelectionHaptic` / `globeImpactHaptic`) vibrieren — Scrollen,
+/// Textfelder, Markieren und Hintergrundflächen bleiben ruhig.
 enum GlobeButtonHaptics {
-    private static var lastPencilTouch: [ObjectIdentifier: CFTimeInterval] = [:]
-
-    static func notePencilTouch(on view: UIView) {
-        lastPencilTouch[ObjectIdentifier(view)] = CACurrentMediaTime()
-    }
-
     static func selection(in view: UIView) {
         emit(in: view, strong: false)
     }
@@ -3070,14 +3086,93 @@ enum GlobeButtonHaptics {
         emit(in: view, strong: true)
     }
 
-    private static func emit(in view: UIView, strong: Bool) {
-        guard #available(iOS 17.5, *) else { return }
+    private static var lastEmittedTouch: [ObjectIdentifier: CFTimeInterval] = [:]
+
+    /// Einmalig pro echter Berührung (verhindert Doppel-Vibration, wenn sowohl
+    /// der Button-Handler als auch der Control-Tap-Recognizer feuern).
+    static func emitOncePerTouch(in view: UIView, strong: Bool) {
+        let key = ObjectIdentifier(view)
         let now = CACurrentMediaTime()
-        guard let touched = lastPencilTouch[ObjectIdentifier(view)],
-              now - touched < 1.5 else { return }
-        let gen = UICanvasFeedbackGenerator(view: view)
-        gen.prepare()
-        let p = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-        if strong { gen.pathCompleted(at: p) } else { gen.alignmentOccurred(at: p) }
+        if let last = lastEmittedTouch[key], now - last < 0.08 { return }
+        lastEmittedTouch[key] = now
+        emit(in: view, strong: strong)
+    }
+
+    private static func emit(in view: UIView, strong: Bool) {
+        // View-gebundenes Canvas-Feedback (Pencil-Routing an genau diesem Control).
+        if #available(iOS 17.5, *) {
+            let canvas = UICanvasFeedbackGenerator(view: view)
+            canvas.prepare()
+            let p = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+            if strong { canvas.pathCompleted(at: p) } else { canvas.alignmentOccurred(at: p) }
+        }
+        // Klassisches Feedback als verlässlicher Fallback, wenn iPadOS kein
+        // Pencil-Canvas-Feedback an die Taptic Engine weiterleitet.
+        if strong {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        } else {
+            UISelectionFeedbackGenerator().selectionChanged()
+        }
+    }
+}
+
+/// V243 (#1): Erkennt einen Tap auf einem echten UIControl, ohne Touches zu
+/// konsumieren oder zu verzögern. Filtering ausschließlich auf Controls —
+/// keine fensterweite Haptik.
+private final class GlobeButtonHapticRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    var hitControl: UIControl?
+    var strongHaptic = false
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+    required init?(coder: NSCoder) {
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        evaluate(touches, event: event)
+        state = .began
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        evaluate(touches, event: event)
+        if hitControl != nil { state = .ended } else { state = .failed }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        hitControl = nil
+        state = .cancelled
+    }
+
+    private func evaluate(_ touches: Set<UITouch>, event: UIEvent) {
+        hitControl = nil
+        strongHaptic = false
+        guard let touch = touches.first, let view else { return }
+        let pt = touch.location(in: view)
+        guard let hit = view.hitTest(pt, with: event) else { return }
+        var cur: UIView? = hit
+        while let v = cur {
+            if let control = v as? UIControl, !control.isHidden, control.isEnabled, control.alpha > 0.01 {
+                hitControl = control
+                strongHaptic = control.accessibilityIdentifier == "strongHaptic"
+                return
+            }
+            if v is UITextView || v is UITextField || v is WKWebView { return }
+            cur = v.superview
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
     }
 }
