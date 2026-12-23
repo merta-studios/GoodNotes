@@ -1616,46 +1616,9 @@ enum TextBoxGeometry {
         ctx.rotate(by: angle)
         let localRect = CGRect(x: -width * 0.5, y: -height * 0.5, width: width, height: height)
 
-        // V243 (#3): Der Textfeldstil geht STRIKT um den tatsächlichen Text
-        // (Glyph-Bounds), NICHT um die Lasso-Auswahlbox / den Box-Rand mit
-        // seinem Abstand. Dazu wird zuerst die Textbreite gemessen und die
-        // Zeilen-Glyph-Box via NSLayoutManager bestimmt; Stil-Rahmen und
-        // Hintergrund werden genau auf diese Text-Bounds gelegt.
-        let insetRef = uniformInsetRef(for: data.formatting)
-        let inset = insetRef * scale
-        let styleRect: CGRect = {
-            guard !data.text.isEmpty else { return localRect }
-            let maxTextW = max(2, localRect.width - inset * 2)
-            let attr = data.attributedString(scale: scale, applyLineSpacing: false)
-            let storage = NSTextStorage(attributedString: attr)
-            let manager = NSLayoutManager()
-            manager.usesFontLeading = false
-            let container = NSTextContainer(size: CGSize(width: maxTextW, height: 100_000))
-            container.lineFragmentPadding = 0
-            manager.addTextContainer(container)
-            storage.addLayoutManager(manager)
-            manager.ensureLayout(for: container)
-            let used = manager.usedRect(for: container)
-            let glyphW = min(maxTextW, max(4, ceil(used.width) + 2 * scale))
-            let glyphH = min(max(4, localRect.height - inset * 2),
-                             max(ceil(used.height), data.formatting.fontSize > 0
-                                 ? CGFloat(data.formatting.fontSize) * scale : 0))
-            // Linksbündig am Textanfang (bzw. gemäß Ausrichtung), vertikal
-            // zentriert zur tatsächlichen Textzeile — kein Lasso-Padding.
-            let x: CGFloat
-            switch data.formatting.alignment {
-            case .center: x = localRect.midX - glyphW * 0.5
-            case .right: x = localRect.maxX - inset - glyphW
-            default: x = localRect.minX + inset
-            }
-            let y = localRect.midY - glyphH * 0.5
-            let r = CGRect(x: x, y: y, width: glyphW, height: glyphH)
-            return r.intersection(localRect)
-        }()
-
         if !style.isNone {
-            let radius = resolvedCornerRadius(for: style, boxSize: styleRect.size, scale: scale)
-            let boxPath = UIBezierPath(roundedRect: styleRect, cornerRadius: radius)
+            let radius = resolvedCornerRadius(for: style, boxSize: localRect.size, scale: scale)
+            let boxPath = UIBezierPath(roundedRect: localRect, cornerRadius: radius)
 
             if style.hasShadow {
                 ctx.setShadow(offset: CGSize(width: 0, height: 3 * scale),
@@ -1683,7 +1646,9 @@ enum TextBoxGeometry {
             }
         }
 
-        let textRect = styleRect
+        let insetRef = uniformInsetRef(for: data.formatting)
+        let inset = insetRef * scale
+        let textRect = localRect.insetBy(dx: inset, dy: inset)
         guard textRect.width > 1, textRect.height > 1, !data.text.isEmpty else { return }
 
         let innerWRef = max(2, width / scale - insetRef * 2)
