@@ -212,6 +212,25 @@ private struct GNProtobuf {
         guard case .bytes(let data) = value else { return nil }
         return String(data: data, encoding: .utf8)
     }
+
+    /// Liest einen 32-Bit-IEEE-Float aus den GoodNotes-Protobuf-Feldern
+    /// (Wire-Typ 5 `fixed32` oder Wire-Typ 2 mit 4-Byte-Payload).
+    static func float(_ value: GNWireValue) -> CGFloat? {
+        switch value {
+        case .fixed32(let bits):
+            return CGFloat(Float(bitPattern: bits))
+        case .fixed64(let bits):
+            return CGFloat(Float(bitPattern: UInt32(truncatingIfNeeded: bits)))
+        case .bytes(let data) where data.count == 4:
+            let bits = UInt32(data[data.startIndex]) |
+                (UInt32(data[data.startIndex + 1]) << 8) |
+                (UInt32(data[data.startIndex + 2]) << 16) |
+                (UInt32(data[data.startIndex + 3]) << 24)
+            return CGFloat(Float(bitPattern: bits))
+        default:
+            return nil
+        }
+    }
 }
 
 // MARK: - Apple LZ4 (`bv41…bv4$`) + `tpl\0` Punktdaten
@@ -633,7 +652,7 @@ enum GoodNotesArchiveImporter {
         }
         // 2) Seiten (f54 create, f3 Layer-Reassign, f55 Move; f56 = gelöscht).
         var created: [String] = []
-        var layerByPage: [String: (Int, String)] = [:]
+        var layerByPage: [String: (Int, Data)] = [:]
         var positionByPage: [String: (Int, Data)] = [:]
         var deleted: Set<String> = []
         let byPrefix = Dictionary(uniqueKeysWithValues: memberNames.map { (String($0.dropFirst("notes/".count).prefix(32)), $0) })
@@ -675,7 +694,7 @@ enum GoodNotesArchiveImporter {
         for key in created where !deleted.contains(key) {
             guard let member = byPrefix[key] else { continue }
             var meta = PageMeta(member: member)
-            if let layer = layerByPage[key]?.1,
+            if let layer = uuidString(layerByPage[key]?.1),
                let info = layerInfo[layer] {
                 meta.canvasWidth = info.w
                 meta.canvasHeight = info.h
