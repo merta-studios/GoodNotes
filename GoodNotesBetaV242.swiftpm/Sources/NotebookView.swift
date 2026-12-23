@@ -430,8 +430,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private let upperBar = UIView()
     private let lowerBar = UIView()
-    private let barContainer = BarContainerView()
-    private let floatingBar = TouchBlockingBarView()
+    fileprivate let barContainer = BarContainerView()
+    fileprivate let floatingBar = TouchBlockingBarView()
     private let modeButton = EraserModeButton(frame: .zero)
     private let controlsButton = AccessoryButton(frame: .zero)
     private let sizeButtons = [EraserSizeButton(index: 0, diameter: 28),
@@ -712,6 +712,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// Tap-Enden dürfen dann nichts beenden (ruhende Hand beim Schreiben).
     private func palmRecentlySeen() -> Bool {
         CACurrentMediaTime() - lastPalmTouchSeenAt < 0.6
+    }
+
+    /// V242 (#2): Nur ein echter, ruhender Handballen schützt die laufende
+    /// Texteingabe vor ungewolltem Commit/Box-Modus. Ein bewusster Single-Tap
+    /// außerhalb des Textfeldes mit dem Finger darf die Eingabe beenden.
+    private var textEditingHasActivePalm: Bool {
+        guard editingTextStrokeID != nil else { return false }
+        return palmIsCurrentlyResting || palmRecentlySeen()
     }
 
     /// V221 (#10): 90°-Pan-Snap (V220 #14) RÜCKGÄNIG (aus Zoom-Bereich UND Zoom-Ansicht).
@@ -25836,7 +25844,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     /// then snapped back — exactly the "content does not follow the page and flickers to wrong
     /// positions" report. The presentation layers are the source of truth whenever they exist:
     /// outside an animation they simply equal the model values.
-    private func presentationAwarePageFrame() -> CGRect {
+    fileprivate func presentationAwarePageFrame() -> CGRect {
         // V136: during CA-owned motion the coordinator's animated rectangle is
         // the single visible-paper truth for every consumer.
         if paperMotionOwnsConsumers, paperMotion.hasValidFrame {
