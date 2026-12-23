@@ -7200,12 +7200,12 @@ final class SettingsModalOverlayView: UIView, UITextViewDelegate {
         // V243 (#7): Hinweis immer unter der Strichvorschau, wenn kein Pencil
         // gekoppelt ist (auch im Untermenü erreichbar, Schalter transparent + AUS).
         hoverPencilHintLabel.text = "Nur verfügbar bei einem gekoppelten Apple Pencil USB-C, 2. Generation oder Pro!"
-        hoverPencilHintLabel.font = AppTheme.futura(13)
+        hoverPencilHintLabel.font = AppTheme.futuraMedium(13)
         hoverPencilHintLabel.textColor = AppTheme.muted
         hoverPencilHintLabel.numberOfLines = 0
         hoverPreviewScroll.addSubview(hoverPencilHintLabel)
         squeezePencilHintLabel.text = "Nur verfügbar bei einem gekoppelten Apple Pencil USB-C, 2. Generation oder Pro!"
-        squeezePencilHintLabel.font = AppTheme.futura(13)
+        squeezePencilHintLabel.font = AppTheme.futuraMedium(13)
         squeezePencilHintLabel.textColor = AppTheme.muted
         squeezePencilHintLabel.numberOfLines = 0
         squeezeScroll.addSubview(squeezePencilHintLabel)
