@@ -14,7 +14,7 @@ import UIKit
 //   attachments/<UUID>        -> eingebettete PDFs / JPEGs
 //   thumbnail.jpg             -> Vorschaubild
 //
-// Dieser Importer liest das ZIP自带 (kein externer ZIP-Reader nötig),
+// Dieser Importer liest das ZIP selbst (kein externer ZIP-Reader nötig),
 // dekodiert die standard-Protobuf-Suchblöcke (Texte, Wortboxes, OCR-Rechte)
 // und baut daraus echte `NotebookPage`s mit editierbaren Textfeldern und
 // Bildobjekten, wie sie `GodNotesAdvancedFile` / unsere App verwendet.
@@ -84,27 +84,27 @@ private struct GNZIPReader {
         guard entry.method == 8 else { return nil }
         let capacity = max(entry.uncompressedSize, 1)
         var output = [UInt8](repeating: 0, count: capacity)
-        let decoded = compressed.withUnsafeBytes { src in
-            output.withUnsafeMutableBytes { dst in
-                compression_decode_buffer(dst.baseAddress!.assumingMemoryBound(to: UInt8.self), dst.count,
-                                          src.baseAddress!.assumingMemoryBound(to: UInt8.self), src.count,
-                                          nil, COMPRESSION_DEFLATE)
-            }
-        }
-        guard decoded > 0 else {
-            // Fallback: manche Archive nutzen zlib-Rahmen statt rohem Deflate.
-            output = [UInt8](repeating: 0, count: capacity)
-            let retry = compressed.withUnsafeBytes { src in
-                output.withUnsafeMutableBytes { dst in
-                    compression_decode_buffer(dst.baseAddress!.assumingMemoryBound(to: UInt8.self), dst.count,
-                                              src.baseAddress!.assumingMemoryBound(to: UInt8.self), src.count,
+        // Apple `COMPRESSION_ZLIB` ist rohes DEFLATE (RFC 1951, ohne Zlib-Rahmen) —
+        // genau das, was ZIP-Einträge mit Methode 8 enthalten.
+        func inflate(_ src: Data) -> Int {
+            src.withUnsafeBytes { s in
+                output.withUnsafeMutableBytes { d in
+                    compression_decode_buffer(d.baseAddress!.assumingMemoryBound(to: UInt8.self), d.count,
+                                              s.baseAddress!.assumingMemoryBound(to: UInt8.self), s.count,
                                               nil, COMPRESSION_ZLIB)
                 }
             }
-            guard retry > 0 else { return nil }
-            return Data(output[0..<retry])
         }
-        return Data(output[0..<decoded])
+        let decoded = inflate(compressed)
+        if decoded > 0 { return Data(output[0..<decoded]) }
+        // Fallback für Einträge mit 2-Byte-Zlib-Kopf vor dem DEFLATE-Strom.
+        if compressed.count > 6, compressed[compressed.startIndex] == 0x78 {
+            output = [UInt8](repeating: 0, count: capacity)
+            let stripped = compressed[(compressed.startIndex + 2)..<(compressed.endIndex - 4)]
+            let retry = inflate(Data(stripped))
+            if retry > 0 { return Data(output[0..<retry]) }
+        }
+        return nil
     }
 }
 
