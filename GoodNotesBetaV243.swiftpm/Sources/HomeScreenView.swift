@@ -3459,8 +3459,6 @@ final class ImportModalOverlayView: UIView {
     private let step2QuestionLabel = UILabel()
     private let insertAsPageButton = ImportSourceOptionRow(title: "Als neue Seite einfügen",
                                                            assetName: "B02AlsNeueSeiteEinfuegenFarbe")
-    private let insertAsImageButton = ImportSourceOptionRow(title: "Als Bild einfügen",
-                                                            assetName: "G44AlsBildEinfuegenFarbe")
     // V211 (#3d): „das Scrollen auf Dokumenten der Auswahl muss funktionieren" — ein
     // PLAIN UIScrollView bricht Zeilen-Touches bei UIControl NICHT ab
     // (`touchesShouldCancel` = false bei UIControl) = Scrollen auf Dokumentzeilen ging
@@ -3622,7 +3620,6 @@ final class ImportModalOverlayView: UIView {
                                      for: .touchUpInside)
         insertAsPageButton.isHidden = true
         docTreeScroll.addSubview(insertAsPageButton)
-        insertAsImageButton.isUserInteractionEnabled = true
         // V211 (#3e): Schritt-3-Karten — gleiche Gestaltung wie Schritt 2.
         // V213 (#3a): „Der Kreis bei Schritt 3 darf nicht gefärbt sein sondern so wie die
         // anderen" — Ring-Optik EXAKT wie Schritt 1/2 (klar + 1,6 pt grüne Kontur,
@@ -3667,10 +3664,6 @@ final class ImportModalOverlayView: UIView {
         [positionAboveButton, positionBelowButton, positionLastButton].forEach {
             $0.addTarget(self, action: #selector(insertPositionTapped(_:)), for: .touchUpInside)
         }
-        insertAsImageButton.addTarget(self, action: #selector(insertTypeTapped(_:)),
-                                      for: .touchUpInside)
-        insertAsImageButton.isHidden = true
-        docTreeScroll.addSubview(insertAsImageButton)
 
         // V209 (#6d): „wenn man scrollt soll sich das FENSTER bewegen und nicht die
         // Dokumente" — der Scroll trägt jetzt den GESAMTEN Fensterinhalt (Schritt 1 + 2);
@@ -3757,7 +3750,6 @@ final class ImportModalOverlayView: UIView {
         // — Dokument-Auswahl, Einfüge-Modus und Baum-Grün werden geleert.
         selectedDocID = nil
         insertAsPageButton.isSelectedMode = false
-        insertAsImageButton.isSelectedMode = false
         for (i, row) in docTreeRows.enumerated() where i < treeKind.count {
             configureTreeRow(row, at: i)
         }
@@ -3770,35 +3762,15 @@ final class ImportModalOverlayView: UIView {
     // MARK: - V208 (#7): Schritt 2
 
     @objc private func insertTypeTapped(_ sender: UIControl) {
-        // V208 (#7c): Typ-Auswahl „Als neue Seite einfügen"/„Als Bild einfügen" — Radio.
-        guard sender !== insertAsImageButton || !hasMultipleShareItems else { return }
-        // V219 (#4): Re-Tap auf den schon gewählten Typ = kein Rebuild/Scroll.
-        // V220 (#6): „Manchmal erscheint das mit wo es eingefügt werden soll gar nicht
-        // erst" — der Guard hatte bei vorab gesetzter Auswahl `setStep3Visible` nie
-        // laufen lassen. Jetzt wird Schritt 3/beim Import-Button-Status BEI JEDEM TAP
-        // konsistent gesetzt; nur die schwere Arbeit bleibt beim Re-Tap aus.
-        let alreadySelected2 = (sender === insertAsPageButton && insertAsPageButton.isSelectedMode)
-            || (sender === insertAsImageButton && insertAsImageButton.isSelectedMode)
-        if alreadySelected2 {
-            setStep3Visible(sender === insertAsPageButton)
-            updateImportSelectionChrome()
-            updateImportButtonVisibility()
-            return
-        }
-        insertAsPageButton.isSelectedMode = (sender === insertAsPageButton)
-        insertAsImageButton.isSelectedMode = (sender === insertAsImageButton)
-        // V211 (#3e): bei „Als neue Seite einfügen" Trennlinie + Schritt 3 „Welche
-        // Seite?" (überblenden), bei „Als Bild" wieder aus.
+        // V243 (#4): „Als Bild einfügen“ entfernt — ein .goodnotes-/PDF-Import
+        // erzeugt immer echte Seiten. Re-Tap ist idempotent.
+        insertAsPageButton.isSelectedMode = true
         insertPositionChoice = nil
         positionAboveButton.isSelectedMode = false
         positionBelowButton.isSelectedMode = false
         positionLastButton.isSelectedMode = false
-        setStep3Visible(sender === insertAsPageButton)
+        setStep3Visible(true)
         updateImportSelectionChrome()
-        // V218 (#8): KEIN Scroll bei Typ-Taps (auch nicht beim ersten — „rutscht
-        // das komisch weg"). Nur der Zustand wechselt.
-        // V213 (#3e): bei „Als Bild einfügen" erscheint der Import-Button SOFORT fest
-        // unten (kein Scroll-Rahmen), sonst erst nach Positionswahl/Dokumentwahl.
         updateImportButtonVisibility()
     }
 
@@ -3870,7 +3842,6 @@ final class ImportModalOverlayView: UIView {
         step2Badge.isHidden = !nowStep2Visible
         step2QuestionLabel.isHidden = !nowStep2Visible
         insertAsPageButton.isHidden = !selCurrent
-        insertAsImageButton.isHidden = !selCurrent
         if !selCurrent {
             // Step 3 gehört zu „Als neue Seite einfügen" — bei Wechsel des Schritt-1-Typs aus.
             if step3Visible { setStep3Visible(false) }
@@ -3878,16 +3849,7 @@ final class ImportModalOverlayView: UIView {
         // V209 (#6d): `docTreeScroll` trägt jetzt den Fensterinhalt — er wird NIE versteckt;
         // im „Dokument auswählen"-Zweig werden die Zeilen ein-/ausgeblendet.
         if selCurrent {
-            step2QuestionLabel.text = "Als neue Seite oder als Bild?"
-            // V208 (#7d): „Als Bild einfügen" abgedunkelt transparent, wenn der geteilte
-            // Inhalt aus mehreren Seiten/Bildern besteht.
-            insertAsImageButton.alpha = hasMultipleShareItems ? 0.35 : 1.0
-            insertAsImageButton.isUserInteractionEnabled = !hasMultipleShareItems
-            // V220 (#6): „manchmal ist bei Schritt 2 bereits vorgewählt was es sein
-            // soll. Manchmal erscheint das mit wo es eingefügt werden soll gar nicht
-            // erst" — KEINE Vorauswahl mehr (sie verhinderte Schritt 3 über den
-            // Re-Tap-Guard). Der Nutzer wählt selbst, dann erscheint Schritt 3 IMMER.
-            insertAsImageButton.isSelectedMode = false
+            step2QuestionLabel.text = "Als neue Seite einfügen?"
             insertAsPageButton.isSelectedMode = false
             for row in docTreeRows { row.isHidden = true }
         } else if selPick {
@@ -3921,7 +3883,7 @@ final class ImportModalOverlayView: UIView {
                 }
             }
             let fadeViews: [UIView] = [self.step2Badge, self.step2QuestionLabel,
-                                       self.insertAsPageButton, self.insertAsImageButton]
+                                       self.insertAsPageButton]
             if !wasStep2Visible && nowStep2Visible {
                 // V219 (#4): „beim ersten Mal anklicken der Typen rutscht das neue
                 // darunter komisch" — beim ERSTEN Erscheinen verschiebt sich NICHTS
@@ -3934,15 +3896,7 @@ final class ImportModalOverlayView: UIView {
                 }
                 UIView.animate(withDuration: 0.22, delay: 0,
                                options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-                    fadeViews.forEach { v in
-                        if v === self.insertAsImageButton { return }
-                        v.alpha = 1
-                    }
-                    if self.insertAsImageButton.alpha < 0.9 {
-                        self.insertAsImageButton.alpha = self.hasMultipleShareItems ? 0.35 : 1.0
-                    } else {
-                        self.insertAsImageButton.alpha = 1
-                    }
+                    fadeViews.forEach { $0.alpha = 1 }
                 }
             } else {
                 // V212 (#3f/g): Layout + Sichtbarkeit ÜBERBLENDET (kein Springen).
@@ -4208,10 +4162,9 @@ final class ImportModalOverlayView: UIView {
     private func updateImportButtonVisibility(scrollToButton: Bool = false,
                                               commitLayout: Bool = true) {
         let current = selectedImportOption === currentDocButton
-        let imageMode = current && insertAsImageButton.isSelectedMode
         let pageMode = current && insertAsPageButton.isSelectedMode
         let pickMode = selectedImportOption === pickDocButton
-        let ready = imageMode || (pageMode && insertPositionChoice != nil) ||
+        let ready = (pageMode && insertPositionChoice != nil) ||
             (pickMode && selectedDocID != nil)
         guard ready, shareURL != nil, !importInFlight else {
             if !importInFlight {
@@ -4315,8 +4268,6 @@ final class ImportModalOverlayView: UIView {
     @objc private func importTapped() {
         guard !importInFlight, let url = shareURL else { return }
         HomePencilHaptics.confirmImpact(in: importButton)
-        let current = selectedImportOption === currentDocButton
-        let imageMode = current && insertAsImageButton.isSelectedMode
         let pickMode = selectedImportOption === pickDocButton
         let position: PageInsertPosition
         switch insertPositionChoice {
@@ -4350,7 +4301,7 @@ final class ImportModalOverlayView: UIView {
         // war ein No-Op — der Spinner hängt auf self-Ebene und wird oben
         // geordnet; die Lade-Box kommt in `noteImportSpinnerStarted` zuletzt.)
         noteImportSpinnerStarted(title: "Wird importiert…")
-        onImportRequest?(url, pickMode ? selectedDocID : nil, imageMode, position)
+        onImportRequest?(url, pickMode ? selectedDocID : nil, false, position)
     }
 
     /// Vom Host nach abgeschlossenem Import — bei Erfolg schließt sich das Fenster weich.
@@ -4553,11 +4504,9 @@ final class ImportModalOverlayView: UIView {
             // V211 (#3b): „Die Typen aus Schritt 2 müssen EXAKT so groß sein wie die
             // Typen aus Schritt 1" — optH2 = optH = 122.
             let optH2: CGFloat = 122
-            let optW2 = (side - sidePad * 2 - 14) * 0.5
+            let optW2 = side - sidePad * 2
             insertAsPageButton.setRestingFrame(CGRect(x: sidePad, y: s2ContentY,
                                                       width: optW2, height: optH2))
-            insertAsImageButton.setRestingFrame(CGRect(x: sidePad + optW2 + 14, y: s2ContentY,
-                                                       width: optW2, height: optH2))
         }
         // V209 (#6b/#6d): Fenster-Inhaltsscroll über die GESAMTE Fläche; Zeilen mit
         // Randabstand EXAKT wie im Bewegen-Fenster (x 12, w-24, y 8, +2 pt Lücke).

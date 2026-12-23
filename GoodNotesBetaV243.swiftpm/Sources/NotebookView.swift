@@ -490,6 +490,28 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private let resetEraserButton = RoundedActionButton(frame: .zero)
     private let squeezeRing = EmptyRadialBar(frame: .zero)
     private var squeezeArmed = false
+
+    // MARK: V243 (#7) — Apple Pencil Pro „Zusammendrücken und halten“-Zustand
+    /// Recherchierte / konservative Schwelle: Apple-Notes-/Gingerlabs-Hold liegt
+    /// bei ~250–300 ms; für ein Once-vs-Hold-Menü mit drei Hold-Aktionen wird
+    /// 550 ms gewählt (langsamste typische Squeeze-and-Hold-Zeit), damit ein
+    /// schnelles einmaliges Zusammendrücken nie versehentlich den Hold auslöst.
+    private let squeezeHoldThreshold: CFTimeInterval = 0.55
+    private var squeezeHoldStartTime: CFTimeInterval = 0
+    private var squeezeHoldTimer: DispatchWorkItem?
+    private var squeezeHoldActive = false
+    private var squeezeHoldOnceExecuted = false
+    private var squeezeHoldHadHoverAtStart = false
+    private var squeezeHoldStartedWithPalette = false
+    private var squeezeHoldStartLocation: CGPoint = .zero
+    private var squeezeHoldLastHoverLocation: CGPoint = .zero
+    private var squeezeHoldLastHoverTime: CFTimeInterval = 0
+    private var squeezeHoldStartOffset: CGPoint = .zero
+    private var squeezeHoldPageDidMove = false
+    private var squeezeHoldLassoPoints: [CGPoint] = []
+    private var squeezeHoldLassoActive = false
+    private let squeezeHoldLassoLayer = CAShapeLayer()
+    private let squeezeHoldMoveIcon = SqueezeHoldMoveIconView(frame: CGRect(x: 0, y: 0, width: 52, height: 52))
     private let preparedPanel = AccessoryBubble(frame: .zero)
     private let preparedPanelTitle = UILabel()
     private let preparedPanelClose = GlassCloseButton(frame: .zero)
@@ -16090,12 +16112,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // V231 (#8): Während der Settle-Morph (s. dragFloating .ended) den
             // morphen­den Pfad nicht durch einen statischen ersetzen.
             if !bar2MaskMorphActive {
-                // V242 (#3): Z-Order zuerst — Bar 3 darf NIEMALS über Bar 2
-                // liegen, auch nicht während eines Werkzeug-/Lasso-Wechsels.
-                if let fi = subviews.firstIndex(of: floatingBar),
-                   let bi = subviews.firstIndex(of: barContainer), fi > bi {
-                    insertSubview(floatingBar, belowSubview: barContainer)
-                }
+                // V243 (#4): Harte Z-Order für BAR 3 unter Bar 2.
+                enforceBar3BelowBar2ZOrder()
                 // Masse nur neu bauen, wenn sich Ziel-Geometrie oder Bar-2-
                 // Unterkante wirklich geändert haben (kein Flackern pro Frame).
                 let desiredFrame = targetFrame ?? floatingBar.frame
@@ -19723,6 +19741,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // V243 (#4): Jeder Layout-Durchlauf garantiert Bar 3 strikt unter Bar 2.
+        enforceBar3BelowBar2ZOrder()
         canvasGeometryLayoutDepth += 1
         defer {
             canvasGeometryLayoutDepth -= 1
@@ -21549,9 +21569,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             return pages
         }
-        // V242 (#4/#6): Original-`.goodnotes`-Archiv in unsere App-Seiten
-        // konvertieren (Texte, Wortboxes, OCR, Bildanhänge).
-        if url.pathExtension.lowercased() == "goodnotes" {
+        // V243 (#4): Original-`.goodnotes`/`.godnotes`-Archiv mit echter
+        // Handschrift (`notes/*` LZ4/tpl), Textfeldern und Bildern importieren.
+        let ext = url.pathExtension.lowercased()
+        if ext == "goodnotes" || ext == "godnotes" {
             return GoodNotesArchiveImporter.pages(from: url, progress: progress,
                                                   isCancelled: isCancelled)
         }
@@ -21617,7 +21638,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     self?.updateGlobalLoadingProgress(f, status: t)
                 }
             }, isCancelled: isCancelled)
-            let image = asImage ? Self.shareImportImage(from: url) : nil
+            // V243 (#4): Archive werden IMMER als Seiten importiert — „Als Bild
+            // einfügen“ wurde aus dem Import-Fenster entfernt.
+            let isArchiveImport = ["goodnotes", "godnotes", GodNotesAdvancedFile.fileExtension]
+                .contains(url.pathExtension.lowercased())
+            let image = (asImage && !isArchiveImport) ? Self.shareImportImage(from: url) : nil
             DispatchQueue.main.async {
                 guard let self else { finish(false); return }
                 // V218 (#4): Abbruch = WIRKLICH abbrechen (keine Seiten einfügen).
@@ -21625,7 +21650,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                     finish(false)
                     return
                 }
-                if asImage {
+                if asImage && !isArchiveImport {
                     guard let image else { finish(false); return }
                     self.insertCanvasImage(image, atScreenPoint: self.imageInsertionAnchorScreenPoint())
                     finish(true)
@@ -30103,6 +30128,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         recordTouchRadii(Array(touches), event: event) // V241 (#2): Palm-Maximum + aktive Finger.
         if globeWindow != nil, !globeWindow!.isHidden,
            touches.contains(where: { pointInsideGlobeWindow($0.location(in: self)) }) { return }
+        // V243 (#7): Bildschirmberührung während Squeeze+Hold bricht den Effekt
+        // sofort ab → danach läuft wieder normales Input (kein Hold/Once-Nachtrag).
+        if touches.contains(where: { $0.type != .pencil }) {
+            cancelSqueezeHoldForTouch()
+        }
         // V184 (#2) / V186 (#7): Pure `.pencil`-only routing while Apple Pencil is connected.
         // When Apple Pencil is explicitly disconnected (`stylusInputMode == .otherStylus`),
         // classify single fine/medium capacitive touches via `CapacitiveTouchClassifier` so
@@ -31560,6 +31590,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 hoverSeenGoneSinceLift = false
             }
             hoverActive = true
+            // V243 (#7): Live-Hover-Position für Squeeze+Hold (Seite verschieben / Lasso).
+            handleSqueezeHoldHover(at: hoverLoc)
             // V110 (#1): Proactively focus whichever page the Apple Pencil hovers over so the
             // page is already live & ready before the tip even touches the glass!
             if pages.count > 1,
@@ -32839,12 +32871,13 @@ extension NotebookView: UIPencilInteractionDelegate {
         // per Z-Order über dem Fenster).
         guard !isReadOnlyMode, !hasActiveModalWindow else { return }
         AppSettingsStore.shared.recordApplePencilInputIfNeeded()
-        if squeeze.phase == .began { squeezeArmed = true }
-        else if squeeze.phase == .ended {
+        if squeeze.phase == .began {
+            squeezeArmed = true
+            beginSqueezeHold(hoverLocation: squeeze.hoverPose?.location)
+        } else if squeeze.phase == .ended {
+            endSqueezeHold(hoverLocation: squeeze.hoverPose?.location)
             if squeezeArmed { squeezeArmed = false; return }
         } else { return }
-        performPencilAction(AppSettingsStore.shared.pencilProSqueezeAction,
-                            hoverLocation: squeeze.hoverPose?.location)
     }
     @available(iOS 17.5, *)
     func pencilInteraction(_ interaction: UIPencilInteraction,
@@ -33415,6 +33448,13 @@ final class PencilHoverOverlay: UIView {
     private let darkBlendDuration: CFTimeInterval = 0.65
     private var lastDarkFraction: CGFloat = -1
     private var lastRenderedTone: CGFloat = -1
+    /// V243 (#6): Gecachter, stark heruntergescalter Hintergrund-Snapshot
+    /// für echte Pixel-Luminanzabtastung unter der Schattenachse.
+    private var probeImage: CGImage?
+    private var probeScale: CGFloat = 0.2
+    private var probeTime: CFTimeInterval = 0
+    private var probeLocation: CGPoint = .zero
+    private var probeAzimuth: CGFloat = .greatestFiniteMagnitude
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -33469,38 +33509,83 @@ final class PencilHoverOverlay: UIView {
         shadowSpriteLayer.setAffineTransform(CGAffineTransform(rotationAngle: azimuth))
     }
 
-    /// V242 (#5): Anteil der dunklen Fläche unter dem Schatten messen —
-    /// bevorzugt die echte Hintergrundfarbe des Fensters, sonst eine
-    /// konservative Schätzung aus Hell-/Dunkelmodus und Papier-/Bar-Flächen.
+    /// V243 (#6): Echte Hintergrund-Pixel unter dem Schatten messen.
+    ///
+    /// Die V242-Näherung sampelte nur ein 64×44,8-pt-Fenster links vom Stift
+    /// (`x−32, y−9,6`) und gab der hellen Seite Gewicht 1.4 vs. 1.1 für die
+    /// dunklen Bars — selbst bei vollständig dunklem Hintergrund kam die
+    /// Schwelle 0,55 nie zustande („bleibt dunkel auf dunklen Sachen“).
+    ///
+    /// Jetzt wird der tatsächliche gerenderte Hintergrund (ohne dieses
+    /// Overlay) in einem kleinen Snapshot gecacht und entlang der realen
+    /// Schattenachse (`azimuth`, Länge aus `altitude`) an 18 Punkten auf
+    /// Luminanz geprüft. Der Schatten wird weiß, sobald der größte Teil
+    /// dieser Punkte dunkel ist; `updateAdaptiveShadowTone` überblendet
+    /// den Übergang weiterhin sanft über 0,65 s (kein Farbsprung).
     private func darkBackgroundFraction(at location: CGPoint) -> CGFloat {
-        let sampleSize: CGFloat = 64
-        let sampleRect = CGRect(x: location.x - sampleSize * 0.5,
-                                y: location.y - sampleSize * 0.15,
-                                width: sampleSize, height: sampleSize * 0.7)
+        guard let host = superview as? NotebookView, host.bounds.width > 8 else {
+            return traitCollection.userInterfaceStyle == .dark ? 1 : 0
+        }
+        let now = CACurrentMediaTime()
+        let needsRefresh = probeImage == nil ||
+            now - probeTime > 0.18 ||
+            hypot(location.x - probeLocation.x, location.y - probeLocation.y) > 18 ||
+            abs(azimuth - probeAzimuth) > 0.12
+        if needsRefresh {
+            let wasHidden = isHidden
+            isHidden = true
+            defer { isHidden = wasHidden }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = probeScale
+            format.opaque = false
+            let renderer = UIGraphicsImageRenderer(size: host.bounds.size, format: format)
+            probeImage = renderer.image { ctx in
+                host.layer.render(in: ctx.cgContext)
+            }.cgImage
+            probeTime = now
+            probeLocation = location
+            probeAzimuth = azimuth
+        }
+        guard let cg = probeImage else {
+            return traitCollection.userInterfaceStyle == .dark ? 1 : 0
+        }
+        let w = cg.width, h = cg.height
+        guard w > 4, h > 4 else { return 0 }
+        let bytesPerRow = 4 * w
+        guard let data = cg.dataProvider?.data,
+              let ptr = CFDataGetBytePtr(data) else { return 0 }
+        let tilt = pow(max(0, min(1, 1 - altitude / (.pi / 2))), 1.5)
+        let length = (76 + 92 * tilt) * 2.25 * (1 + 0.5 * tilt)
+        let dx = cos(azimuth), dy = sin(azimuth)
+        let nx = -dy, ny = dx
         var darkWeight: CGFloat = 0
         var totalWeight: CGFloat = 0
-        func add(_ rect: CGRect, isDark: Bool, weight: CGFloat = 1) {
-            let inter = rect.intersection(sampleRect)
-            guard !inter.isNull, inter.width > 0, inter.height > 0 else { return }
-            let area = inter.width * inter.height
-            totalWeight += area * weight
-            if isDark { darkWeight += area * weight }
-        }
-        // Fensterhintergrund (dunkel im Dark Mode, hell im Light Mode)
-        let portrait = traitCollection.userInterfaceStyle == .dark
-        add(bounds, isDark: portrait, weight: 0.45)
-        // Papier ist immer hell — die weiße Seite ist der Haupthellbereich.
-        if let host = superview as? NotebookView {
-            let paper = host.convert(host.presentationAwarePageFrame(), to: self)
-            add(paper, isDark: false, weight: 1.4)
-            let topBars = host.convert(host.barContainer.frame, to: self)
-            add(topBars, isDark: true, weight: 1.1)
-            if !host.floatingBar.isHidden {
-                add(host.convert(host.floatingBar.frame, to: self), isDark: false, weight: 1)
+        for step in 0..<6 {
+            let t = 0.08 + 0.76 * (CGFloat(step) / 5)
+            let along = min(length * t, 260) // sichtbarer Schattenkern
+            for side in -1...1 {
+                let px = location.x + dx * along + nx * CGFloat(side) * 16
+                let py = location.y + dy * along + ny * CGFloat(side) * 16
+                let ix = Int((px / host.bounds.width) * CGFloat(w))
+                let iy = Int((py / host.bounds.height) * CGFloat(h))
+                guard ix >= 0, ix < w, iy >= 0, iy < h else { continue }
+                let off = iy * bytesPerRow + ix * 4
+                let r = CGFloat(ptr[off]) / 255
+                let g = CGFloat(ptr[off + 1]) / 255
+                let b = CGFloat(ptr[off + 2]) / 255
+                let a = CGFloat(ptr[off + 3]) / 255
+                let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                // Bei transparentem Pixel (z. B. außerhalb der Zeichenfläche)
+                // gilt der dunkle Fensterhintergrund.
+                let effective = a < 0.05
+                    ? (traitCollection.userInterfaceStyle == .dark ? 0.12 : 0.92)
+                    : (a * lum + (1 - a) * (traitCollection.userInterfaceStyle == .dark ? 0.12 : 0.92))
+                let weight: CGFloat = step < 3 ? 1.2 : 1.0
+                totalWeight += weight
+                if effective < 0.45 { darkWeight += weight }
             }
         }
-        guard totalWeight > 0 else { return portrait ? 1 : 0 }
-        return darkWeight / totalWeight
+        return totalWeight > 0 ? darkWeight / totalWeight : 0
     }
 
     /// V242 (#5): Langsame, weiche Animation des Schattenfarbe-Wechsels
@@ -36502,7 +36587,28 @@ extension NotebookView: UITextViewDelegate {
         setTimerBarVisible(!isTimerBarVisible, animated: animated)
     }
 
+    /// V243 (#4): UNBEDINGTE Z-Order-Garantie: Bar 3 (`floatingBar`,
+    /// `compactStickyBar3`, `outgoingBar`) liegt IMMER strikt UNTER
+    /// `barContainer` (Bar 1 + Bar 2), egal aus welchem Werkzeug, per
+    /// Objekt-Tap, Automatik-Lasso-Wechsel oder Animations-Snapshot.
+    /// Früher reichte die Subview-Reihenfolge nicht: Typ-/Popover-Wechsel
+    /// riefen `bringSubviewToFront` auf, und Animations-Snapshots oder
+    /// `CALayer.zPosition` konnten Bar 3 visuell über Bar 2 heben.
+    private func enforceBar3BelowBar2ZOrder() {
+        guard barContainer.superview === self else { return }
+        barContainer.layer.zPosition = 900
+        let bars = [floatingBar, compactStickyBar3, outgoingBar].compactMap { $0 }
+        for bar in bars where bar.superview === self {
+            bar.layer.zPosition = 100
+            if let fi = subviews.firstIndex(of: bar),
+               let bi = subviews.firstIndex(of: barContainer), fi > bi {
+                insertSubview(bar, belowSubview: barContainer)
+            }
+        }
+    }
+
     private func enforceCanvasOverlayZOrder() {
+        enforceBar3BelowBar2ZOrder()
         // ⚠️ V204 (#5): Z-ORdnungs-Selbstheilung für Bar 3. Solange floatingBar ein direktes
         // Subview von `self` ist, muss es UNTER `barContainer` liegen (Bar 2 clippt Bar 3).
         // Dieser Check heilt jeden fremden `bringSubviewToFront(floatingBar)` automatisch.
@@ -39803,7 +39909,7 @@ extension NotebookView: UITextViewDelegate {
         // V204 (#5) ⚠️ Bar 3 bleibt UNTER Bar 2 (siehe Warnung bei der Platzierung von
         // floatingBar): niemals bringSubviewToFront(floatingBar) — das legt Bar 3 über
         // Bar 2 ("bei manchen Tools geht die Bar 3 wieder über die Bar 2").
-        if !floatingBar.isHidden { insertSubview(floatingBar, belowSubview: barContainer) }
+        enforceBar3BelowBar2ZOrder()
         bringSubviewToFront(barContainer)
         // V186 (#4): Keep open Lasso Bar popovers above top bars so they can overlap cleanly.
         if penPanel != nil { bringSubviewToFront(penBubble) }
@@ -43524,4 +43630,325 @@ private final class PullToAddPageCircleView: UIView {
             }
         }
     }
+}
+
+// MARK: - V243 (#7): Apple Pencil Pro „Zusammendrücken und halten“-Maschine
+//
+// Regeln (exakt nach Anforderung):
+// • Hold startet NICHT sofort: erst nach `squeezeHoldThreshold` (0,55 s).
+// • „Seite verschieben“: wartet auf Live-Hover; ein Verschiebe-Icon wie aus der
+//   Blitz-Bar erscheint an der Hover-Position; anschließendes Hovern verschiebt
+//   die Seite wie gehaltenes „Verschieben“ (`panCanvasForSqueezeMove`). Loslassen
+//   beendet den Effekt, Berührung bricht ab.
+// • „Lasso benutzen“: bei Hold-Start KEIN Toolwechsel; ab Live-Hover-Position
+//   grüne Umrandung (Freehand/Box), bei zu weitem Weg Sprung zur neuen Position.
+//   Bei Loslassen NUR Wechsel zu Lasso + Auswahl, wenn die Umrandung von
+//   `finishLasso` akzeptiert würde; vor Ablauf der Schwelle NIE annehmen.
+// • Einmalige Aktionen + Hold: nie beide Seiten. Kein Hover bei Start → sofort
+//   Once-Aktion, keine Hold-Aktion. Hover bei Start → Once verzögert; Loslassen
+//   vor Schwelle = Once, danach = Hold (mit Ausnahme „Seite gar/kaum verschoben“).
+// • „Werkzeugpalette einblenden“ bleibt beim Start eingeblendet und wird bei
+//   Halten über die Maximalzeit wieder ausgeblendet (Squeeze-Bar schon dabei).
+// • Während Verschieben/Lasso-Hold wird die Hover-Vorschau ausgeblendet.
+// • Finger-/Bildschirmberührung während Hold bricht alles ab → normales Input.
+
+extension NotebookView {
+
+    private var squeezeHoldAction: PencilSqueezeHoldAction {
+        AppSettingsStore.shared.pencilProHoldAction
+    }
+
+    private var squeezeOnceAction: PencilActionOption {
+        AppSettingsStore.shared.pencilProSqueezeAction
+    }
+
+    /// Live-Hover liegt vor, wenn der Pencil aktuell hovert oder der letzte
+    /// Hover-Punkt frisch ist (UIKit liefert beim Squeeze manchmal keinen
+    /// frischen `UIHoverGestureRecognizer`-Callback).
+    private var squeezeHoldHasLiveHover: Bool {
+        hoverActive && CACurrentMediaTime() - squeezeHoldLastHoverTime < 0.45
+    }
+
+    private func beginSqueezeHold(hoverLocation: CGPoint?) {
+        cancelSqueezeHoldTimerOnly()
+        squeezeHoldStartTime = CACurrentMediaTime()
+        squeezeHoldActive = false
+        squeezeHoldOnceExecuted = false
+        squeezeHoldPageDidMove = false
+        squeezeHoldLassoActive = false
+        squeezeHoldLassoPoints.removeAll()
+        clearSqueezeHoldOverlays()
+        let hoverPt = hoverLocation ?? (hoverActive ? hoverOverlay.location : nil)
+        squeezeHoldHadHoverAtStart = hoverPt != nil || squeezeHoldHasLiveHover
+        squeezeHoldStartLocation = hoverPt ?? hoverOverlay.location
+        squeezeHoldLastHoverLocation = squeezeHoldStartLocation
+        squeezeHoldLastHoverTime = squeezeHoldHadHoverAtStart ? squeezeHoldStartTime : 0
+        squeezeHoldStartOffset = CGPoint(x: fingerScrollView.contentOffset.x,
+                                         y: fingerScrollView.contentOffset.y)
+        squeezeHoldStartedWithPalette = !squeezeRing.isHidden
+
+        let hold = squeezeHoldAction
+        let once = squeezeOnceAction
+
+        // „Keine Aktion“ stört nicht: schneller Pfad wie zuvor.
+        if hold == .none {
+            performPencilAction(once, hoverLocation: hoverLocation)
+            squeezeHoldOnceExecuted = true
+            return
+        }
+
+        // Kein Hover bei Squeeze-Start → kein Verschiebe-/Lasso-System;
+        // sofort normaler Wechsel/Undo, Hold-Aktion NEVER ausführen.
+        if !squeezeHoldHadHoverAtStart {
+            if once != .showToolPalette {
+                performPencilAction(once, hoverLocation: nil)
+                squeezeHoldOnceExecuted = true
+            } else {
+                // Werkzeugpalette bleibt beim Start eingeblendet, wird aber bei
+                // Halten über die Maximalzeit wieder ausgeblendet.
+                if !squeezeHoldStartedWithPalette {
+                    performPencilAction(.showToolPalette, hoverLocation: nil)
+                }
+            }
+        } else if once == .showToolPalette, !squeezeHoldStartedWithPalette {
+            performPencilAction(.showToolPalette, hoverLocation: hoverLocation)
+        }
+
+        // Erst NACH der recherchierten Hold-Schwelle darf die Hold-Aktion starten.
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.squeezeHoldStartTime > 0 else { return }
+            self.activateSqueezeHold()
+        }
+        squeezeHoldTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + squeezeHoldThreshold, execute: work)
+    }
+
+    private func activateSqueezeHold() {
+        guard squeezeHoldStartTime > 0, !squeezeHoldActive else { return }
+        squeezeHoldActive = true
+        // „Werkzeugpalette einblenden“: bei Halten über die Maximalzeit wieder
+        // ausblenden; Squeeze-Bar ist dabei (sie wird mit weggenommen).
+        if squeezeOnceAction == .showToolPalette || squeezeHoldStartedWithPalette {
+            hideSqueezeRing()
+            dismissAllOpenPopovers(animated: false, restorePreparedTool: true)
+        }
+        // Während Verschieben/Lasso-Hover-Vorschau ausblenden/überblenden.
+        suppressHoverUntilLift = true
+        hoverOverlay.alpha = 0.18
+        switch squeezeHoldAction {
+        case .none:
+            break
+        case .movePage:
+            // Verschieben-Icon wie aus der Schnellaktionen-Blitz-Bar.
+            let pt = squeezeHoldLastHoverLocation
+            squeezeHoldMoveIcon.center = pt
+            squeezeHoldMoveIcon.alpha = 0
+            if squeezeHoldMoveIcon.superview !== self { addSubview(squeezeHoldMoveIcon) }
+            bringSubviewToFront(squeezeHoldMoveIcon)
+            UIView.animate(withDuration: 0.16) { self.squeezeHoldMoveIcon.alpha = 1 }
+        case .lasso:
+            // KEIN Wechsel zum Lasso-Tool; grüne Umrandung ab Live-Hover-Position.
+            squeezeHoldLassoLayer.removeFromSuperlayer()
+            squeezeHoldLassoLayer.strokeColor = AppTheme.penSelection.cgColor
+            squeezeHoldLassoLayer.lineWidth = 2.2
+            squeezeHoldLassoLayer.lineDashPattern = [7, 5]
+            squeezeHoldLassoLayer.fillColor = UIColor.clear.cgColor
+            squeezeHoldLassoLayer.lineCap = .round
+            squeezeHoldLassoLayer.lineJoin = .round
+            layer.addSublayer(squeezeHoldLassoLayer)
+            squeezeHoldLassoActive = true
+            appendSqueezeHoldLasso(point: squeezeHoldLastHoverLocation, forceReset: true)
+        }
+    }
+
+    private func handleSqueezeHoldHover(at point: CGPoint) {
+        guard squeezeHoldStartTime > 0 else { return }
+        squeezeHoldLastHoverLocation = point
+        squeezeHoldLastHoverTime = CACurrentMediaTime()
+        guard squeezeHoldActive else { return }
+        switch squeezeHoldAction {
+        case .movePage:
+            // Langes Hover verschiebt die Seite wie gehaltenes „Verschieben“.
+            squeezeHoldMoveIcon.center = point
+            if let last = squeezeHoldMoveLastPoint {
+                let delta = CGPoint(x: point.x - last.x, y: point.y - last.y)
+                if hypot(delta.x, delta.y) > 0.4 {
+                    panCanvasForSqueezeMove(delta: delta)
+                    let nowOffset = CGPoint(x: fingerScrollView.contentOffset.x,
+                                            y: fingerScrollView.contentOffset.y)
+                    if hypot(nowOffset.x - squeezeHoldStartOffset.x,
+                             nowOffset.y - squeezeHoldStartOffset.y) > 2 {
+                        squeezeHoldPageDidMove = true
+                    }
+                }
+            }
+            squeezeHoldMoveLastPoint = point
+        case .lasso:
+            // Springt bei zu weitem Weg zur neuen Live-Hover-Position.
+            let jump = squeezeHoldLassoPoints.last.map {
+                hypot($0.x - point.x, $0.y - point.y) > 60
+            } ?? true
+            appendSqueezeHoldLasso(point: point, forceReset: jump)
+        case .none:
+            break
+        }
+    }
+
+    private var squeezeHoldMoveLastPoint: CGPoint? {
+        get { objc_getAssociatedObject(self, &SqueezeHoldKeys.moveLastPoint) as? CGPoint }
+        set { objc_setAssociatedObject(self, &SqueezeHoldKeys.moveLastPoint, newValue,
+                                       .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+
+    private func appendSqueezeHoldLasso(point: CGPoint, forceReset: Bool) {
+        let norm = normalized(point)
+        if forceReset || squeezeHoldLassoPoints.isEmpty {
+            squeezeHoldLassoPoints = [norm]
+            if lassoMode == .rectangle { squeezeHoldLassoPoints.append(norm) }
+        } else if lassoMode == .rectangle {
+            squeezeHoldLassoPoints[1] = norm
+        } else if let last = squeezeHoldLassoPoints.last,
+                  hypot((norm.x - last.x) * pageFrame.width,
+                        (norm.y - last.y) * pageFrame.height) > 3.5 {
+            squeezeHoldLassoPoints.append(norm)
+        }
+        let path = UIBezierPath()
+        let screen = { [weak self] (p: CGPoint) -> CGPoint in
+            let frame = self?.pageFrame ?? .zero
+            return CGPoint(x: frame.minX + p.x * frame.width,
+                           y: frame.minY + p.y * frame.height)
+        }
+        if let first = squeezeHoldLassoPoints.first {
+            path.move(to: screen(first))
+            for p in squeezeHoldLassoPoints.dropFirst() { path.addLine(to: screen(p)) }
+            if lassoMode == .rectangle { path.close() }
+        }
+        squeezeHoldLassoLayer.path = path.cgPath
+    }
+
+    private func endSqueezeHold(hoverLocation: CGPoint?) {
+        guard squeezeHoldStartTime > 0 else { return }
+        let active = squeezeHoldActive
+        let once = squeezeOnceAction
+        let hold = squeezeHoldAction
+        let onceExecuted = squeezeHoldOnceExecuted
+        let pageMoved = squeezeHoldPageDidMove
+        let lassoPoly = squeezeHoldLassoPoints
+        let lastPt = squeezeHoldLastHoverLocation
+        resetSqueezeHoldState()
+        suppressHoverUntilLift = false
+
+        // Nie beide Seiten: vor Ablauf der Schwelle → Once (falls noch nicht
+        // ausgeführt), nach Ablauf → ausschließlich Hold-Aktion.
+        // „Werkzeugpalette einblenden“ bleibt beim Start eingeblendet und wird
+        // erst bei Halten über die Maximalzeit ausgeblendet — kein Toggle hier.
+        if !active {
+            if !onceExecuted, once != .showToolPalette {
+                performPencilAction(once, hoverLocation: hoverLocation)
+            }
+            return
+        }
+        // Hold war aktiv → Once-Aktion NIE nachholen.
+        switch hold {
+        case .none:
+            break
+        case .movePage:
+            // „Loslassen beendet Effekt“; nur wenn Seite gar/kaum verschoben
+            // wurde, wird die verzögerte Once-Aktion nachgeholt.
+            if !pageMoved, once != .showToolPalette, !onceExecuted {
+                performPencilAction(once, hoverLocation: hoverLocation)
+            }
+        case .lasso:
+            // Nur wenn die Umrandung im Lasso-Tool als Auswahl akzeptiert würde.
+            if isSqueezeHoldLassoAcceptable(lassoPoly) {
+                select(.lasso, pencilGesture: true)
+                lassoPoints = lassoPoly
+                finishLasso(at: lastPt)
+            }
+            _ = lastPt
+        }
+    }
+
+    private func isSqueezeHoldLassoAcceptable(_ polygon: [CGPoint]) -> Bool {
+        guard polygon.count >= 3, pageFrame.width > 0, pageFrame.height > 0 else { return false }
+        let xs = polygon.map(\.x), ys = polygon.map(\.y)
+        let w = (xs.max() ?? 0) - (xs.min() ?? 0)
+        let h = (ys.max() ?? 0) - (ys.min() ?? 0)
+        let widthPts = w * pageFrame.width
+        let heightPts = h * pageFrame.height
+        return widthPts >= 8 && heightPts >= 8 && widthPts * heightPts >= 96
+    }
+
+    /// Bildschirm-/Fingerberührung während Hold: Effekt sofort beenden,
+    /// keine Once- oder Hold-Aktion nachholen → normales Input.
+    private func cancelSqueezeHoldForTouch() {
+        guard squeezeHoldStartTime > 0 else { return }
+        resetSqueezeHoldState()
+        suppressHoverUntilLift = false
+    }
+
+    private func cancelSqueezeHoldTimerOnly() {
+        squeezeHoldTimer?.cancel()
+        squeezeHoldTimer = nil
+    }
+
+    private func clearSqueezeHoldOverlays() {
+        squeezeHoldLassoLayer.removeFromSuperlayer()
+        squeezeHoldLassoLayer.path = nil
+        squeezeHoldLassoPoints.removeAll()
+        squeezeHoldLassoActive = false
+        squeezeHoldMoveIcon.removeFromSuperview()
+        squeezeHoldMoveLastPoint = nil
+        hoverOverlay.alpha = 1
+    }
+
+    private func resetSqueezeHoldState() {
+        cancelSqueezeHoldTimerOnly()
+        clearSqueezeHoldOverlays()
+        squeezeHoldStartTime = 0
+        squeezeHoldActive = false
+        squeezeHoldOnceExecuted = false
+        squeezeHoldHadHoverAtStart = false
+        squeezeHoldStartedWithPalette = false
+        squeezeHoldPageDidMove = false
+    }
+}
+
+/// Verschieben-Icon „wie aus der Schnellaktionen-Blitz-Bar“ (B03Move).
+final class SqueezeHoldMoveIconView: UIView {
+    private let circle = UIView()
+    private let icon = UIImageView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        circle.frame = bounds
+        circle.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        circle.backgroundColor = UIColor(white: 0.16, alpha: 0.92)
+        circle.layer.cornerRadius = bounds.width * 0.5
+        circle.layer.borderWidth = 1
+        circle.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        circle.layer.shadowColor = UIColor.black.cgColor
+        circle.layer.shadowOpacity = 0.25
+        circle.layer.shadowRadius = 8
+        addSubview(circle)
+        icon.frame = CGRect(x: (bounds.width - 25) * 0.5, y: (bounds.height - 25) * 0.5,
+                            width: 25, height: 25)
+        icon.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin,
+                                 .flexibleTopMargin, .flexibleBottomMargin]
+        icon.contentMode = .scaleAspectFit
+        icon.image = BlattwerkArtwork.image("B03Move", selected: true, traits: traitCollection)
+        addSubview(icon)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        icon.image = BlattwerkArtwork.image("B03Move", selected: true, traits: traitCollection)
+    }
+}
+
+enum SqueezeHoldKeys {
+    static var moveLastPoint = "squeezeHoldMoveLastPoint"
 }
