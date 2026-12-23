@@ -307,12 +307,13 @@ enum GoodNotesArchiveImporter {
                 let tr = CGPoint(x: rect.maxX, y: rect.minY)
                 let br = CGPoint(x: rect.maxX, y: rect.maxY)
                 let bl = CGPoint(x: rect.minX, y: rect.maxY)
+                let shape = InkShape(kind: .rectangle, start: tl, end: br, corners: [tl, tr, br, bl])
                 var imageStroke = InkStroke(
                     tool: .fineliner, samples: [],
-                    shape: InkShape(kind: .rectangle, start: tl, end: br, corners: [tl, tr, br, bl]),
+                    shape: shape,
                     isImage: true, imageAssetID: registered.id,
                     originalImageAssetID: registered.id, imageCropRect: CGRect(x: 0, y: 0, width: 1, height: 1))
-                imageStroke.setShape(imageStroke.shape)
+                imageStroke.setShape(shape)
                 strokes.append(imageStroke)
             }
             result.append(NotebookPage(strokes: strokes, template: .defaultBlankA5))
