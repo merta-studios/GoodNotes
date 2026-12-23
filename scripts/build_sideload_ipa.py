@@ -592,7 +592,20 @@ def main() -> int:
         "build",
     ]
     print("Running:", " ".join(cmd))
-    subprocess.run(cmd, check=True)
+    # V242: Bei einem Xcode-Fehler die echten Compiler-Zeilen zusätzlich als
+    # GitHub-Actions-Annotationen ausgeben — so ist die Ursache direkt im
+    # Run-/Annotations-Fenster sichtbar, ohne das Log-Archiv herunterladen
+    # zu müssen (das auf macOS-Runnern oft nicht erreichbar ist).
+    proc = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if proc.stdout:
+        print(proc.stdout, end="" if proc.stdout.endswith("\n") else "\n", flush=True)
+    if proc.returncode != 0:
+        errors = [ln.strip() for ln in proc.stdout.splitlines()
+                  if ": error:" in ln or ln.lstrip().startswith("error:")]
+        for line in errors[:20]:
+            safe = line.replace("%", "%25").replace("\r", " ").replace("\n", " ")
+            print(f"::error::{safe}", flush=True)
+        raise SystemExit(proc.returncode)
 
     app_path = build_dir / f"{app_name}.app"
     package_ipa(app_path, Path(args.output).resolve(), args.bundle_id)
