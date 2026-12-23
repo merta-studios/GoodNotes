@@ -34,22 +34,22 @@ private struct GNZIPReader {
     init?(data: Data) {
         self.data = data
         guard let eocd = Self.findEOCD(in: data) else { return nil }
-        let total = Int(data[uInt16(at: eocd + 10)])
-        let cdSize = Int(data[uInt32(at: eocd + 12)])
-        let cdOffset = Int(data[uInt32(at: eocd + 16)])
+        let total = Int(data.uInt16(at: eocd + 10))
+        let cdSize = Int(data.uInt32(at: eocd + 12))
+        let cdOffset = Int(data.uInt32(at: eocd + 16))
         guard cdOffset >= 0, cdOffset <= data.count, cdSize >= 0,
               cdOffset + cdSize <= data.count else { return nil }
         var map: [String: GNZIPEntry] = [:]
         var p = cdOffset
         for _ in 0..<total {
-            guard p + 46 <= data.count, data[uInt32(at: p)] == 0x02014b50 else { break }
-            let method = data[uInt16(at: p + 10)]
-            let compSize = Int(data[uInt32(at: p + 20)])
-            let uncompSize = Int(data[uInt32(at: p + 24)])
-            let nameLen = Int(data[uInt16(at: p + 28)])
-            let extraLen = Int(data[uInt16(at: p + 30)])
-            let commentLen = Int(data[uInt16(at: p + 32)])
-            let localOffset = Int(data[uInt32(at: p + 42)])
+            guard p + 46 <= data.count, data.uInt32(at: p) == 0x02014b50 else { break }
+            let method = data.uInt16(at: p + 10)
+            let compSize = Int(data.uInt32(at: p + 20))
+            let uncompSize = Int(data.uInt32(at: p + 24))
+            let nameLen = Int(data.uInt16(at: p + 28))
+            let extraLen = Int(data.uInt16(at: p + 30))
+            let commentLen = Int(data.uInt16(at: p + 32))
+            let localOffset = Int(data.uInt32(at: p + 42))
             let nameStart = p + 46
             guard nameStart + nameLen <= data.count else { break }
             if let name = String(data: data[nameStart..<(nameStart + nameLen)], encoding: .utf8) {
@@ -66,7 +66,7 @@ private struct GNZIPReader {
         let limit = min(data.count, 65557)
         let start = data.count - limit
         for i in stride(from: data.count - 22, through: start, by: -1) {
-            if data[uInt32(at: i)] == 0x06054b50 { return i }
+            if data.uInt32(at: i) == 0x06054b50 { return i }
         }
         return nil
     }
@@ -74,9 +74,9 @@ private struct GNZIPReader {
     func extract(_ name: String) -> Data? {
         guard let entry = entries[name] else { return nil }
         let off = entry.localHeaderOffset
-        guard off + 30 <= data.count, data[uInt32(at: off)] == 0x04034b50 else { return nil }
-        let nameLen = Int(data[uInt16(at: off + 26)])
-        let extraLen = Int(data[uInt16(at: off + 28)])
+        guard off + 30 <= data.count, data.uInt32(at: off) == 0x04034b50 else { return nil }
+        let nameLen = Int(data.uInt16(at: off + 26))
+        let extraLen = Int(data.uInt16(at: off + 28))
         let start = off + 30 + nameLen + extraLen
         guard start + entry.compressedSize <= data.count else { return nil }
         let compressed = data[start..<(start + entry.compressedSize)]
@@ -109,17 +109,18 @@ private struct GNZIPReader {
 }
 
 private extension Data {
+    /// Byte-weises Little-Endian-Lesen (kein ausrichtungsabhängiges `load`,
+    /// da ZIP-Header an beliebigen Offsets liegen können).
     func uInt16(at offset: Int) -> UInt16 {
         guard offset + 2 <= count else { return 0 }
-        return UInt16(littleEndian: self[offset..<(offset + 2)].withUnsafeBytes {
-            $0.load(as: UInt16.self)
-        })
+        return UInt16(self[offset]) | (UInt16(self[offset + 1]) << 8)
     }
     func uInt32(at offset: Int) -> UInt32 {
         guard offset + 4 <= count else { return 0 }
-        return UInt32(littleEndian: self[offset..<(offset + 4)].withUnsafeBytes {
-            $0.load(as: UInt32.self)
-        })
+        return UInt32(self[offset])
+            | (UInt32(self[offset + 1]) << 8)
+            | (UInt32(self[offset + 2]) << 16)
+            | (UInt32(self[offset + 3]) << 24)
     }
 }
 
@@ -170,7 +171,8 @@ private struct GNProtobuf {
                 result.append(GNField(number: number, value: .varint(v)))
             case 1:
                 guard offset + 8 <= bytes.count else { return result }
-                let v = bytes[offset..<(offset + 8)].withUnsafeBytes { $0.load(as: UInt64.self) }
+                var v: UInt64 = 0
+                for k in 0..<8 { v |= UInt64(bytes[offset + k]) << (8 * k) }
                 offset += 8
                 result.append(GNField(number: number, value: .fixed64(v)))
             case 2:
@@ -185,7 +187,8 @@ private struct GNProtobuf {
                 result.append(GNField(number: number, value: .groupEnd))
             case 5:
                 guard offset + 4 <= bytes.count else { return result }
-                let v = bytes[offset..<(offset + 4)].withUnsafeBytes { $0.load(as: UInt32.self) }
+                var v: UInt32 = 0
+                for k in 0..<4 { v |= UInt32(bytes[offset + k]) << (8 * k) }
                 offset += 4
                 result.append(GNField(number: number, value: .fixed32(v)))
             default:
