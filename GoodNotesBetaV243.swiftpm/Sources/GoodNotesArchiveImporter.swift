@@ -571,9 +571,7 @@ enum GoodNotesArchiveImporter {
                   let content = GNProtobuf.bytes(body.value) else { continue }
             switch body.number {
             case 7:
-                if let stroke = inkStroke(from: content, canvas: canvas) {
-                    strokes.append(stroke)
-                }
+                strokes.append(contentsOf: inkStroke(from: content, canvas: canvas))
             case 22:
                 if let stroke = connectorStroke(from: content, canvas: canvas) {
                     strokes.append(stroke)
@@ -645,7 +643,7 @@ enum GoodNotesArchiveImporter {
 
     // MARK: - tpl-Container (selbstbeschreibende Stroke-Templates)
 
-    private enum GNTplType {
+    private indirect enum GNTplType {
         case word          // 'v' = UInt16
         case float         // 'u' / 'f' = Float32
         case array(GNTplType)
@@ -1010,7 +1008,7 @@ enum GoodNotesArchiveImporter {
                                     color: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat),
                                     canvas: CGSize) -> InkStroke? {
         var poly: [CGPoint] = []
-        var ellipse: (center: CGPoint, semi: CGPoint, rotation: CGFloat)? = nil
+        var ellipse: (center: CGPoint, semi: CGSize, rotation: CGFloat)? = nil
         var widthU: CGFloat? = nil
         for f in GNProtobuf.fields(geometry) {
             switch f.number {
@@ -1025,14 +1023,15 @@ enum GoodNotesArchiveImporter {
                 }
             case 4:
                 if let d = GNProtobuf.bytes(f.value) {
-                    var center = CGPoint.zero, semi = CGPoint.zero
+                    var center = CGPoint.zero, semi = CGSize.zero
                     var rot: CGFloat = 0
                     for sf in GNProtobuf.fields(d) {
                         if let v = GNProtobuf.float32(sf.value) {
                             if sf.number == 3 { rot = v }
                         } else if let pd = GNProtobuf.bytes(sf.value) {
                             let p = parsePoint(pd)
-                            if sf.number == 1 { center = p } else if sf.number == 2 { semi = p }
+                            if sf.number == 1 { center = p }
+                            else if sf.number == 2 { semi = CGSize(width: p.x, height: p.y) }
                         }
                     }
                     if semi.width > 0, semi.height > 0 {

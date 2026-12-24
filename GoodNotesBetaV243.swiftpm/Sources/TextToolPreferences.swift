@@ -1703,7 +1703,7 @@ enum TextBoxGeometry {
             }
         }
 
-        guard hasText, let storage, let manager else { return }
+        guard hasText, storage != nil, let manager else { return }
         UIGraphicsPushContext(ctx)
         ctx.saveGState()
         ctx.clip(to: textRect.insetBy(dx: -1, dy: -1))
