@@ -1616,9 +1616,66 @@ enum TextBoxGeometry {
         ctx.rotate(by: angle)
         let localRect = CGRect(x: -width * 0.5, y: -height * 0.5, width: width, height: height)
 
+        // V243 (#2): „Der Stil muss den Text exakt an der Textkante umschließen,
+        // nicht die Distanz zur Lasso-Auswahlbox." — Text-Geometrie + Glyphen-
+        // Union ZUERST; der Stil (Hintergrund/Rahmen/Schatten) wird auf die
+        // tatsächliche Textausdehnung gezogen. Die Box-Geometrie (Lasso-
+        // Auswahl, selectionPath, corners, Hit-Test, Umbruch) bleibt exakt
+        // wie bisher — nur die Stilkante rückt an die Textkante.
+        let insetRef = uniformInsetRef(for: data.formatting)
+        let inset = insetRef * scale
+        let textRect = localRect.insetBy(dx: inset, dy: inset)
+        let hasText = !data.text.isEmpty && textRect.width > 1 && textRect.height > 1
+
+        var styleRect = localRect
+        var storage: NSTextStorage?
+        var manager: NSLayoutManager?
+        var glyphRange = NSRange(location: 0, length: 0)
+        if hasText {
+            let innerWRef = max(2, width / scale - insetRef * 2)
+            let multi = isMultiLine(data: data, innerWidthRef: innerWRef)
+            let attr = data.attributedString(scale: scale, applyLineSpacing: multi)
+            // V187 (#4): Draw strictly via TextKit 1 `NSLayoutManager` anchored at `textRect.origin`
+            // with `usesFontLeading = false` & `lineFragmentPadding = 0`, matching the live TextKit 1
+            // `UITextView` and eliminating the iOS 26 downward vertical shift.
+            let s = NSTextStorage(attributedString: attr)
+            let m = NSLayoutManager()
+            m.usesFontLeading = false
+            let c = NSTextContainer(size: CGSize(width: textRect.width,
+                                                 height: max(textRect.height + 4 * scale, 100_000)))
+            c.lineFragmentPadding = 0
+            m.addTextContainer(c)
+            s.addLayoutManager(m)
+            m.ensureLayout(for: c)
+            glyphRange = m.glyphRange(for: c)
+            // V243 (#2): Union der Zeilen-`usedRect`s = tatsächliche Glyphen-
+            // ausdehnung (zeilenweise, nicht die volle Fragmentbreite), auf die
+            // Zeichenfläche begrenzt (überlaufende Glyphen werden geclippt).
+            var ink: CGRect?
+            m.enumerateLineFragments(forGlyphRange: glyphRange) { _, used, _, _, _ in
+                guard used.width > 0.1 || used.height > 0.1 else { return }
+                ink = ink == nil ? used : ink!.union(used)
+            }
+            if let ink {
+                let placed = CGRect(x: ink.origin.x + textRect.origin.x,
+                                    y: ink.origin.y + textRect.origin.y,
+                                    width: ink.width, height: ink.height)
+                let clamped = placed.intersection(textRect)
+                if !clamped.isNull, clamped.width > 1, clamped.height > 1 {
+                    let bw = (style.borderWidthPt > 0 && style.effectiveBorderAlpha > 0.001)
+                        ? max(0.5, style.borderWidthPt * scale) : 0
+                    // Optischer Pad: Rahmen liegt innerhalb der Stilkante.
+                    let pad = max(1.5, bw + 0.5)
+                    styleRect = clamped.insetBy(dx: -pad, dy: -pad)
+                }
+            }
+            storage = s
+            manager = m
+        }
+
         if !style.isNone {
-            let radius = resolvedCornerRadius(for: style, boxSize: localRect.size, scale: scale)
-            let boxPath = UIBezierPath(roundedRect: localRect, cornerRadius: radius)
+            let radius = resolvedCornerRadius(for: style, boxSize: styleRect.size, scale: scale)
+            let boxPath = UIBezierPath(roundedRect: styleRect, cornerRadius: radius)
 
             if style.hasShadow {
                 ctx.setShadow(offset: CGSize(width: 0, height: 3 * scale),
@@ -1634,7 +1691,7 @@ enum TextBoxGeometry {
 
             if let borderHex = style.borderColorHex, style.borderWidthPt > 0, style.effectiveBorderAlpha > 0.001 {
                 let bw = max(0.5, style.borderWidthPt * scale)
-                let strokeRect = localRect.insetBy(dx: bw * 0.5, dy: bw * 0.5)
+                let strokeRect = styleRect.insetBy(dx: bw * 0.5, dy: bw * 0.5)
                 if strokeRect.width > 0 && strokeRect.height > 0 {
                     let bPath = UIBezierPath(roundedRect: strokeRect,
                                              cornerRadius: max(0, radius - bw * 0.5))
@@ -1646,26 +1703,7 @@ enum TextBoxGeometry {
             }
         }
 
-        let insetRef = uniformInsetRef(for: data.formatting)
-        let inset = insetRef * scale
-        let textRect = localRect.insetBy(dx: inset, dy: inset)
-        guard textRect.width > 1, textRect.height > 1, !data.text.isEmpty else { return }
-
-        let innerWRef = max(2, width / scale - insetRef * 2)
-        let multi = isMultiLine(data: data, innerWidthRef: innerWRef)
-        let attr = data.attributedString(scale: scale, applyLineSpacing: multi)
-        // V187 (#4): Draw strictly via TextKit 1 `NSLayoutManager` anchored at `textRect.origin`
-        // with `usesFontLeading = false` & `lineFragmentPadding = 0`, matching the live TextKit 1
-        // `UITextView` and eliminating the iOS 26 downward vertical shift.
-        let storage = NSTextStorage(attributedString: attr)
-        let manager = NSLayoutManager()
-        manager.usesFontLeading = false
-        let container = NSTextContainer(size: CGSize(width: textRect.width, height: max(textRect.height + 4 * scale, 100_000)))
-        container.lineFragmentPadding = 0
-        manager.addTextContainer(container)
-        storage.addLayoutManager(manager)
-        manager.ensureLayout(for: container)
-        let glyphRange = manager.glyphRange(for: container)
+        guard hasText, let storage, let manager else { return }
         UIGraphicsPushContext(ctx)
         ctx.saveGState()
         ctx.clip(to: textRect.insetBy(dx: -1, dy: -1))

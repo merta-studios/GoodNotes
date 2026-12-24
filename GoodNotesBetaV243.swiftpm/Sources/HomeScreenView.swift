@@ -3489,6 +3489,10 @@ final class ImportModalOverlayView: UIView {
     var importCancelled = false
     private let importBlockerView = UIView()
     private var shareURL: URL?
+    /// V243 (#4a): Geteilter Inhalt ist ein .goodnotes-Archiv → das Import-
+    /// Fenster importiert dort NUR Seiten; „Als Bild einfügen" wird komplett
+    /// ausgeblendet (man importiert Seiten, keine Bilder).
+    private var shareIsGoodNotes = false
     /// Ausführung: (shareURL, Ziel-Dokument (nil = aktuelles), alsBild, Position).
     var onImportRequest: ((URL, UUID?, Bool, PageInsertPosition) -> Void)?
     private let headerMaskView = UIView()
@@ -3870,7 +3874,9 @@ final class ImportModalOverlayView: UIView {
         step2Badge.isHidden = !nowStep2Visible
         step2QuestionLabel.isHidden = !nowStep2Visible
         insertAsPageButton.isHidden = !selCurrent
-        insertAsImageButton.isHidden = !selCurrent
+        // V243 (#4a): „Als Bild einfügen" bei .goodnotes WEG — dort werden
+        // Seiten importiert, keine Bilder.
+        insertAsImageButton.isHidden = !selCurrent || shareIsGoodNotes
         if !selCurrent {
             // Step 3 gehört zu „Als neue Seite einfügen" — bei Wechsel des Schritt-1-Typs aus.
             if step3Visible { setStep3Visible(false) }
@@ -3878,17 +3884,29 @@ final class ImportModalOverlayView: UIView {
         // V209 (#6d): `docTreeScroll` trägt jetzt den Fensterinhalt — er wird NIE versteckt;
         // im „Dokument auswählen"-Zweig werden die Zeilen ein-/ausgeblendet.
         if selCurrent {
-            step2QuestionLabel.text = "Als neue Seite oder als Bild?"
+            // V243 (#4a): Bei .goodnotes gibt es nur Seiten — Frage und
+            // Auswahl spiegeln das wider.
+            step2QuestionLabel.text = shareIsGoodNotes
+                ? "Als neue Seite?" : "Als neue Seite oder als Bild?"
             // V208 (#7d): „Als Bild einfügen" abgedunkelt transparent, wenn der geteilte
             // Inhalt aus mehreren Seiten/Bildern besteht.
             insertAsImageButton.alpha = hasMultipleShareItems ? 0.35 : 1.0
             insertAsImageButton.isUserInteractionEnabled = !hasMultipleShareItems
-            // V220 (#6): „manchmal ist bei Schritt 2 bereits vorgewählt was es sein
-            // soll. Manchmal erscheint das mit wo es eingefügt werden soll gar nicht
-            // erst" — KEINE Vorauswahl mehr (sie verhinderte Schritt 3 über den
-            // Re-Tap-Guard). Der Nutzer wählt selbst, dann erscheint Schritt 3 IMMER.
-            insertAsImageButton.isSelectedMode = false
-            insertAsPageButton.isSelectedMode = false
+            if shareIsGoodNotes {
+                // V243 (#4a): Einziger Modus = Seite → direkt vorausgewählt
+                // und Schritt 3 (Position) sofort sichtbar; „Als Bild" gibt es
+                // hier nicht, es gibt also nichts anderes zu wählen.
+                insertAsPageButton.isSelectedMode = true
+                insertAsImageButton.isSelectedMode = false
+                if !step3Visible { setStep3Visible(true) }
+            } else {
+                // V220 (#6): „manchmal ist bei Schritt 2 bereits vorgewählt was es sein
+                // soll. Manchmal erscheint das mit wo es eingefügt werden soll gar nicht
+                // erst" — KEINE Vorauswahl mehr (sie verhinderte Schritt 3 über den
+                // Re-Tap-Guard). Der Nutzer wählt selbst, dann erscheint Schritt 3 IMMER.
+                insertAsImageButton.isSelectedMode = false
+                insertAsPageButton.isSelectedMode = false
+            }
             for row in docTreeRows { row.isHidden = true }
         } else if selPick {
             step2QuestionLabel.text = "Welches Dokument?"
@@ -4382,6 +4400,8 @@ final class ImportModalOverlayView: UIView {
         guard !shareAnalysisDone else { return }
         shareAnalysisDone = true
         self.shareURL = shareURL
+        // V243 (#4a): .goodnotes = Seiten-Import (kein „Als Bild einfügen").
+        self.shareIsGoodNotes = shareURL?.pathExtension.lowercased() == "goodnotes"
         guard let shareURL else {
             showFailureCard()
             return
@@ -4553,7 +4573,12 @@ final class ImportModalOverlayView: UIView {
             // V211 (#3b): „Die Typen aus Schritt 2 müssen EXAKT so groß sein wie die
             // Typen aus Schritt 1" — optH2 = optH = 122.
             let optH2: CGFloat = 122
-            let optW2 = (side - sidePad * 2 - 14) * 0.5
+            // V243 (#4a): Bei .goodnotes gibt es nur „Als neue Seite" — die
+            // Karte nutzt die VOLLE Breite (kein leeres halbes Kästchen mit
+            // Lücke daneben, wo „Als Bild einfügen" saß).
+            let optW2 = insertAsImageButton.isHidden
+                ? (side - sidePad * 2)
+                : (side - sidePad * 2 - 14) * 0.5
             insertAsPageButton.setRestingFrame(CGRect(x: sidePad, y: s2ContentY,
                                                       width: optW2, height: optH2))
             insertAsImageButton.setRestingFrame(CGRect(x: sidePad + optW2 + 14, y: s2ContentY,

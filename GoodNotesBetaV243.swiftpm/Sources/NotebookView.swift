@@ -1943,6 +1943,16 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var floatingHidden = false // Transient: intentionally NEVER persisted.
     private var animatingFloatingVisibility = false
     private var floatingVisibilityEpoch = 0
+    /// V243 (#3): „Bar 3 rutscht beim Runterschieben über Bar 2" — die
+    /// Clip-Maske wurde nur beim AnimationsSTART aus der Modell-/Ziel-Lage
+    /// gebaut und während der Fahrt nie nachgeführt (der V241-„Ride-Live-
+    /// Sync" existierte nur noch in Kommentaren): Die Maske schnitt am
+    /// Zielrahmen, während das Bar sichtbar woanders lag → die Stelle, an
+    /// der Bar 3 durch Bar-2s Unterkante fuhr, war ungeclippt und schob
+    /// sich sichtbar ÜBER Bar 2. Dieser Link hält Maske und Z-Order während
+    /// jeder Slide-Animation an der sichtbaren PRESENTATION fest; in Ruhe
+    /// ist presentation == model → identisches Verhalten wie vorher.
+    private var bar3MaskDisplayLink: CADisplayLink?
     // Zoom-independent screen diameters: 1.25× of the 28/50/80 pt Bar-3 rings
     // (35 / 62.5 / 100 pt) so all three sizes are visibly distinct at any zoom.
     private let eraserScreenDiameters: [CGFloat] = [35, 62.5, 100]
@@ -2296,6 +2306,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
     private var lastPencilSpeedTime: TimeInterval = 0
     private let textEditorContainer = TextEditorHostView()
     private let textEditorView = NotebookTextView()
+    /// V243 (#2): Stil-Unterview im Container — Hintergrund/Rahmen/Schatten
+    /// hüllen den TEXT an der Textkante (Glyphen-Union), NICHT die volle Box
+    /// bis zur Lasso-Auswahl. Der Container bleibt die Box-Geometrie
+    /// (Umbruchbreite, Hit-Test, Clip) — nur die Stilkante zieht heran.
+    private let textEditorStyleView = UIView()
     private let textEditorMovePill = UIView()
     private let textEditorWidthHandle = UIView()
     private var textEditorMoveStartNormalized: CGPoint = .zero
@@ -3793,6 +3808,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         ownedGlideLink?.invalidate()
         inkTileBakeLink?.invalidate()
         diagnosticDisplayLink?.invalidate()
+        bar3MaskDisplayLink?.invalidate()
         spring?.invalidate()
         hoverExpiry?.invalidate()
         holdTimer?.invalidate()
@@ -4049,6 +4065,10 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             insertSubview(departing, belowSubview: barContainer)
             departing.layer.mask = bar2ClippedMaskForFloatingBar(
                 targetFrame: departing.frame, targetBounds: departing.bounds)
+            // V243 (#3): Maske der fahrenden (abgehenden) Leiste live an der
+            // PRESENTATION halten — sonst schnitt die Maske an der Startlage
+            // und Bar 3 schob sich während des Runterschiebens über Bar 2.
+            ensureBar3MaskLink()
             UIView.animate(withDuration: 0.26, delay: 0,
                            options: [.curveEaseInOut, .allowUserInteraction]) {
                 departing.center = self.offscreenCenter(for: self.floatingDock)
@@ -16055,6 +16075,61 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return path
     }
 
+    // MARK: - V243 (#3): Ride-Live-Sync (Maske + Z-Order pro Frame)
+
+    /// Startet den Live-Sync, solange eine Bar-3-Slide-Animation läuft
+    /// (Ein-/Ausblenden, Tool-Wechsel-Slide, ausgehende Leiste).
+    private func ensureBar3MaskLink() {
+        guard bar3MaskDisplayLink == nil else { return }
+        guard animatingFloatingVisibility || outgoingBar != nil ||
+              floatingBar.layer.animationKeys()?.isEmpty == false else { return }
+        let link = CADisplayLink(target: self, selector: #selector(bar3MaskLiveSyncTick))
+        link.add(to: .main, forMode: .common)
+        bar3MaskDisplayLink = link
+    }
+
+    private func stopBar3MaskLink() {
+        bar3MaskDisplayLink?.invalidate()
+        bar3MaskDisplayLink = nil
+    }
+
+    /// Jeder Frame während einer Slide-Animation: Z-Order erzwingen (Bar 3 +
+    /// ausgehende Leiste IMMER unter Bar 2) und die Clip-Maske aus dem
+    /// PRESENTATION-Layer neu bauen — nur die sichtbare Position darf die
+    /// Clip-Kante bestimmen. Stoppt sich selbst, sobald keine Fahrt mehr
+    /// läuft (in Ruhe ist presentation == model, das Ergebnis identisch).
+    @objc private func bar3MaskLiveSyncTick() {
+        let floatingAnimating = animatingFloatingVisibility ||
+            floatingBar.layer.animationKeys()?.isEmpty == false
+        let outgoingAnimating = outgoingBar != nil
+        guard floatingAnimating || outgoingAnimating else {
+            stopBar3MaskLink()
+            // Finale Synchronisation aus der Modell-Lage (Ruhe).
+            updateBar3CornerClips()
+            return
+        }
+        if let fi = subviews.firstIndex(of: floatingBar),
+           let bi = subviews.firstIndex(of: barContainer), fi > bi {
+            insertSubview(floatingBar, belowSubview: barContainer)
+        }
+        if let outgoing = outgoingBar,
+           let oi = subviews.firstIndex(of: outgoing),
+           let bi = subviews.firstIndex(of: barContainer), oi > bi {
+            insertSubview(outgoing, belowSubview: barContainer)
+        }
+        // Während des Drag-Settle-Morphs besitzt der Morph den Pfad.
+        guard !bar2MaskMorphActive else { return }
+        if floatingAnimating {
+            let frame = floatingBar.layer.presentation()?.frame ?? floatingBar.frame
+            updateBar3CornerClips(targetFrame: frame)
+        }
+        if outgoingAnimating, let outgoing = outgoingBar {
+            let frame = outgoing.layer.presentation()?.frame ?? outgoing.frame
+            outgoing.layer.mask = bar2ClippedMaskForFloatingBar(
+                targetFrame: frame, targetBounds: outgoing.bounds)
+        }
+    }
+
     /// V208 (#3): SAUBERE Bar-3-Ecken ohne Biss-Clip. Der V207-Biss (evenOdd: Kasten +
     /// Fuß-Disc) erzeugte den „Dreiviertelkreis" über dem Rückgängig-Button und in Bar 3
     /// und machte oben rechts die Rundung kaputt — die Disc-Teile AUSSERHALB des r×r-
@@ -16070,6 +16145,9 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V212 (#2): kein `!floatingHidden`-Early-Return mehr (der ließ die Ecken in
         // Slide-Zuständen ungestylt zurück).
         guard !compactStickyActive else { return }
+        // V243 (#3): Live-Sync starten, solange eine Slide-Animation läuft —
+        // er hält Maske + Z-order pro Frame an der sichtbaren Position.
+        ensureBar3MaskLink()
         // V230 (#3/#8/#10): NIEMALS die Maske auf `nil` setzen, nur weil die Bounds
         // gerade klein/degeneriert sind — eine fehlende Maske bei überlappender
         // Bar 3 ließ sie sichtbar ÜBER Bar 2 rutschen (Zwischenzustände beim
@@ -16098,14 +16176,26 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 }
                 // Masse nur neu bauen, wenn sich Ziel-Geometrie oder Bar-2-
                 // Unterkante wirklich geändert haben (kein Flackern pro Frame).
-                let desiredFrame = targetFrame ?? floatingBar.frame
+                // V243 (#3): Während einer Slide-Animation gewinnt IMMER die
+                // PRESENTATION — eine einheitliche Quelle für ALLE Aufrufe
+                // (auch die mit explizitem Ziel-Frame), damit die Clip-Kante
+                // nie zwischen Modell und Sichtbarkeit hin- und herspringt.
+                // In Ruhe ist presentation == model → kein Unterschied.
+                let animationActive = animatingFloatingVisibility ||
+                    floatingBar.layer.animationKeys()?.isEmpty == false
+                let desiredFrame: CGRect
+                if animationActive {
+                    desiredFrame = floatingBar.layer.presentation()?.frame
+                        ?? targetFrame ?? floatingBar.frame
+                } else {
+                    desiredFrame = targetFrame ?? floatingBar.frame
+                }
                 let b = floatingBar.bounds
                 let cacheKey = "\(round(desiredFrame.minX)),\(round(desiredFrame.minY)),\(round(b.width)),\(round(b.height)),\(round(upperGreenBaseHeight + secondBarHeight + resolvedStatusInset()))"
                 if cacheKey != bar2ClipCacheKey {
                     bar2ClipCacheKey = cacheKey
                     floatingBar.layer.mask = bar2ClippedMaskForFloatingBar(
-                        targetFrame: targetFrame,
-                        targetBounds: targetFrame == nil ? nil : floatingBar.bounds)
+                        targetFrame: desiredFrame, targetBounds: floatingBar.bounds)
                 }
             }
             floatingBar.layer.cornerRadius = 12
@@ -34211,6 +34301,13 @@ extension NotebookView: UITextViewDelegate {
         textEditorView.autocorrectionType = .default
         textEditorView.spellCheckingType = .default
         textEditorView.tintColor = AppTheme.selected
+        // V243 (#2): Stil-View UNTER dem Text (index 0), nicht-interaktiv —
+        // Taps gehen weiter an Container/TextView wie bisher.
+        textEditorStyleView.isUserInteractionEnabled = false
+        textEditorStyleView.backgroundColor = .clear
+        textEditorStyleView.layer.cornerCurve = .continuous
+        textEditorStyleView.isHidden = true
+        textEditorContainer.insertSubview(textEditorStyleView, at: 0)
         textEditorContainer.addSubview(textEditorView)
 
         // V89: Clean solid border only in "Text bearbeiten" (drawn by SelectionOverlay).
@@ -39819,33 +39916,40 @@ extension NotebookView: UITextViewDelegate {
         let scale = max(0.25, pf.width / TextBoxGeometry.referenceWidth)
         let st = fmt.boxStyle
 
+        // V243 (#2): Der Container IST die Box (Umbruch/Hit/Lasso) und bleibt
+        // immer transparent — der Stil lebt im `textEditorStyleView`, dessen
+        // Frame die Glyphen-Union umschließt (siehe updateTextEditorStyleFrame).
+        textEditorContainer.backgroundColor = .clear
+        textEditorContainer.layer.cornerRadius = 0
+        textEditorContainer.layer.borderWidth = 0
+        textEditorContainer.layer.borderColor = nil
+        textEditorContainer.layer.shadowOpacity = 0
+        textEditorContainer.layer.shadowRadius = 0
         if st.isNone {
-            textEditorContainer.backgroundColor = .clear
-            textEditorContainer.layer.cornerRadius = 0
-            textEditorContainer.layer.borderWidth = 0
-            textEditorContainer.layer.borderColor = nil
-            textEditorContainer.layer.shadowOpacity = 0
-            textEditorContainer.layer.shadowRadius = 0
+            textEditorStyleView.isHidden = true
+            textEditorStyleView.backgroundColor = .clear
+            textEditorStyleView.layer.cornerRadius = 0
+            textEditorStyleView.layer.borderWidth = 0
+            textEditorStyleView.layer.borderColor = nil
+            textEditorStyleView.layer.shadowOpacity = 0
+            textEditorStyleView.layer.shadowRadius = 0
         } else {
-            let box = TextBoxGeometry.boxTransform(of: stroke, in: pf)
-            let boxSize = CGSize(width: max(36, box.width), height: max(28, box.height))
+            textEditorStyleView.isHidden = false
             if let bgHex = st.backgroundColorHex, st.effectiveBackgroundAlpha > 0.001 {
-                textEditorContainer.backgroundColor = PenPalette.color(bgHex)
+                textEditorStyleView.backgroundColor = PenPalette.color(bgHex)
                     .withAlphaComponent(st.effectiveBackgroundAlpha)
             } else {
-                textEditorContainer.backgroundColor = .clear
+                textEditorStyleView.backgroundColor = .clear
             }
-            textEditorContainer.layer.cornerRadius = TextBoxGeometry.resolvedCornerRadius(
-                for: st, boxSize: boxSize, scale: scale)
             let hasBorder = st.borderColorHex != nil && st.borderWidthPt > 0 && st.effectiveBorderAlpha > 0.001
-            textEditorContainer.layer.borderWidth = hasBorder ? (st.borderWidthPt * scale) : 0
-            textEditorContainer.layer.borderColor = hasBorder
+            textEditorStyleView.layer.borderWidth = hasBorder ? (st.borderWidthPt * scale) : 0
+            textEditorStyleView.layer.borderColor = hasBorder
                 ? PenPalette.color(st.borderColorHex!).withAlphaComponent(st.effectiveBorderAlpha).cgColor
                 : nil
-            textEditorContainer.layer.shadowColor = UIColor.black.cgColor
-            textEditorContainer.layer.shadowOpacity = st.hasShadow ? 0.16 : 0
-            textEditorContainer.layer.shadowRadius = st.hasShadow ? 8 * scale : 0
-            textEditorContainer.layer.shadowOffset = CGSize(width: 0, height: 3 * scale)
+            textEditorStyleView.layer.shadowColor = UIColor.black.cgColor
+            textEditorStyleView.layer.shadowOpacity = st.hasShadow ? 0.16 : 0
+            textEditorStyleView.layer.shadowRadius = st.hasShadow ? 8 * scale : 0
+            textEditorStyleView.layer.shadowOffset = CGSize(width: 0, height: 3 * scale)
         }
 
         let previousRange = textEditorView.selectedRange
@@ -39867,6 +39971,43 @@ extension NotebookView: UITextViewDelegate {
         } else {
             textEditorView.selectedRange = NSRange(location: len, length: 0)
         }
+        // V243 (#2): Stilkante an die Textkante — attributedText steht jetzt,
+        // die Glyphen-Union kann gemessen werden.
+        updateTextEditorStyleFrame(scale: scale, style: st)
+    }
+
+    /// V243 (#2): Frame/Radius des Stil-Views exakt an der Textkante — Union
+    /// der Zeilen-`usedRect`s des Live-TextViews (+ optischer Pad), exakt wie
+    /// `TextBoxGeometry.draw` beim Commit. Ohne Text füllt der Stil weiterhin
+    /// die volle Box (wie bisher).
+    private func updateTextEditorStyleFrame(scale: CGFloat, style: TextBoxStyle) {
+        guard !style.isNone else { return }
+        let tv = textEditorView
+        var styleRect = textEditorContainer.bounds
+        var ink: CGRect?
+        let lm = tv.layoutManager
+        let glyphRange = lm.glyphRange(for: tv.textContainer)
+        lm.enumerateLineFragments(forGlyphRange: glyphRange) { _, used, _, _, _ in
+            guard used.width > 0.1 || used.height > 0.1 else { return }
+            ink = ink == nil ? used : ink!.union(used)
+        }
+        if let ink, ink.width > 1, ink.height > 1 {
+            // usedRects sind in TextContainer-Koordinaten (textContainerInset
+            // und lineFragmentPadding = 0) → + tv.frame.origin = Container-Ko.
+            let placed = CGRect(x: ink.origin.x + tv.frame.origin.x,
+                                y: ink.origin.y + tv.frame.origin.y,
+                                width: ink.width, height: ink.height)
+            let clamped = placed.intersection(tv.frame)
+            if !clamped.isNull, clamped.width > 1, clamped.height > 1 {
+                let bw = (style.borderWidthPt > 0 && style.effectiveBorderAlpha > 0.001)
+                    ? max(0.5, style.borderWidthPt * scale) : 0
+                let pad = max(1.5, bw + 0.5)
+                styleRect = clamped.insetBy(dx: -pad, dy: -pad)
+            }
+        }
+        textEditorStyleView.frame = styleRect
+        textEditorStyleView.layer.cornerRadius = TextBoxGeometry.resolvedCornerRadius(
+            for: style, boxSize: styleRect.size, scale: scale)
     }
 
     private func recomputeEditingTextBoxGeometry() {
@@ -39951,6 +40092,10 @@ extension NotebookView: UITextViewDelegate {
             let rLen = max(0, min(prevRange.length, len - loc))
             textEditorView.selectedRange = NSRange(location: loc, length: rLen)
         }
+
+        // V243 (#2): Stilkante NACH allem (Frame, Umbruch, evtl. Text-Neubau)
+        // exakt an die Textkante ziehen — eine Messung pro Layout-Pass.
+        updateTextEditorStyleFrame(scale: scale, style: data.formatting.boxStyle)
     }
 
     private func commitActiveTextEditing(returnIfUnpinned: Bool,
