@@ -10,6 +10,12 @@ final class ChatSelectableTextView: UITextView, UITextViewDelegate {
     /// V236 (#1): Host zeigt den „Fertig“-Knopf, solange irgendwo im Chat
     /// eine Markierung existiert (native System-Markierung, immer aktiv).
     var onSelectionChange: ((ChatSelectableTextView) -> Void)?
+    /// V243 (#1): „Ganzen Chat markieren“ — wenn gesetzt und DIESE Auswahl
+    /// deckt dennoch den kompletten Text dieser TextView ab, kopiert
+    /// „Kopieren“ den GESAMTEN Verlauf (concatenated), sonst wie gewohnt
+    /// nur die eigene Auswahl (super). Wird vom Globe-Fenster bei
+    /// „Alles markieren“ gesetzt und in `exitChatSelectionMode` gelöscht.
+    var copyAllChatText: (() -> String?)?
     // V234 (#3d): Die Auswahl bleibt immer IN dieser TextView (In-Place-
     // Markierung wie in anderen KI-Apps) — kein Umschalten auf eine
     // Gesamt-Transkript-Ansicht mehr. Deshalb kein onSelectionChange-Hook.
@@ -54,6 +60,21 @@ final class ChatSelectableTextView: UITextView, UITextViewDelegate {
     /// V236 (#1): „Fertig“-Knopf des Hosts an Auswahländerungen koppeln.
     func textViewDidChangeSelection(_ textView: UITextView) {
         onSelectionChange?(self)
+    }
+
+    /// V243 (#1): „Kopieren“ der Menüleiste — bei aktiver Gesamt-Chat-Auswahl
+    /// (volle Auswahl in dieser TextView) den kompletten Verlauf auf die
+    /// Zwischenablage, sonst das Systemverhalten (super) für die Einzel-
+    /// markierung beibehalten.
+    override func copy(_ sender: Any?) {
+        if let text = copyAllChatText?(), !text.isEmpty {
+            let len = (self.text as NSString).length
+            if len > 0, selectedRange.location == 0, selectedRange.length == len {
+                UIPasteboard.general.string = text
+                return
+            }
+        }
+        super.copy(sender)
     }
 
     // V227: Moderne UITextItem-API (iOS 17+) statt des deprecated
@@ -696,6 +717,16 @@ final class MarkdownMessageView: UIView {
     /// bereits hervorgehoben.
     func selectAllText(in anchor: UIView) {
         if let textView = anchor as? ChatSelectableTextView {
+            let len = (textView.text as NSString).length
+            textView.selectedRange = NSRange(location: 0, length: len)
+        }
+    }
+
+    /// V243 (#1): Markiert den kompletten Inhalt DIESER Nachricht — alle
+    /// Block-TextViews in Lesereihenfolge. Kein Layout-Eingriff (nur
+    /// `selectedRange`), die Container bleiben exakt wie sie sind.
+    func selectAllChatBlocks() {
+        for textView in allTextViews {
             let len = (textView.text as NSString).length
             textView.selectedRange = NSRange(location: 0, length: len)
         }

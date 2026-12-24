@@ -84,6 +84,12 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     // „Wie kann ich dir helfen?"; KEIN Platzhalter in der Box; Absenden links neben dem
     // Resize-Greifer; Menü öffnet links die „Chats:"-Seitenleiste (Zurück schließt sie).
     private let chatMenuButton = UIButton(type: .system)
+    /// V243 (#1): „Alles markieren“ für den KI-Chatverlauf — vorher war der
+    /// Verlauf nur Nachrichten-/Zeile für Zeile wählbar (native Auswahl je
+    /// TextView, Gesamt-Auswahl existierte nirgends). Ein Knopf in der
+    /// Kopfzeile markiert ALLE Nachrichten gleichzeitig (In-Place, ohne
+    /// Layout-Tausch), „Kopieren“ legt dann den kompletten Verlauf ab.
+    private let chatSelectAllButton = UIButton(type: .system)
     /// V241 (#1): Kein eigener Auswahl-Controller und KEIN „Text kopiert“-Toast
     /// mehr — die native UIKit-Textauswahl (Lupe, blaue Griffe, Kopieren im
     /// Bearbeiten-Menü) ist in allen Nachrichten allein zuständig.
@@ -141,6 +147,9 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// markierung + Kopieren im ganzen Verlauf, blauer Cursor/Tint).
     private var chatMessageViews: [(container: UIView, label: UITextView?, role: String,
                                     images: [UIImageView], markdown: MarkdownMessageView?)] = []
+    /// V243 (#1): „Alles markieren“ ist aktiv (alle Nachrichten vollständig
+    /// markiert) — steuert Knopf-Optik und den Toggle zum Aufheben.
+    private var chatSelectionIsActive = false
     // V234 (#3d): KEINE Gesamt-Transkript-TextView mehr (V231–V233). Die
     // Textmarkierung bleibt immer in der Nachricht selbst (In-Place-Auswahl
     // wie in anderen KI-Apps): eigene Nachrichten verschwinden nicht, und der
@@ -460,6 +469,22 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         GlobeGrayHoverButton.install(on: chatMenuButton)
         chatMenuButton.addTarget(self, action: #selector(chatMenuTapped), for: .touchUpInside)
         detailView.addSubview(chatMenuButton)
+        // V243 (#1): „Alles markieren“ — exakt im Zurück-/Hamburger-Design,
+        // rechts vor dem ✕ der Fensterleiste.
+        chatSelectAllButton.setTitle(nil, for: .normal)
+        chatSelectAllButton.setImage(UIImage(systemName: "selection.pin.in.out",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)),
+            for: .normal)
+        chatSelectAllButton.tintColor = UIColor.white.withAlphaComponent(0.85)
+        chatSelectAllButton.backgroundColor = .clear
+        chatSelectAllButton.layer.cornerRadius = 0
+        chatSelectAllButton.layer.borderWidth = 1
+        chatSelectAllButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        chatSelectAllButton.accessibilityLabel = "Alles markieren"
+        GlobeGrayHoverButton.install(on: chatSelectAllButton)
+        chatSelectAllButton.addTarget(self, action: #selector(chatSelectAllTapped),
+                                       for: .touchUpInside)
+        detailView.addSubview(chatSelectAllButton)
         // V241 (#1): Weder Leiste noch Toast — native UIKit-Auswahl + Kopieren.
         // V219 (#5): ✕ in der Seitenleiste selbst (vierter, GARANTIERter Close-Weg).
         chatSidebarCloseButton.setTitle("✕", for: .normal)
@@ -766,15 +791,22 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     /// GESAMTE Kopfband links neben dem ✕ (64 pt hoch) PLUS die Randstreifen (16 pt)
     /// links/rechts/unten um den Inhalt herum: großzügig greifbar, ohne dass Karten
     /// oder der Greifer mitziehen.
-    /// V242 (#1): Merkt sich den per Pencil berührten Button — nur für diesen
-    /// echten Button wird danach Haptik ausgelöst (kein Fenster-weites Feedback).
+    /// V242 (#1): Merkt sich den berührten Button — nur für diesen echten
+    /// Button wird danach Haptik ausgelöst (kein Fenster-weites Feedback).
+    /// V243 (#1): „KEIN Button im Weltkugelfenster gibt Haptic Feedback" —
+    /// die Notiz lief nur bei `event.allTouches`-Typ `.pencil`, Finger-Taps
+    /// trafen nie das 1,5-s-Fenster von `GlobeButtonHaptics.emit` → jeder
+    /// Finger-Tap auf jedem Button war stumm. Jetzt wird BEI JEDEM echten
+    /// Kontakt (`.touches`, beliebige Phase `.began`; `.hover` bleibt draußen,
+    /// damit das Pencil-Hover nicht schon beim Darüberfahren buzzt) notiert.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         var cur: UIView? = hit
         while let v = cur {
             if let control = v as? UIControl, !control.isHidden, control.isEnabled {
-                if let event, event.allTouches?.contains(where: { $0.type == .pencil && $0.phase == .began }) == true {
-                    GlobeButtonHaptics.notePencilTouch(on: control)
+                if let event, event.type == .touches,
+                   event.allTouches?.contains(where: { $0.phase == .began }) == true {
+                    GlobeButtonHaptics.noteTouch(on: control)
                 }
                 break
             }
@@ -999,6 +1031,10 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             // der Verlauf bis knapp unter die Kopfzeile reichen kann.
             // V221 (#6): „Menü-Button quadratisch" — 30×30 wie alle anderen Knöpfe.
             chatMenuButton.frame = CGRect(x: 8 + backSideL + 8, y: 8, width: 30, height: 30)
+            // V243 (#1): „Alles markieren“ rechts vor dem ✕ (30×30, gleiche
+            // Kopfzeile; minWidth 84 = knapp hinter dem Hamburger-Button).
+            chatSelectAllButton.frame = CGRect(x: max(84, w - 76), y: 8,
+                                               width: 30, height: 30)
             // V238 (#1): Kopier-Leiste der Verlauf-Auswahl — unten, über der
             // Eingabe-Zeile (Frame-Logik weiter unten bei `stackBottom`).
             // V218 (#9): „Wie kann ich dir helfen?" NUR beim KI-Assistenten.
@@ -1141,6 +1177,7 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
             detailView.bringSubviewToFront(backButton)
             if !chatSidebarVisible {
                 detailView.bringSubviewToFront(chatMenuButton)
+                detailView.bringSubviewToFront(chatSelectAllButton)
             }
         }
         if playerView.isHidden {
@@ -1786,9 +1823,18 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
     private func exitChatSelectionMode() {
         for entry in chatMessageViews {
             entry.label?.selectedTextRange = nil
-            entry.markdown?.clearSelections()
-            entry.markdown?.setSelectionMode(false)
+            (entry.label as? ChatSelectableTextView)?.copyAllChatText = nil
+            if let markdown = entry.markdown {
+                markdown.clearSelections()
+                markdown.setSelectionMode(false)
+                for view in markdown.allTextViews {
+                    (view as? ChatSelectableTextView)?.copyAllChatText = nil
+                }
+            }
         }
+        // V243 (#1): „Alles markieren“-Zustand zurücksetzen.
+        chatSelectionIsActive = false
+        updateChatSelectAllAppearance()
     }
 
     // MARK: - Image Viewer
@@ -2232,6 +2278,89 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         applyChatSidebarState(animated: true)
     }
 
+    // MARK: - V243 (#1): „Alles markieren“ für den KI-Chatverlauf
+
+    /// V243 (#1): Vorher konnte der Verlauf nur NATIV je TextView
+    /// (Zeile/Wort) markiert werden — eine Gesamt-Auswahl gab es nicht
+    /// (V234: „KEINE Gesamt-Transkript-TextView mehr“). Der Knopf markiert
+    /// alle Nachrichten IN-PLACE (nur `selectedRange`, KEIN
+    /// Layout-Tausch → die Container bleiben exakt, wie sie sind) und
+    /// „Kopieren“ legt über `copyAllChatText` den kompletten Verlauf ab.
+    /// Zweiter Tipp hebt die Markierung wieder auf.
+    @objc private func chatSelectAllTapped() {
+        guard !chatMessageViews.isEmpty else { return }
+        globeImpactHaptic(in: chatSelectAllButton)
+        if chatSelectionIsActive {
+            exitChatSelectionMode()
+            return
+        }
+        selectAllChatMessages()
+        chatSelectionIsActive = true
+        updateChatSelectAllAppearance()
+    }
+
+    /// V243 (#1): Markiert jede Nachricht (Label + Markdown-Block) komplett
+    /// und hängt den Gesamt-Text an jede TextView für „Kopieren“.
+    private func selectAllChatMessages() {
+        let whole = fullChatTextForCopy()
+        for entry in chatMessageViews {
+            if let label = entry.label as? ChatSelectableTextView {
+                let len = (label.text as NSString).length
+                label.selectedRange = NSRange(location: 0, length: len)
+                label.copyAllChatText = { [weak label] in
+                    guard let label else { return nil }
+                    let l = (label.text as NSString).length
+                    guard l > 0, label.selectedRange.location == 0,
+                          label.selectedRange.length == l else { return nil }
+                    return whole
+                }
+            }
+            if let markdown = entry.markdown {
+                markdown.selectAllChatBlocks()
+                for view in markdown.allTextViews {
+                    guard let textView = view as? ChatSelectableTextView else { continue }
+                    textView.copyAllChatText = { [weak textView] in
+                        guard let textView else { return nil }
+                        let l = (textView.text as NSString).length
+                        guard l > 0, textView.selectedRange.location == 0,
+                              textView.selectedRange.length == l else { return nil }
+                        return whole
+                    }
+                }
+            }
+        }
+    }
+
+    /// V243 (#1): Kompletter Verlauf als Ein-Text (chronologisch,
+    /// Markdown-Blöcke der Nachricht in Lesereihenfolge).
+    private func fullChatTextForCopy() -> String {
+        var parts: [String] = []
+        for entry in chatMessageViews {
+            if let label = entry.label {
+                let text = label.text ?? ""
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    parts.append(text)
+                }
+            } else if let markdown = entry.markdown {
+                let text = markdown.allTextViews
+                    .map { $0.text ?? "" }
+                    .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                    .joined(separator: "\n")
+                if !text.isEmpty { parts.append(text) }
+            }
+        }
+        return parts.joined(separator: "\n\n")
+    }
+
+    private func updateChatSelectAllAppearance() {
+        let active = chatSelectionIsActive
+        chatSelectAllButton.backgroundColor = active
+            ? UIColor.white.withAlphaComponent(0.18) : .clear
+        chatSelectAllButton.layer.borderColor = (active
+            ? UIColor.white.withAlphaComponent(0.55)
+            : UIColor.white.withAlphaComponent(0.22)).cgColor
+    }
+
     // MARK: - V229 (#4): Chat-System der Seitenleiste
 
     /// Nächster ViewController in der Responder-Kette (für Apple-Dialoge).
@@ -2627,6 +2756,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // V223 (#8): „der Menüknopf ist auch weg und auszublenden … einfach komplett
         // verschwindet" — bei offener Sidebar ist der Hamburger weg.
         chatMenuButton.isHidden = visible
+        // V243 (#1): „Alles markieren“ folgt dem Hamburger (Kopfzeile).
+        chatSelectAllButton.isHidden = visible
         let apply = {
             self.chatSidebarView.alpha = visible ? 1 : 0
             self.chatSidebarView.transform = visible
@@ -2698,6 +2829,8 @@ final class GlobeWindowView: UIView, UIGestureRecognizerDelegate, UITextFieldDel
         // V218 (#9): „Wie kann ich dir helfen?" NUR beim KI-Assistenten — sonst nie.
         chatHelpLabel.isHidden = !isChat || !chatAttachments.isEmpty || !chatMessageViews.isEmpty
         chatMenuButton.isHidden = !isChat
+        // V243 (#1): „Alles markieren“ nur im KI-Assistenten.
+        chatSelectAllButton.isHidden = !isChat
         chatPlusButton.isHidden = !isChat
         chatInputTextView.isHidden = !isChat
         chatSendButton.isHidden = !isChat
@@ -3053,13 +3186,16 @@ final class GlobeGrayHoverButton {
 /// V242 (#1): Haptik NUR für echte Buttons des Weltkugel-Fensters.
 /// Der Button selbst ist View-Kontext für `UICanvasFeedbackGenerator` mit
 /// Punkt (iOS 17.5+); damit kommt das Feedback genau von der betätigten
-/// Kontrolle und nicht vom ganzen Fenster. Ein Pencil-Kontext wird am
-/// Button selbst erkannt (frischer Pencil-Touch auf genau diesem Button).
+/// Kontrolle und nicht vom ganzen Fenster.
+/// V243 (#1): Der Kontext wird bei JEDEM echten Touch-Kontakt am Button
+/// notiert (Finger + Pencil, siehe `hitTest`) — vorher nur bei Pencil,
+/// weshalb sämtliche Finger-Taps ohne Haptik blieben. Das 1,5-s-Fenster
+/// verhindert weiterhin, dass ein alter Kontakt auslöst (Hover zählt nicht).
 enum GlobeButtonHaptics {
-    private static var lastPencilTouch: [ObjectIdentifier: CFTimeInterval] = [:]
+    private static var lastTouch: [ObjectIdentifier: CFTimeInterval] = [:]
 
-    static func notePencilTouch(on view: UIView) {
-        lastPencilTouch[ObjectIdentifier(view)] = CACurrentMediaTime()
+    static func noteTouch(on view: UIView) {
+        lastTouch[ObjectIdentifier(view)] = CACurrentMediaTime()
     }
 
     static func selection(in view: UIView) {
@@ -3073,7 +3209,7 @@ enum GlobeButtonHaptics {
     private static func emit(in view: UIView, strong: Bool) {
         guard #available(iOS 17.5, *) else { return }
         let now = CACurrentMediaTime()
-        guard let touched = lastPencilTouch[ObjectIdentifier(view)],
+        guard let touched = lastTouch[ObjectIdentifier(view)],
               now - touched < 1.5 else { return }
         let gen = UICanvasFeedbackGenerator(view: view)
         gen.prepare()
