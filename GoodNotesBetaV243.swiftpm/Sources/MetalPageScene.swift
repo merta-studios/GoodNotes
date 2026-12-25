@@ -746,7 +746,19 @@ final class MetalPageScene {
         setPageAspect(aspect)
         selectionHiddenIDs = hiddenIDs
         selectionTransform = .identity
-        selectionClipNoteID = clipNoteID
+        var resolvedClipNoteID = clipNoteID
+        // A same-note selection has no transfer target while it moves inside
+        // the sheet.  Infer that parent so the GPU selection path clips the
+        // child just like the live override and Core Graphics paths.  Mixed
+        // paper/note selections deliberately keep the existing group renderer.
+        if resolvedClipNoteID == nil, !selectedStrokes.isEmpty,
+           let parentID = selectedStrokes[0].noteParent,
+           selectedStrokes.allSatisfy({ $0.noteParent == parentID }),
+           let index = entryIndexByID[parentID], committedEntries.indices.contains(index) {
+            let parent = committedEntries[index]
+            if parent.isNote && !parent.noteCollapsed { resolvedClipNoteID = parentID }
+        }
+        selectionClipNoteID = resolvedClipNoteID
         selectionEntries.removeAll(keepingCapacity: true)
         selectionEntries.reserveCapacity(selectedStrokes.count)
         selectionLayer1Segments.removeAll(keepingCapacity: true)

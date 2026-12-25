@@ -10025,6 +10025,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         return edited
     }
 
+    /// Only a body drag can transfer ownership. Handle edits (including Edit
+    /// Points anchors and resize grips) and rotation keep their parent.
+    private func isWholeObjectTransferDrag() -> Bool {
+        guard transformHandle == nil, !transformRotation, !barrelRotationActive,
+              transformSelectionAllCanAttach else { return false }
+        return true
+    }
+
     private func updateSelectionTransform(_ touch: UITouch) {
         guard touch === transformTouch else { return }
         let screenLoc = touch.location(in: self)
@@ -10470,14 +10478,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // V52: editing a note-owned shape's anchor is not a transfer gesture.
         // The anchor may leave the sheet, but its parent and clipped rendering
         // remain unchanged; only a whole-object drag may attach or detach.
-        let editingNoteShapeInPoints: Bool
-        if !selectionResize, let shapeID = selectionDirectShape,
-           let source = transformBefore.first(where: { $0.id == shapeID }) {
-            editingNoteShapeInPoints = source.noteParent != nil
-        } else {
-            editingNoteShapeInPoints = false
-        }
-        if !editingNoteShapeInPoints && !transformRotation && transformSelectionAllCanAttach {
+        if isWholeObjectTransferDrag() {
             let source = transformSelectionAttachSourceOwner
             let target = noteIndices.reversed().first(where: { index in
                 page.strokes.indices.contains(index) && page.strokes[index].isNote &&
@@ -10560,7 +10561,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         tx: q0.x * refSize.width,
                         ty: q0.y * refSize.height
                     )
-                    metalPageScene.updateSelectionTransform(refTransform, clipNoteID: nil)
+                    // Preserve the parent inferred by beginSelectionTransform for
+                    // a same-note move. Transfer previews clear/restart the
+                    // selection transform instead of passing a stale clip here.
+                    metalPageScene.updateSelectionTransform(
+                        refTransform, clipNoteID: metalPageScene.selectionClipNoteID)
                     renderMetalCanvases(syncWithTransaction: false)
                 }
             } else if lassoDirectLiveStrokeID != nil || lassoLiveSelectionTransform {
@@ -10798,14 +10803,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 page.strokes[idx].setShape(shape)
             }
         }
-        let editingNoteShapeInPoints: Bool
-        if !selectionResize, let shapeID = selectionDirectShape,
-           let source = transformBefore.first(where: { $0.id == shapeID }) {
-            editingNoteShapeInPoints = source.noteParent != nil
-        } else {
-            editingNoteShapeInPoints = false
-        }
-        if !cancelled && !editingNoteShapeInPoints && !transformRotation &&
+        if !cancelled && isWholeObjectTransferDrag() &&
            !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(StickyNoteGeometry.canAttach),
            (dropTargetNoteID != nil || dragSourceNoteID != nil) {
             if let targetID = dropTargetNoteID {
@@ -26278,6 +26276,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
         }
 
+        // A live override made only of children of one open note still needs
+        // that note's clip mask when there is no transfer preview. In
+        // particular, an Edit Points anchor may leave the sheet without
+        // detaching. Mixed selections and detach previews keep their existing
+        // clipping behavior.
+        if overrideClipNote == nil, dropTargetNoteID == nil, dragSourceNoteID == nil,
+           let parentID = overrideStrokes.first?.noteParent,
+           overrideStrokes.allSatisfy({ $0.noteParent == parentID }),
+           let parent = indexedStroke(withID: parentID), parent.isNote, !parent.noteCollapsed {
+            overrideClipNote = parentID
+        }
         if overrideStrokes.isEmpty {
             metalPageScene.clearLiveOverride()
         } else {
