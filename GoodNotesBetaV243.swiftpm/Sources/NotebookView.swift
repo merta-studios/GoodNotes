@@ -40143,7 +40143,8 @@ extension NotebookView: UITextViewDelegate {
             } else {
                 var data = page.strokes[idx].textData ??
                     TextBoxData(text: finalText, formatting: activeTextFormatting)
-                data.syncFromAttributedText(attributedSnapshot, scale: scale)
+                data.syncFromAttributedText(attributedSnapshot,
+                                            scale: textEditorLastAppliedScale)
                 page.strokes[idx].textData = data
                 page.strokes[idx].appearance.color = data.formatting.colorHex
                 page.strokes[idx] = TextBoxGeometry.updatingHeight(of: page.strokes[idx])

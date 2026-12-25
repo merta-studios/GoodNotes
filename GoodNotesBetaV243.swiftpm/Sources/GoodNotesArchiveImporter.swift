@@ -833,7 +833,9 @@ enum GoodNotesArchiveImporter {
     private static func stickyParentID(_ content: Data) -> String? {
         guard let data = bytesField(content, number: 100) else { return nil }
         // Some writers put the UUID directly in f100; others wrap it in f1.
-        if let direct = GNProtobuf.string(data), isUUIDString(direct) { return direct }
+        if let direct = String(data: data, encoding: .utf8), isUUIDString(direct) {
+            return direct
+        }
         for field in GNProtobuf.fields(data) where field.number == 1 {
             if let value = GNProtobuf.string(field.value), isUUIDString(value) { return value }
         }
@@ -2271,9 +2273,9 @@ enum GoodNotesArchiveImporter {
         scaled.enumerateAttributes(in: NSRange(location: 0, length: scaled.length), options: []) {
             attrs, range, _ in
             guard let font = attrs[.font] as? UIFont else { return }
-            let font = UIFont(descriptor: font.fontDescriptor,
-                              size: font.pointSize * canvasReferenceScale())
-            scaled.addAttribute(.font, value: font, range: range)
+            let scaledFont = UIFont(descriptor: font.fontDescriptor,
+                                    size: font.pointSize * canvasReferenceScale())
+            scaled.addAttribute(.font, value: scaledFont, range: range)
         }
 
         // Cocoa RTF often contains blank padding lines around the actual text.
