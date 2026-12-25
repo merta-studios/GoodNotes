@@ -26539,14 +26539,24 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             guard points.count >= 3 else { continue }
             context.saveGState()
             if let parentID = stroke.noteParent {
-                // Hide children of folded notes, but allow unfolded note
-                // children to extend outside the note border without clipping.
+                // Folded notes hide their children; open notes clip fills to
+                // the same continuous rounded sheet as the outline renderer.
                 guard let index = strokeIndex[parentID], page.strokes.indices.contains(index),
                       page.strokes[index].id == parentID, page.strokes[index].isNote,
                       !page.strokes[index].noteCollapsed else {
                     context.restoreGState()
                     continue
                 }
+                let parentBox = StickyNoteGeometry.rect(page.strokes[index])
+                let parentRect = CGRect(
+                    x: frame.minX + parentBox.minX * frame.width,
+                    y: frame.minY + parentBox.minY * frame.height,
+                    width: parentBox.width * frame.width,
+                    height: parentBox.height * frame.height)
+                context.beginPath()
+                context.addPath(notePath(parentRect, collapsed: false,
+                                         frameWidth: frame.width).cgPath)
+                context.clip(using: .evenOdd)
             }
             context.beginPath()
             context.move(to: CGPoint(x: points[0].x * frame.width,
@@ -26557,7 +26567,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             }
             context.closePath()
             let opacity = min(1, max(0, CGFloat(stroke.appearance.fillOpacity)))
-            context.setFillColor(PenPalette.color(stroke.appearance.color)
+            context.setFillColor(stroke.appearance.interiorColor(PenPalette.color(stroke.appearance.color))
                 .withAlphaComponent(opacity).cgColor)
             context.fillPath()
             context.restoreGState()
@@ -28146,14 +28156,11 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
 
     private func notePath(_ rect: CGRect, collapsed: Bool,
                           frameWidth: CGFloat) -> UIBezierPath {
-        if collapsed {
-            let corner = StickyNoteGeometry.cornerRadius(in: rect, collapsed: true,
-                                                         frameWidth: frameWidth)
-            return UIBezierPath(roundedRect: rect, cornerRadius: corner)
-        }
-        // Unfolded sticky note: small fixed-page-size rounded corners with a
-        // crisp 45° diagonal cut on the bottom-right corner.
-        return StickyNoteGeometry.unfoldedPath(in: rect, frameWidth: frameWidth)
+        // V52: both note states have a continuous rounded sheet.  The dark
+        // lower-right triangle is painted separately as an overlay; never cut
+        // the inverse corner out of the body or its clipping region.
+        StickyNoteGeometry.sheetPath(in: rect, collapsed: collapsed,
+                                     frameWidth: frameWidth)
     }
 
     private func renderInk(_ stroke: InkStroke, in ctx: CGContext,
@@ -28193,11 +28200,25 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         let parentID = transferring ? dropTargetNoteID : stroke.noteParent
         if let parentID {
             let source = cachedBase && transformTouch != nil ? transformBefore : page.strokes
-            // Hide strokes attached to a folded note, but do NOT clip strokes
-            // attached to an unfolded note — children may extend past the border.
+            // Hide strokes attached to a folded note; open-note children are
+            // clipped to the current continuous sheet below.
             guard let index = strokeIndex[parentID], source.indices.contains(index),
                   source[index].id == parentID, source[index].isNote,
                   !source[index].noteCollapsed else { return }
+            // Keep the child model coordinates untouched, but clip its paint to
+            // the current open note's continuous rounded silhouette.
+            // During a drag out to paper `parentID` is nil, so the existing
+            // unclipped transfer preview remains intact.
+            let parentBox = StickyNoteGeometry.rect(source[index])
+            let parentRect = CGRect(
+                x: frame.minX + parentBox.minX * frame.width,
+                y: frame.minY + parentBox.minY * frame.height,
+                width: parentBox.width * frame.width,
+                height: parentBox.height * frame.height)
+            ctx.beginPath()
+            ctx.addPath(notePath(parentRect, collapsed: false,
+                                 frameWidth: frame.width).cgPath)
+            ctx.clip(using: .evenOdd)
         }
         let appearance = stroke.appearance
         let color = PenPalette.color(appearance.color)
@@ -28229,83 +28250,48 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             // (720 pt), never inkCacheBasePageWidth (which is 0 under PencilKit
             // projection and previously caused a 5040pt blur -> 1.92 GB OOM).
             let metricScale = max(0.25, frame.width / spatialReferenceWidth)
-            if stroke.noteCollapsed {
-                // Folded note: fixed page-size modern outlined folded-document
-                // icon anchored at the unfolded note's top-left corner, tinted
-                // in the note's color (vecteezy thin-outline document style).
-                let strokeW = max(1.0, 1.8 * metricScale)
-                let docRect = noteRect.insetBy(dx: strokeW * 0.6, dy: strokeW * 0.6)
-                let fold = min(docRect.width * 0.34, docRect.height * 0.30)
-                let r = min(2.2 * metricScale, docRect.width / 6, docRect.height / 6)
-                let bodyPath = UIBezierPath()
-                bodyPath.move(to: CGPoint(x: docRect.minX + r, y: docRect.minY))
-                bodyPath.addLine(to: CGPoint(x: docRect.maxX - fold, y: docRect.minY))
-                bodyPath.addLine(to: CGPoint(x: docRect.maxX, y: docRect.minY + fold))
-                bodyPath.addLine(to: CGPoint(x: docRect.maxX, y: docRect.maxY - r))
-                bodyPath.addQuadCurve(to: CGPoint(x: docRect.maxX - r, y: docRect.maxY),
-                                      controlPoint: CGPoint(x: docRect.maxX, y: docRect.maxY))
-                bodyPath.addLine(to: CGPoint(x: docRect.minX + r, y: docRect.maxY))
-                bodyPath.addQuadCurve(to: CGPoint(x: docRect.minX, y: docRect.maxY - r),
-                                      controlPoint: CGPoint(x: docRect.minX, y: docRect.maxY))
-                bodyPath.addLine(to: CGPoint(x: docRect.minX, y: docRect.minY + r))
-                bodyPath.addQuadCurve(to: CGPoint(x: docRect.minX + r, y: docRect.minY),
-                                      controlPoint: CGPoint(x: docRect.minX, y: docRect.minY))
-                bodyPath.close()
-
-                bodyPath.lineWidth = strokeW
-                bodyPath.lineJoinStyle = .round
-                bodyPath.lineCapStyle = .round
-                bodyPath.stroke()
-
-                // Soft paper-tinted fill inside the outlined folded document icon (no shadow).
-                color.withAlphaComponent(0.32).setFill()
-                bodyPath.fill()
-
-                // Clean thin outline + top-right dog-ear fold crease + subtle note lines.
-                outlineColor.setStroke()
-                bodyPath.stroke()
-
-                let dogEar = UIBezierPath()
-                dogEar.move(to: CGPoint(x: docRect.maxX - fold, y: docRect.minY))
-                dogEar.addLine(to: CGPoint(x: docRect.maxX - fold, y: docRect.minY + fold))
-                dogEar.addLine(to: CGPoint(x: docRect.maxX, y: docRect.minY + fold))
-                dogEar.lineWidth = strokeW
-                dogEar.lineJoinStyle = .round
-                dogEar.lineCapStyle = .round
-                dogEar.stroke()
-
-                let lineInsetX = docRect.width * 0.22
-                let lineX0 = docRect.minX + lineInsetX
-                let lineX1 = docRect.maxX - lineInsetX
-                let lineYs: [CGFloat] = [
-                    docRect.minY + docRect.height * 0.50,
-                    docRect.minY + docRect.height * 0.66,
-                    docRect.minY + docRect.height * 0.80
-                ]
-                for (i, ly) in lineYs.enumerated() {
-                    let endX = i == 2 ? (lineX0 + (lineX1 - lineX0) * 0.62) : lineX1
-                    let rule = UIBezierPath()
-                    rule.move(to: CGPoint(x: lineX0, y: ly))
-                    rule.addLine(to: CGPoint(x: endX, y: ly))
-                    rule.lineWidth = max(0.8, strokeW * 0.78)
-                    rule.lineCapStyle = .round
-                    rule.stroke()
-                }
-                return
-            }
-            // Unfolded sticky note: crisp diagonal bottom-right cut, fixed
-            // page-size rounded corners, and inward-folded darker triangle (no shadows).
-            let silhouette = notePath(noteRect, collapsed: false, frameWidth: frame.width)
+            // V52: draw the continuous body first, then the darker lower-right
+            // flap with its soft shadow.  No dog-ear, diagonal cut, note lines,
+            // or inverse triangle removes paper from either state.
+            ctx.setShadow(offset: CGSize(width: 0, height: 3 * metricScale),
+                          blur: 7 * metricScale,
+                          color: UIColor.black.withAlphaComponent(0.17).cgColor)
             color.setFill()
-            silhouette.fill()
+            let silhouette = notePath(noteRect, collapsed: stroke.noteCollapsed,
+                                      frameWidth: frame.width)
+            ctx.beginPath()
+            ctx.addPath(silhouette.cgPath)
+            ctx.fillPath()
+            ctx.setShadow(offset: .zero, blur: 0)
 
-            let fold = noteFoldSize(noteRect, collapsed: false, frameWidth: frame.width)
+            if stroke.noteCollapsed {
+                // The heavier inset outline is covered by the flap instead of
+                // being routed through a reverse corner or cut away.
+                outlineColor.setStroke()
+                ctx.setLineWidth(max(1.0, 2.4 * metricScale))
+                ctx.setLineCap(.round)
+                ctx.setLineJoin(.round)
+                let inset = noteRect.insetBy(dx: 1.5 * metricScale, dy: 1.5 * metricScale)
+                let outline = UIBezierPath(roundedRect: inset, cornerRadius: min(
+                    3 * metricScale, inset.width / 5, inset.height / 5))
+                ctx.beginPath()
+                ctx.addPath(outline.cgPath)
+                ctx.strokePath()
+            }
+
+            let fold = noteFoldSize(noteRect, collapsed: stroke.noteCollapsed,
+                                    frameWidth: frame.width)
             let triangle = StickyNoteGeometry.foldTriangle(in: noteRect, size: fold)
             ctx.saveGState()
+            ctx.beginPath()
             ctx.addPath(silhouette.cgPath)
             ctx.clip(using: .evenOdd)
+            ctx.setShadow(offset: CGSize(width: metricScale, height: 2 * metricScale),
+                          blur: 4 * metricScale,
+                          color: UIColor.black.withAlphaComponent(0.28).cgColor)
             ctx.setFillColor(foldedColor.cgColor)
             if triangle.count == 3 {
+                ctx.beginPath()
                 ctx.move(to: triangle[0])
                 ctx.addLine(to: triangle[1])
                 ctx.addLine(to: triangle[2])
@@ -28313,6 +28299,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 ctx.fillPath()
             }
             ctx.restoreGState()
+            ctx.setShadow(offset: .zero, blur: 0)
             return
         }
         let mm = max(0.1, appearance.widthMM)
@@ -28481,6 +28468,7 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
             if appearance.fillOpacity > 0 {
                 ctx.saveGState()
                 ctx.setAlpha(alpha * CGFloat(appearance.fillOpacity))
+                ctx.setFillColor(appearance.interiorColor(color).cgColor)
                 outline()
                 ctx.fillPath()
                 ctx.restoreGState()
@@ -28714,7 +28702,8 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                         ctx.setBlendMode(.multiply)
                         ctx.setFillColor(color.withAlphaComponent(effFill).cgColor)
                     } else {
-                        ctx.setFillColor(color.withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor)
+                        ctx.setFillColor(appearance.interiorColor(color)
+                            .withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor)
                     }
                     ctx.fillPath()
                     ctx.restoreGState()
@@ -40013,7 +40002,8 @@ extension NotebookView: UITextViewDelegate {
     private func recomputeEditingTextBoxGeometry() {
         guard let id = editingTextStrokeID, let idx = indexOfStroke(withID: id),
               var data = page.strokes[idx].textData else { return }
-        data.syncFromAttributedText(textEditorView.attributedText ?? NSAttributedString())
+        data.syncFromAttributedText(textEditorView.attributedText ?? NSAttributedString(),
+                                    scale: textEditorLastAppliedScale)
         page.strokes[idx].textData = data
         if textEditorIsAutoGrowing {
             let grown = TextBoxGeometry.autoGrowingRect(
@@ -40153,7 +40143,7 @@ extension NotebookView: UITextViewDelegate {
             } else {
                 var data = page.strokes[idx].textData ??
                     TextBoxData(text: finalText, formatting: activeTextFormatting)
-                data.syncFromAttributedText(attributedSnapshot)
+                data.syncFromAttributedText(attributedSnapshot, scale: scale)
                 page.strokes[idx].textData = data
                 page.strokes[idx].appearance.color = data.formatting.colorHex
                 page.strokes[idx] = TextBoxGeometry.updatingHeight(of: page.strokes[idx])
