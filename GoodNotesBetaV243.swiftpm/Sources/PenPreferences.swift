@@ -376,6 +376,9 @@ struct InkAppearance: Codable, Equatable {
     var pattern: PenLinePattern = .solid
     var kind = "ballpoint"
     var fillOpacity = 0.0
+    /// Optional independent interior colour.  `nil` preserves the traditional
+    /// behaviour of filling with `color` (including all existing notebooks).
+    var fillColor: String? = nil
     var sharpness = 50
     var pressure = 2
     var rounding = 0
@@ -392,8 +395,16 @@ struct InkAppearance: Codable, Equatable {
     /// V99 (#11): Hides the outline stroke of a closed geometric shape ("Kein Strich").
     var hideOutline = false
 
+    var fillUIColor: UIColor { PenPalette.color(fillColor ?? color) }
+
+    /// Keeps the existing colour pipeline when no independent fill was stored,
+    /// including highlighter-specific alpha and blend behaviour.
+    func interiorColor(_ outlineColor: UIColor) -> UIColor {
+        fillColor.map { PenPalette.color($0) } ?? outlineColor
+    }
+
     enum CodingKeys: String, CodingKey {
-        case color, widthMM, pattern, kind, fillOpacity, sharpness, pressure, rounding
+        case color, widthMM, pattern, kind, fillOpacity, fillColor, sharpness, pressure, rounding
         case speedPressure, speedEffect, fountainRotation, markerOpacity, straightTape, straightMarker
         case pencilPressure, pencilTilt, reactToRotation, hideOutline
     }
@@ -415,12 +426,14 @@ struct InkAppearance: Codable, Equatable {
          pencilPressure: Bool = true,
          pencilTilt: Bool = true,
          reactToRotation: Bool = true,
-         hideOutline: Bool = false) {
+         hideOutline: Bool = false,
+         fillColor: String? = nil) {
         self.color = color
         self.widthMM = widthMM
         self.pattern = pattern
         self.kind = kind
         self.fillOpacity = fillOpacity
+        self.fillColor = fillColor
         self.sharpness = sharpness
         self.pressure = pressure
         self.rounding = rounding
@@ -443,6 +456,7 @@ struct InkAppearance: Codable, Equatable {
         pattern = try c.decodeIfPresent(PenLinePattern.self, forKey: .pattern) ?? .solid
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "ballpoint"
         fillOpacity = try c.decodeIfPresent(Double.self, forKey: .fillOpacity) ?? 0.0
+        fillColor = try c.decodeIfPresent(String.self, forKey: .fillColor)
         sharpness = try c.decodeIfPresent(Int.self, forKey: .sharpness) ?? 50
         pressure = try c.decodeIfPresent(Int.self, forKey: .pressure) ?? 2
         rounding = try c.decodeIfPresent(Int.self, forKey: .rounding) ?? 0

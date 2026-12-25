@@ -8,6 +8,12 @@ enum StickyNoteGeometry {
     static let collapsedPageSize = CGSize(width: 0.032,
                                           height: 0.038 / InkGeometry.pageAspect)
 
+    static func collapsedPageSize(for aspect: CGFloat) -> CGSize {
+        let safeAspect = max(0.01, aspect)
+        return CGSize(width: collapsedPageSize.width,
+                      height: 0.038 / safeAspect)
+    }
+
     static func make(at point: CGPoint, color: String, size: CGSize) -> InkStroke {
         let w = max(0.025, min(0.92, size.width))
         let h = max(0.025 / InkGeometry.pageAspect, min(0.92, size.height))
@@ -56,29 +62,21 @@ enum StickyNoteGeometry {
         return min(base, rect.width / 3, rect.height / 3)
     }
 
-    /// Unfolded sticky-note silhouette: small fixed rounded corners on top-left,
-    /// top-right, and bottom-left, with a clean 45° diagonal cut on bottom-right.
-    static func unfoldedPath(in rect: CGRect, frameWidth: CGFloat) -> UIBezierPath {
-        let r = cornerRadius(in: rect, collapsed: false, frameWidth: frameWidth)
-        let fold = foldSize(in: rect, collapsed: false, frameWidth: frameWidth)
-        let path = UIBezierPath()
-        path.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
-        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY + r),
-                          controlPoint: CGPoint(x: rect.maxX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - fold))
-        path.addLine(to: CGPoint(x: rect.maxX - fold, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
-        path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - r),
-                          controlPoint: CGPoint(x: rect.minX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
-        path.addQuadCurve(to: CGPoint(x: rect.minX + r, y: rect.minY),
-                          controlPoint: CGPoint(x: rect.minX, y: rect.minY))
-        path.close()
-        return path
+    /// V52: the paper body is a continuous rounded rectangle in both states.
+    /// The lower-right corner is never diagonally cut out.  The dark fold is a
+    /// separate triangular overlay, never a complementary pale triangle.
+    static func sheetPath(in rect: CGRect, collapsed: Bool,
+                          frameWidth: CGFloat) -> UIBezierPath {
+        UIBezierPath(roundedRect: rect,
+                     cornerRadius: cornerRadius(in: rect, collapsed: collapsed,
+                                                frameWidth: frameWidth))
     }
 
-    /// Inward-folded bottom-right darker triangle matching the 45° diagonal cut.
+    static func unfoldedPath(in rect: CGRect, frameWidth: CGFloat) -> UIBezierPath {
+        sheetPath(in: rect, collapsed: false, frameWidth: frameWidth)
+    }
+
+    /// Inward-folded bottom-right darker triangle over the continuous sheet.
     static func foldTriangle(in rect: CGRect, size: CGFloat) -> [CGPoint] {
         let fold = min(max(0, size), min(rect.width, rect.height) / 2)
         return [CGPoint(x: rect.maxX - fold, y: rect.maxY - fold),
@@ -195,10 +193,11 @@ enum StickyNoteGeometry {
                 start: topLeft,
                 end: CGPoint(x: currentRect.maxX, y: currentRect.maxY))
             copy.noteCollapsed = true
+            let collapsedSize = collapsedPageSize(for: InkGeometry.pageAspect)
             copy.setShape(InkShape(kind: .rectangle,
                 start: topLeft,
-                end: CGPoint(x: topLeft.x + collapsedPageSize.width,
-                             y: topLeft.y + collapsedPageSize.height)))
+                end: CGPoint(x: topLeft.x + collapsedSize.width,
+                             y: topLeft.y + collapsedSize.height)))
         }
         return copy
     }

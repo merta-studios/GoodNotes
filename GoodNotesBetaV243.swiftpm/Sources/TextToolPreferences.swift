@@ -275,10 +275,13 @@ struct TextFormatting: Codable, Equatable {
     /// 0...100 integer scale (V93 default 50 = 1.00x standard line height).
     var lineSpacing: Int = 50
     var boxStyle: TextBoxStyle = .none
+    /// Optional uniform text inset in reference points. GoodNotes archives
+    /// store their own inset; ordinary text boxes leave this nil.
+    var insetPt: CGFloat? = nil
 
     enum CodingKeys: String, CodingKey {
         case colorHex, fontSize, fontFamily, isBold, isItalic,
-             isUnderline, isStrikethrough, alignment, lineSpacing, boxStyle
+             isUnderline, isStrikethrough, alignment, lineSpacing, boxStyle, insetPt
     }
 
     init(colorHex: String = "1D1B1C",
@@ -290,7 +293,8 @@ struct TextFormatting: Codable, Equatable {
          isStrikethrough: Bool = false,
          alignment: TextAlignmentMode = .left,
          lineSpacing: Int = 50,
-         boxStyle: TextBoxStyle = .none) {
+         boxStyle: TextBoxStyle = .none,
+         insetPt: CGFloat? = nil) {
         self.colorHex = colorHex
         self.fontSize = fontSize
         self.fontFamily = fontFamily
@@ -301,6 +305,7 @@ struct TextFormatting: Codable, Equatable {
         self.alignment = alignment
         self.lineSpacing = lineSpacing
         self.boxStyle = boxStyle
+        self.insetPt = insetPt
     }
 
     /// Backwards-compatible decoding for earlier saved notebooks & preferences.
@@ -316,6 +321,7 @@ struct TextFormatting: Codable, Equatable {
         alignment = try c.decodeIfPresent(TextAlignmentMode.self, forKey: .alignment) ?? .left
         lineSpacing = try c.decodeIfPresent(Int.self, forKey: .lineSpacing) ?? 50
         boxStyle = try c.decodeIfPresent(TextBoxStyle.self, forKey: .boxStyle) ?? .none
+        insetPt = try c.decodeIfPresent(CGFloat.self, forKey: .insetPt)
     }
 
     var hasAnyFormatToggle: Bool {
@@ -329,15 +335,43 @@ struct TextFormatting: Codable, Equatable {
 struct TextStyleRun: Codable, Equatable {
     var location: Int
     var length: Int
+    // Keep the original field order and put imported extensions at the end:
+    // existing callers can continue using the original labelled initializer.
     var colorHex: String?
     var isBold: Bool?
     var isItalic: Bool?
     var isUnderline: Bool?
     var isStrikethrough: Bool?
+    var backgroundColorHex: String?
+    var fontFamily: String?
+    var fontSize: Int?
+    var colorAlpha: CGFloat?
+    var backgroundColorAlpha: CGFloat?
+
+    init(location: Int, length: Int, colorHex: String? = nil,
+         isBold: Bool? = nil, isItalic: Bool? = nil,
+         isUnderline: Bool? = nil, isStrikethrough: Bool? = nil,
+         backgroundColorHex: String? = nil, fontFamily: String? = nil,
+         fontSize: Int? = nil, colorAlpha: CGFloat? = nil,
+         backgroundColorAlpha: CGFloat? = nil) {
+        self.location = location
+        self.length = length
+        self.colorHex = colorHex
+        self.isBold = isBold
+        self.isItalic = isItalic
+        self.isUnderline = isUnderline
+        self.isStrikethrough = isStrikethrough
+        self.backgroundColorHex = backgroundColorHex
+        self.fontFamily = fontFamily
+        self.fontSize = fontSize
+        self.colorAlpha = colorAlpha
+        self.backgroundColorAlpha = backgroundColorAlpha
+    }
 
     var hasAnyOverride: Bool {
-        colorHex != nil || isBold != nil || isItalic != nil ||
-        isUnderline != nil || isStrikethrough != nil
+        colorHex != nil || colorAlpha != nil || isBold != nil || isItalic != nil ||
+        isUnderline != nil || isStrikethrough != nil || backgroundColorHex != nil ||
+        backgroundColorAlpha != nil || fontFamily != nil || fontSize != nil
     }
 }
 
@@ -384,14 +418,30 @@ struct TextBoxData: Codable, Equatable {
             guard len > 0 else { continue }
             let range = NSRange(location: start, length: len)
             if let hex = run.colorHex {
-                result.addAttribute(.foregroundColor, value: PenPalette.color(hex), range: range)
+                let color = PenPalette.color(hex)
+                result.addAttribute(.foregroundColor,
+                                    value: run.colorAlpha.map { color.withAlphaComponent($0) } ?? color,
+                                    range: range)
+            } else if let alpha = run.colorAlpha {
+                result.addAttribute(.foregroundColor,
+                                    value: PenPalette.color(formatting.colorHex).withAlphaComponent(alpha),
+                                    range: range)
             }
-            if run.isBold != nil || run.isItalic != nil {
+            if let hex = run.backgroundColorHex {
+                let color = PenPalette.color(hex)
+                result.addAttribute(.backgroundColor,
+                                    value: run.backgroundColorAlpha.map { color.withAlphaComponent($0) } ?? color,
+                                    range: range)
+            } else if let alpha = run.backgroundColorAlpha {
+                result.removeAttribute(.backgroundColor, range: range)
+            }
+            if run.isBold != nil || run.isItalic != nil ||
+                run.fontFamily != nil || run.fontSize != nil {
                 let effBold = run.isBold ?? formatting.isBold
                 let effItalic = run.isItalic ?? formatting.isItalic
                 let font = TextToolPreferences.resolveFont(
-                    family: formatting.fontFamily,
-                    size: scaledFontSize,
+                    family: run.fontFamily ?? formatting.fontFamily,
+                    size: run.fontSize.map { CGFloat($0) * scale } ?? scaledFontSize,
                     bold: effBold,
                     italic: effItalic
                 )
@@ -512,6 +562,11 @@ struct TextBoxData: Codable, Equatable {
                 if var prev = rebuilt.last,
                    prev.location + prev.length == run.location,
                    prev.colorHex == run.colorHex,
+                   prev.colorAlpha == run.colorAlpha,
+                   prev.backgroundColorHex == run.backgroundColorHex,
+                   prev.backgroundColorAlpha == run.backgroundColorAlpha,
+                   prev.fontFamily == run.fontFamily,
+                   prev.fontSize == run.fontSize,
                    prev.isBold == run.isBold,
                    prev.isItalic == run.isItalic,
                    prev.isUnderline == run.isUnderline,
@@ -544,13 +599,14 @@ struct TextBoxData: Codable, Equatable {
 
     /// Synchronizes `text` and `styleRuns` from a live `UITextView`'s `attributedText`
     /// so user typing, pasting, and deleting preserve inline Format & Color runs accurately.
-    mutating func syncFromAttributedText(_ attributed: NSAttributedString) {
+    mutating func syncFromAttributedText(_ attributed: NSAttributedString, scale: CGFloat = 1) {
         text = attributed.string
         let totalLen = attributed.length
         guard totalLen > 0 else {
             styleRuns.removeAll()
             return
         }
+        let safeScale = max(0.01, scale)
         var extracted: [TextStyleRun] = []
         attributed.enumerateAttributes(in: NSRange(location: 0, length: totalLen), options: []) { attrs, range, _ in
             guard range.length > 0 else { return }
@@ -561,21 +617,48 @@ struct TextBoxData: Codable, Equatable {
                 let isI = traits.contains(.traitItalic) || abs(font.fontDescriptor.matrix.c) > 0.05
                 if isB != formatting.isBold { run.isBold = isB }
                 if isI != formatting.isItalic { run.isItalic = isI }
+                // `attributedText` uses the editor's display scale.  Store the
+                // unscaled reference size, otherwise every edit would scale it
+                // a second time.  Family names, unlike font-descriptor names,
+                // are also accepted by resolveFont.
+                let family = font.familyName
+                if formatting.fontFamily != "System",
+                   family.caseInsensitiveCompare(formatting.fontFamily) != .orderedSame {
+                    run.fontFamily = family
+                }
+                let size = Int((font.pointSize / safeScale).rounded())
+                if size != formatting.fontSize { run.fontSize = size }
             }
             let hasU = ((attrs[.underlineStyle] as? Int) ?? 0) != 0
             if hasU != formatting.isUnderline { run.isUnderline = hasU }
             let hasS = ((attrs[.strikethroughStyle] as? Int) ?? 0) != 0
             if hasS != formatting.isStrikethrough { run.isStrikethrough = hasS }
             if let col = attrs[.foregroundColor] as? UIColor {
-                let hex = PenPalette.hex(col)
-                if hex.caseInsensitiveCompare(formatting.colorHex) != .orderedSame {
-                    run.colorHex = hex
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                if col.getRed(&r, green: &g, blue: &b, alpha: &a) {
+                    let hex = PenPalette.hex(col)
+                    if hex.caseInsensitiveCompare(formatting.colorHex) != .orderedSame {
+                        run.colorHex = hex
+                    }
+                    if a < 0.999 { run.colorAlpha = a }
+                }
+            }
+            if let col = attrs[.backgroundColor] as? UIColor {
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                if col.getRed(&r, green: &g, blue: &b, alpha: &a) {
+                    run.backgroundColorHex = PenPalette.hex(col)
+                    if a < 0.999 { run.backgroundColorAlpha = a }
                 }
             }
             if run.hasAnyOverride {
                 if var prev = extracted.last,
                    prev.location + prev.length == run.location,
                    prev.colorHex == run.colorHex,
+                   prev.colorAlpha == run.colorAlpha,
+                   prev.backgroundColorHex == run.backgroundColorHex,
+                   prev.backgroundColorAlpha == run.backgroundColorAlpha,
+                   prev.fontFamily == run.fontFamily,
+                   prev.fontSize == run.fontSize,
                    prev.isBold == run.isBold,
                    prev.isItalic == run.isItalic,
                    prev.isUnderline == run.isUnderline,
@@ -968,6 +1051,9 @@ enum TextBoxGeometry {
     /// V184 (#16): Below font size 10, unstyled default padding scales down proportionally
     /// (identical 8.0 pt for all font sizes >= 10).
     static func uniformInsetRef(for formatting: TextFormatting) -> CGFloat {
+        if let importedInset = formatting.insetPt {
+            return max(0, importedInset)
+        }
         let defaultPad: CGFloat = formatting.fontSize < 10
             ? max(2.0, CGFloat(formatting.fontSize) * 0.8)
             : 8.0

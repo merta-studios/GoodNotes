@@ -2068,7 +2068,8 @@ final class PencilKitProjectionView: UIView {
             minY = min(minY, y); maxY = max(maxY, y)
         }
         let opacity = min(1, max(0, CGFloat(stroke.appearance.fillOpacity)))
-        let color = PenPalette.color(stroke.appearance.color).withAlphaComponent(opacity).cgColor
+        let color = stroke.appearance.interiorColor(PenPalette.color(stroke.appearance.color))
+            .withAlphaComponent(opacity).cgColor
         return ShapeFillEntry(sourceStrokeID: stroke.id,
                               points: pts, color: color,
                               bounds: CGRect(x: minX - 4, y: minY - 4,

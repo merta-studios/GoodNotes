@@ -746,11 +746,39 @@ final class MetalPageScene {
         setPageAspect(aspect)
         selectionHiddenIDs = hiddenIDs
         selectionTransform = .identity
-        selectionClipNoteID = clipNoteID
+        var resolvedClipNoteID = clipNoteID
+        // A same-note selection has no transfer target while it moves inside
+        // the sheet.  Infer that parent so the GPU selection path clips the
+        // child just like the live override and Core Graphics paths.  Mixed
+        // paper/note selections deliberately keep the existing group renderer.
+        if resolvedClipNoteID == nil, !selectedStrokes.isEmpty,
+           let parentID = selectedStrokes[0].noteParent,
+           selectedStrokes.allSatisfy({ $0.noteParent == parentID }),
+           let index = entryIndexByID[parentID], committedEntries.indices.contains(index) {
+            let parent = committedEntries[index]
+            if parent.isNote && !parent.noteCollapsed { resolvedClipNoteID = parentID }
+        }
+        selectionClipNoteID = resolvedClipNoteID
         selectionEntries.removeAll(keepingCapacity: true)
         selectionEntries.reserveCapacity(selectedStrokes.count)
         selectionLayer1Segments.removeAll(keepingCapacity: true)
+        // Static selection chunks bypass per-entry drawEntry filtering.  Keep
+        // children of a collapsed parent out of those chunks as well.
+        var interactiveNoteStates: [UUID: Bool] = [:]
+        for stroke in selectedStrokes where stroke.isNote {
+            interactiveNoteStates[stroke.id] = stroke.noteCollapsed
+        }
+        func isCollapsedParent(_ id: UUID?) -> Bool {
+            guard let id else { return false }
+            if let collapsed = interactiveNoteStates[id] { return collapsed }
+            guard let index = entryIndexByID[id], committedEntries.indices.contains(index) else {
+                return false
+            }
+            let note = committedEntries[index]
+            return note.isNote && note.noteCollapsed
+        }
         for stroke in selectedStrokes {
+            if isCollapsedParent(stroke.noteParent) { continue }
             if let compiled = MetalStrokeGeometryCache.compiled(for: stroke, aspect: pageAspect, widthMM: pageWidthMM) {
                 selectionEntries.append(compiled)
             }
@@ -798,7 +826,21 @@ final class MetalPageScene {
         selectionClipNoteID = clipNoteID
         liveOverrideEntries.removeAll(keepingCapacity: true)
         liveOverrideEntries.reserveCapacity(strokes.count)
+        var interactiveNoteStates: [UUID: Bool] = [:]
+        for stroke in strokes where stroke.isNote {
+            interactiveNoteStates[stroke.id] = stroke.noteCollapsed
+        }
+        func isCollapsedParent(_ id: UUID?) -> Bool {
+            guard let id else { return false }
+            if let collapsed = interactiveNoteStates[id] { return collapsed }
+            guard let index = entryIndexByID[id], committedEntries.indices.contains(index) else {
+                return false
+            }
+            let note = committedEntries[index]
+            return note.isNote && note.noteCollapsed
+        }
         for s in strokes {
+            if isCollapsedParent(s.noteParent) { continue }
             if let compiled = MetalStrokeTessellator.compile(s, aspect: pageAspect, widthMM: pageWidthMM, isLive: false) {
                 liveOverrideEntries.append(compiled)
             }
@@ -946,6 +988,29 @@ final class MetalPageScene {
         // (Layer 0 highlighters) so their shared hull is only painted once.
         var liveHighlighterStencilRef: UInt32 = 0
 
+        // Interactive previews can contain a note and its children in different
+        // arrays.  Resolve the effective note state once, then use O(1) lookups
+        // when an unclipped preview child is about to be encoded.
+        var interactiveNoteStates: [UUID: Bool] = [:]
+        for entry in liveOverrideEntries where entry.isNote {
+            interactiveNoteStates[entry.sourceID] = entry.noteCollapsed
+        }
+        for entry in selectionEntries where entry.isNote {
+            interactiveNoteStates[entry.sourceID] = entry.noteCollapsed
+        }
+        for live in liveEntries where live.entry.isNote {
+            interactiveNoteStates[live.entry.sourceID] = live.entry.noteCollapsed
+        }
+        func isCollapsedParent(_ id: UUID?) -> Bool {
+            guard let id else { return false }
+            if let collapsed = interactiveNoteStates[id] { return collapsed }
+            guard let index = entryIndexByID[id], committedEntries.indices.contains(index) else {
+                return false
+            }
+            let note = committedEntries[index]
+            return note.isNote && note.noteCollapsed
+        }
+
         @inline(__always)
         func flushBatch() {
             switch batchKind {
@@ -1056,6 +1121,9 @@ final class MetalPageScene {
             extraAlpha: Float = 1.0,
             highlighterStencilRef: UInt32? = nil
         ) {
+            // A collapsed parent hides every child, including live/selection
+            // previews which are temporarily drawn without a clip mask.
+            if !clippedToNote, isCollapsedParent(entry.noteParent) { return }
             if let cullRect, !entry.bounds.intersects(cullRect) { return }
             if entry.isText, let editID = editingTextBoxID, editID == entry.sourceID { return }
 
@@ -1468,9 +1536,11 @@ final class MetalPageScene {
             // Note-child live strokes when backdrop cache skipped committed notes
             if !includeCommitted {
                 for live in liveEntries where live.entry.noteParent != nil {
+                    if isCollapsedParent(live.entry.noteParent) { continue }
                     if let pid = live.entry.noteParent, let idx = entryIndexByID[pid],
                        committedEntries.indices.contains(idx) {
                         let note = committedEntries[idx]
+                        if note.noteCollapsed { continue }
                         setNoteClipMask(note: note, model: MetalMatrix.identity)
                         drawEntry(live.entry, clippedToNote: true, modelMatrix: MetalMatrix.identity,
                                   cullRect: visibleRefRect, extraAlpha: live.alpha)

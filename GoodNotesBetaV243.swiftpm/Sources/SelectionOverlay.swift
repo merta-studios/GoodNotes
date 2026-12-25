@@ -392,6 +392,7 @@ final class SelectionOverlay: UIView {
             ctx.setStrokeColor(UIColor.systemBlue.withAlphaComponent(0.55).cgColor)
             ctx.setLineWidth(6)
             ctx.setLineJoin(.round)
+            ctx.beginPath()
             ctx.addPath(StickyNoteGeometry.unfoldedPath(in: target, frameWidth: paper.width).cgPath)
             ctx.strokePath()
         }

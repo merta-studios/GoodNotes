@@ -585,10 +585,12 @@ enum PassivePageRenderer {
                 buckets[visualLayer(for: stroke)].append(stroke)
             }
 
+            let noteParents = noteParentMap(strokes)
             for bucket in buckets {
                 // V151 (#4): passive-page ink uses THIS template's physical width.
                 drawStrokeList(bucket, in: ctx, frame: frame, scale: 1.0,
-                               widthMM: template.physicalSizeMM.width)
+                               widthMM: template.physicalSizeMM.width,
+                               noteParents: noteParents)
             }
         }
     }
@@ -648,6 +650,7 @@ enum PassivePageRenderer {
             buckets[visualLayer(for: stroke)].append(stroke)
         }
 
+        let noteParents = noteParentMap(strokes)
         let widthMM = template.physicalSizeMM.width
         let aspect = max(0.05, template.aspectRatio)
         let hasMetal = MetalInkContext.shared != nil
@@ -688,18 +691,55 @@ enum PassivePageRenderer {
                     pendingCrayon.append(stroke)
                 } else {
                     flushCrayon()
-                    drawStroke(stroke, in: ctx, frame: frame, widthMM: widthMM, forExport: true)
+                    drawStrokeWithNoteClip(stroke, in: ctx, frame: frame, widthMM: widthMM,
+                                           forExport: true, noteParents: noteParents)
                 }
             }
             flushCrayon()
         }
     }
 
+    private static func noteParentMap(_ strokes: [InkStroke]) -> [UUID: InkStroke] {
+        var result: [UUID: InkStroke] = [:]
+        for stroke in strokes where stroke.isNote {
+            result[stroke.id] = stroke
+        }
+        return result
+    }
+
+    /// Draw one object with the same open-note silhouette clip used by the live
+    /// canvas and Metal scene.  The model coordinates remain untouched.
+    private static func drawStrokeWithNoteClip(
+        _ stroke: InkStroke, in ctx: CGContext, frame: CGRect,
+        widthMM: CGFloat, forExport: Bool,
+        noteParents: [UUID: InkStroke]
+    ) {
+        guard let parentID = stroke.noteParent, let parent = noteParents[parentID] else {
+            drawStroke(stroke, in: ctx, frame: frame, widthMM: widthMM, forExport: forExport)
+            return
+        }
+        guard !parent.noteCollapsed else { return }
+        let box = StickyNoteGeometry.rect(parent)
+        let parentRect = CGRect(
+            x: frame.minX + box.minX * frame.width,
+            y: frame.minY + box.minY * frame.height,
+            width: box.width * frame.width,
+            height: box.height * frame.height)
+        ctx.saveGState()
+        ctx.beginPath()
+        ctx.addPath(StickyNoteGeometry.sheetPath(
+            in: parentRect, collapsed: false, frameWidth: frame.width).cgPath)
+        ctx.clip(using: .evenOdd)
+        drawStroke(stroke, in: ctx, frame: frame, widthMM: widthMM, forExport: forExport)
+        ctx.restoreGState()
+    }
+
     /// V111: Coalesces contiguous paper Buntstift (`.pencil`) strokes into a single GPU
     /// `PKDrawing` batch pass instead of N separate per-stroke Metal renders (20x-50x faster!).
     private static func drawStrokeList(_ list: [InkStroke], in ctx: CGContext,
-                                       frame: CGRect, scale: CGFloat = 2.0,
-                                       widthMM: CGFloat = InkGeometry.pageWidthMM) {
+                                       frame: CGRect, scale: CGFloat,
+                                       widthMM: CGFloat,
+                                       noteParents: [UUID: InkStroke]) {
         guard !list.isEmpty else { return }
         var pendingCrayon: [InkStroke] = []
         func flushCrayon() {
@@ -720,7 +760,8 @@ enum PassivePageRenderer {
                 pendingCrayon.append(stroke)
             } else {
                 flushCrayon()
-                drawStroke(stroke, in: ctx, frame: frame, widthMM: widthMM)
+                drawStrokeWithNoteClip(stroke, in: ctx, frame: frame, widthMM: widthMM,
+                                       forExport: false, noteParents: noteParents)
             }
         }
         flushCrayon()
@@ -782,9 +823,11 @@ enum PassivePageRenderer {
                 buckets[visualLayer(for: stroke)].append(stroke)
             }
 
+                let noteParents = noteParentMap(strokes)
                 for bucket in buckets {
                     drawStrokeList(bucket, in: ctx, frame: pageFrame, scale: safeScale,
-                                   widthMM: template.physicalSizeMM.width)
+                                   widthMM: template.physicalSizeMM.width,
+                                   noteParents: noteParents)
                 }
         }
     }
@@ -894,10 +937,12 @@ enum PassivePageRenderer {
                         }
                         buckets[visualLayer(for: stroke)].append(stroke)
                     }
+                    let noteParents = noteParentMap(strokes)
                     for bucket in buckets {
                         // V151 (#4): zoom slice renders may span formats — use each page's own width.
                         drawStrokeList(bucket, in: ctx, frame: pageScreenRect, scale: format.scale,
-                                       widthMM: pages[pIdx].template.physicalSizeMM.width)
+                                       widthMM: pages[pIdx].template.physicalSizeMM.width,
+                                       noteParents: noteParents)
                     }
                 }
                 ctx.restoreGState()
@@ -1032,7 +1077,8 @@ enum PassivePageRenderer {
                     ctx.fillPath()
                 } else {
                     ctx.addPath(outlinePath)
-                    ctx.setFillColor(color.withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor)
+                    ctx.setFillColor(appearance.interiorColor(color)
+                        .withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor)
                     ctx.fillPath()
                 }
                 ctx.restoreGState()
@@ -1199,7 +1245,8 @@ enum PassivePageRenderer {
                 ctx.fillPath()
             } else {
                 ctx.addPath(fillPath)
-                ctx.setFillColor(color.withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor)
+                ctx.setFillColor(appearance.interiorColor(color)
+                    .withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor)
                 ctx.fillPath()
             }
             ctx.restoreGState()
@@ -1281,46 +1328,50 @@ enum PassivePageRenderer {
         let outlineColor = UIColor(red: r * 0.52, green: g * 0.52, blue: b * 0.52, alpha: 1)
         let foldedColor = UIColor(red: r * 0.74, green: g * 0.74, blue: b * 0.74, alpha: 1)
 
+        // V52 export parity: one continuous rounded body and a shaded lower-right
+        // triangle overlay in either state; no diagonal cut or second corner.
+        // Use the same state-specific corner radius as the live canvas.
+        let body = StickyNoteGeometry.sheetPath(
+            in: noteRect, collapsed: stroke.noteCollapsed, frameWidth: frame.width)
+        ctx.setShadow(offset: CGSize(width: 0, height: 3 * metricScale),
+                      blur: 7 * metricScale,
+                      color: UIColor.black.withAlphaComponent(0.17).cgColor)
+        ctx.beginPath()
+        ctx.addPath(body.cgPath)
+        ctx.setFillColor(color.cgColor)
+        ctx.fillPath()
+        ctx.setShadow(offset: .zero, blur: 0)
         if stroke.noteCollapsed {
-            let path = UIBezierPath(roundedRect: noteRect, cornerRadius: max(2, 3 * metricScale))
-            ctx.addPath(path.cgPath)
-            ctx.setFillColor(color.withAlphaComponent(0.32).cgColor)
-            ctx.fillPath()
-            ctx.addPath(path.cgPath)
+            let inset = noteRect.insetBy(dx: 1.5 * metricScale, dy: 1.5 * metricScale)
+            let outline = UIBezierPath(roundedRect: inset,
+                cornerRadius: min(3 * metricScale, inset.width / 5, inset.height / 5))
+            ctx.beginPath()
+            ctx.addPath(outline.cgPath)
             ctx.setStrokeColor(outlineColor.cgColor)
-            ctx.setLineWidth(max(1, 1.8 * metricScale))
+            ctx.setLineWidth(max(1, 2.4 * metricScale))
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
             ctx.strokePath()
-        } else {
-            let fold = min(noteRect.width, noteRect.height) * 0.16
-            let corner = min(10 * metricScale, noteRect.width * 0.1, noteRect.height * 0.1)
-            let body = UIBezierPath()
-            body.move(to: CGPoint(x: noteRect.minX + corner, y: noteRect.minY))
-            body.addLine(to: CGPoint(x: noteRect.maxX - corner, y: noteRect.minY))
-            body.addQuadCurve(to: CGPoint(x: noteRect.maxX, y: noteRect.minY + corner),
-                              controlPoint: CGPoint(x: noteRect.maxX, y: noteRect.minY))
-            body.addLine(to: CGPoint(x: noteRect.maxX, y: noteRect.maxY - fold))
-            body.addLine(to: CGPoint(x: noteRect.maxX - fold, y: noteRect.maxY))
-            body.addLine(to: CGPoint(x: noteRect.minX + corner, y: noteRect.maxY))
-            body.addQuadCurve(to: CGPoint(x: noteRect.minX, y: noteRect.maxY - corner),
-                              controlPoint: CGPoint(x: noteRect.minX, y: noteRect.maxY))
-            body.addLine(to: CGPoint(x: noteRect.minX, y: noteRect.minY + corner))
-            body.addQuadCurve(to: CGPoint(x: noteRect.minX + corner, y: noteRect.minY),
-                              controlPoint: CGPoint(x: noteRect.minX, y: noteRect.minY))
-            body.close()
+        }
+        let fold = StickyNoteGeometry.foldSize(
+            in: noteRect, collapsed: stroke.noteCollapsed, frameWidth: frame.width)
+        let tri = StickyNoteGeometry.foldTriangle(in: noteRect, size: fold)
+        if tri.count == 3 {
+            ctx.saveGState()
+            ctx.beginPath()
             ctx.addPath(body.cgPath)
-            ctx.setFillColor(color.cgColor)
+            ctx.clip(using: .evenOdd)
+            ctx.setShadow(offset: CGSize(width: metricScale, height: 2 * metricScale),
+                          blur: 4 * metricScale,
+                          color: UIColor.black.withAlphaComponent(0.28).cgColor)
+            ctx.setFillColor(foldedColor.cgColor)
+            ctx.beginPath()
+            ctx.move(to: tri[0])
+            ctx.addLine(to: tri[1])
+            ctx.addLine(to: tri[2])
+            ctx.closePath()
             ctx.fillPath()
-
-            let tri = StickyNoteGeometry.foldTriangle(in: noteRect, size: fold)
-            if tri.count == 3 {
-                ctx.setFillColor(foldedColor.cgColor)
-                ctx.beginPath()
-                ctx.move(to: tri[0])
-                ctx.addLine(to: tri[1])
-                ctx.addLine(to: tri[2])
-                ctx.closePath()
-                ctx.fillPath()
-            }
+            ctx.restoreGState()
         }
     }
 }

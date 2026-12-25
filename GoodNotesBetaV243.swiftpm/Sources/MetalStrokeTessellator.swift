@@ -49,7 +49,8 @@ final class MetalCompiledStroke: @unchecked Sendable {
     let capsules: [MetalCapsuleInstance]
     let crayonVertices: [MetalCrayonVertex]
 
-    /// Convex/star-shaped unfolded sticky-note silhouette fan for Bit-7 GPU stencil clipping.
+    /// Convex sticky-note silhouette fan for Bit-7 GPU stencil clipping.
+    /// Open and collapsed notes share the same continuous-sheet geometry.
     let noteClipPositions: [SIMD2<Float>]
 
     /// Optional image quad (in untranslated local ref coords) + asset metadata.
@@ -1166,6 +1167,119 @@ enum MetalStrokeTessellator {
 
     // MARK: - Sticky Note Compilation (Pre-Metal Design Parity)
 
+    /// A convex, consistently oriented rounded-rectangle polygon in canonical
+    /// reference coordinates.  Both note states use this continuous sheet;
+    /// the fold is painted separately and never cuts the body or its clip mask.
+    private static func roundedRectPolygon(_ rect: CGRect, radius: CGFloat,
+                                           steps: Int = 5) -> [CGPoint] {
+        guard rect.width > 0, rect.height > 0 else { return [] }
+        let r = max(0, min(radius, min(rect.width, rect.height) * 0.5))
+        if r < 0.2 {
+            return [
+                CGPoint(x: rect.maxX, y: rect.minY),
+                CGPoint(x: rect.maxX, y: rect.maxY),
+                CGPoint(x: rect.minX, y: rect.maxY),
+                CGPoint(x: rect.minX, y: rect.minY)
+            ]
+        }
+        let arcSteps = max(1, steps)
+        var points: [CGPoint] = []
+        points.reserveCapacity((arcSteps + 1) * 4)
+        func append(_ point: CGPoint) {
+            if let last = points.last,
+               hypot(last.x - point.x, last.y - point.y) < 0.0001 { return }
+            points.append(point)
+        }
+        func arc(center: CGPoint, start: CGFloat, end: CGFloat) {
+            for step in 0...arcSteps {
+                let angle = start + (end - start) * CGFloat(step) / CGFloat(arcSteps)
+                append(CGPoint(x: center.x + r * cos(angle),
+                               y: center.y + r * sin(angle)))
+            }
+        }
+        // Top-right -> bottom-right -> bottom-left -> top-left.  Keeping one
+        // orientation makes the polygon suitable for convex clipping as well
+        // as for the triangle fan used by the note stencil.
+        arc(center: CGPoint(x: rect.maxX - r, y: rect.minY + r),
+            start: -.pi / 2, end: 0)
+        arc(center: CGPoint(x: rect.maxX - r, y: rect.maxY - r),
+            start: 0, end: .pi / 2)
+        arc(center: CGPoint(x: rect.minX + r, y: rect.maxY - r),
+            start: .pi / 2, end: .pi)
+        arc(center: CGPoint(x: rect.minX + r, y: rect.minY + r),
+            start: .pi, end: 1.5 * .pi)
+        if points.count > 1,
+           hypot(points[0].x - points[points.count - 1].x,
+                 points[0].y - points[points.count - 1].y) < 0.0001 {
+            points.removeLast()
+        }
+        return points
+    }
+
+    /// Sutherland–Hodgman clipping for the convex note sheet.  It keeps the
+    /// fold's shadow inside the continuous paper instead of painting a dark
+    /// triangle outside the note at the lower-right edge.
+    private static func clipConvexPolygon(_ subject: [CGPoint],
+                                          to clip: [CGPoint]) -> [CGPoint] {
+        guard subject.count >= 3, clip.count >= 3 else { return [] }
+        var clipPolygon = clip
+        var area: CGFloat = 0
+        for index in clip.indices {
+            let a = clip[index]
+            let b = clip[(index + 1) % clip.count]
+            area += a.x * b.y - b.x * a.y
+        }
+        if area < 0 { clipPolygon.reverse() }
+
+        var output = subject
+        for index in clipPolygon.indices {
+            let a = clipPolygon[index]
+            let b = clipPolygon[(index + 1) % clipPolygon.count]
+            let input = output
+            output.removeAll()
+            guard !input.isEmpty else { break }
+            func distance(_ point: CGPoint) -> CGFloat {
+                (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x)
+            }
+            var previous = input[input.count - 1]
+            var previousDistance = distance(previous)
+            var previousInside = previousDistance >= -0.0001
+            for current in input {
+                let currentDistance = distance(current)
+                let currentInside = currentDistance >= -0.0001
+                if currentInside != previousInside {
+                    let denominator = previousDistance - currentDistance
+                    if abs(denominator) > 0.000001 {
+                        let t = previousDistance / denominator
+                        output.append(CGPoint(
+                            x: previous.x + (current.x - previous.x) * t,
+                            y: previous.y + (current.y - previous.y) * t))
+                    }
+                }
+                if currentInside { output.append(current) }
+                previous = current
+                previousDistance = currentDistance
+                previousInside = currentInside
+            }
+        }
+        return output.count >= 3 ? output : []
+    }
+
+    private static func expandedTriangle(_ triangle: [CGPoint], by amount: CGFloat) -> [CGPoint] {
+        guard triangle.count == 3 else { return [] }
+        let center = CGPoint(
+            x: (triangle[0].x + triangle[1].x + triangle[2].x) / 3,
+            y: (triangle[0].y + triangle[1].y + triangle[2].y) / 3)
+        return triangle.map { point in
+            let dx = point.x - center.x
+            let dy = point.y - center.y
+            let length = hypot(dx, dy)
+            guard length > 0.0001 else { return point }
+            return CGPoint(x: point.x + dx / length * amount,
+                           y: point.y + dy / length * amount)
+        }
+    }
+
     private static func compileStickyNote(_ stroke: InkStroke, refSize: CGSize) -> MetalCompiledStroke? {
         let normRect = StickyNoteGeometry.rect(stroke)
         guard normRect.width > 1e-5, normRect.height > 1e-5 else { return nil }
@@ -1173,6 +1287,7 @@ enum MetalStrokeTessellator {
                           width: normRect.width * refSize.width, height: normRect.height * refSize.height)
         let baseColor = PenPalette.color(stroke.appearance.color)
         let collapsed = stroke.noteCollapsed
+        let metricScale = max(0.25, refSize.width / 720)
 
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
         if !baseColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha) {
@@ -1182,166 +1297,100 @@ enum MetalStrokeTessellator {
         }
         let foldedColor = UIColor(red: red * 0.74, green: green * 0.74, blue: blue * 0.74, alpha: 1.0)
         let outlineColor = UIColor(red: red * 0.52, green: green * 0.52, blue: blue * 0.52, alpha: 1.0)
+        let radius = StickyNoteGeometry.cornerRadius(
+            in: rect, collapsed: collapsed, frameWidth: refSize.width)
+        let body = roundedRectPolygon(rect, radius: radius)
+        guard body.count >= 3 else { return nil }
 
-        if collapsed {
-            // Exact pre-Metal collapsed folded-document icon with top-right dog-ear & 3 lines (no shadow).
-            let metricScale = max(0.25, refSize.width / 720.0)
-            let strokeW = max(1.0, 1.8 * metricScale)
-            let docRect = rect.insetBy(dx: strokeW * 0.6, dy: strokeW * 0.6)
-            guard docRect.width > 1, docRect.height > 1 else { return nil }
-            let fold = min(docRect.width * 0.34, docRect.height * 0.30)
-            let cr = max(0, min(2.2 * metricScale, docRect.width / 6, docRect.height / 6))
-
-            var outline: [CGPoint] = []
-            outline.reserveCapacity(24)
-            func appendArc(center: CGPoint, startAngle: CGFloat, endAngle: CGFloat, steps: Int = 4) {
-                guard cr >= 0.2 else {
-                    outline.append(CGPoint(x: center.x + cr * cos(startAngle),
-                                           y: center.y + cr * sin(startAngle)))
-                    return
-                }
-                for s in 0...steps {
-                    let a = startAngle + (endAngle - startAngle) * CGFloat(s) / CGFloat(steps)
-                    outline.append(CGPoint(x: center.x + cr * cos(a), y: center.y + cr * sin(a)))
-                }
-            }
-            // Top-right dog-ear cut, then rounded BR, BL, TL corners.
-            outline.append(CGPoint(x: docRect.maxX - fold, y: docRect.minY))
-            outline.append(CGPoint(x: docRect.maxX, y: docRect.minY + fold))
-            appendArc(center: CGPoint(x: docRect.maxX - cr, y: docRect.maxY - cr), startAngle: 0, endAngle: .pi / 2)
-            appendArc(center: CGPoint(x: docRect.minX + cr, y: docRect.maxY - cr), startAngle: .pi / 2, endAngle: .pi)
-            appendArc(center: CGPoint(x: docRect.minX + cr, y: docRect.minY + cr), startAngle: .pi, endAngle: 1.5 * .pi)
-
-            let fillRGBA = MetalColorPack.packRGBA8(baseColor, alphaMultiplier: 0.32)
-            let strokeRGBA = MetalColorPack.packRGBA8(outlineColor, alphaMultiplier: 1.0)
-
-            var solidTris: [MetalSolidVertex] = []
-            appendConvexFan(outline, rgba8: fillRGBA, to: &solidTris)
-
-            var capsules: [MetalCapsuleInstance] = []
-            let halfW = Float(strokeW * 0.5)
-            for i in outline.indices {
-                let a = outline[i]
-                let b = outline[(i + 1) % outline.count]
-                capsules.append(MetalCapsuleInstance(
-                    p0: SIMD2<Float>(Float(a.x), Float(a.y)),
-                    p1: SIMD2<Float>(Float(b.x), Float(b.y)),
-                    r0: halfW, r1: halfW,
-                    arcStart: 0, arcEnd: 0, dashPeriod: 0, dashOn: 0,
-                    rgba8: strokeRGBA
-                ))
-            }
-            // Dog-ear fold crease
-            let earCorner = SIMD2<Float>(Float(docRect.maxX - fold), Float(docRect.minY + fold))
-            let earTop = SIMD2<Float>(Float(docRect.maxX - fold), Float(docRect.minY))
-            let earRight = SIMD2<Float>(Float(docRect.maxX), Float(docRect.minY + fold))
-            capsules.append(MetalCapsuleInstance(
-                p0: earTop, p1: earCorner, r0: halfW, r1: halfW,
-                arcStart: 0, arcEnd: 0, dashPeriod: 0, dashOn: 0, rgba8: strokeRGBA))
-            capsules.append(MetalCapsuleInstance(
-                p0: earCorner, p1: earRight, r0: halfW, r1: halfW,
-                arcStart: 0, arcEnd: 0, dashPeriod: 0, dashOn: 0, rgba8: strokeRGBA))
-
-            // 3 horizontal note lines (matching pre-Metal design)
-            let lineInsetX = docRect.width * 0.22
-            let lineX0 = docRect.minX + lineInsetX
-            let lineX1 = docRect.maxX - lineInsetX
-            let lineHalfW = Float(max(0.8, strokeW * 0.78) * 0.5)
-            let lineYs: [CGFloat] = [
-                docRect.minY + docRect.height * 0.50,
-                docRect.minY + docRect.height * 0.66,
-                docRect.minY + docRect.height * 0.80
-            ]
-            for (i, ly) in lineYs.enumerated() {
-                let endX = i == 2 ? (lineX0 + (lineX1 - lineX0) * 0.62) : lineX1
-                capsules.append(MetalCapsuleInstance(
-                    p0: SIMD2<Float>(Float(lineX0), Float(ly)),
-                    p1: SIMD2<Float>(Float(endX), Float(ly)),
-                    r0: lineHalfW, r1: lineHalfW,
-                    arcStart: 0, arcEnd: 0, dashPeriod: 0, dashOn: 0,
-                    rgba8: strokeRGBA
-                ))
-            }
-
-            return MetalCompiledStroke(
-                sourceID: stroke.id,
-                layer: 1,
-                noteParent: nil,
-                isNote: true,
-                noteCollapsed: true,
-                bounds: rect.insetBy(dx: -4, dy: -4),
-                shadowTriangles: [],
-                solidTriangles: solidTris,
-                capsules: capsules,
-                noteClipPositions: []
-            )
+        // A small stack of convex silhouettes approximates the Core Graphics
+        // blur without translucent fan overlaps within any one shadow layer.
+        // The body is painted afterwards, so only the exterior remains visible.
+        var shadowTris: [MetalSolidVertex] = []
+        let shadowLayers: [(expand: CGFloat, alpha: CGFloat)] = [
+            (6, 0.04), (3, 0.05), (0, 0.08)
+        ]
+        for layer in shadowLayers {
+            let expand = layer.expand * metricScale
+            let shadowRect = rect.insetBy(dx: -expand, dy: -expand)
+            let polygon = roundedRectPolygon(shadowRect, radius: radius + expand)
+            let rgba = MetalColorPack.packRGBA8(r: 0, g: 0, b: 0, a: layer.alpha)
+            appendConvexFan(polygon, rgba8: rgba,
+                            offset: SIMD2<Float>(0, Float(3 * metricScale)), to: &shadowTris)
         }
-
-        // Unfolded sticky note: crisp 45° diagonal bottom-right cut, NO shadow, NO outer border,
-        // and ONE clean inward-folded darker triangle.
-        let r = StickyNoteGeometry.cornerRadius(in: rect, collapsed: false, frameWidth: refSize.width)
-        let fold = StickyNoteGeometry.foldSize(in: rect, collapsed: false, frameWidth: refSize.width)
-        let cr = max(0, min(r, min(rect.width, rect.height) * 0.5))
-
-        var outline: [CGPoint] = []
-        outline.reserveCapacity(24)
-        func appendUnfoldedArc(center: CGPoint, startAngle: CGFloat, endAngle: CGFloat, steps: Int = 5) {
-            guard cr >= 0.2 else {
-                outline.append(CGPoint(x: center.x + cr * cos(startAngle),
-                                       y: center.y + cr * sin(startAngle)))
-                return
-            }
-            for s in 0...steps {
-                let a = startAngle + (endAngle - startAngle) * CGFloat(s) / CGFloat(steps)
-                outline.append(CGPoint(x: center.x + cr * cos(a), y: center.y + cr * sin(a)))
-            }
-        }
-        appendUnfoldedArc(center: CGPoint(x: rect.maxX - cr, y: rect.minY + cr), startAngle: -.pi / 2, endAngle: 0)
-        outline.append(CGPoint(x: rect.maxX, y: rect.maxY - fold))
-        outline.append(CGPoint(x: rect.maxX - fold, y: rect.maxY))
-        appendUnfoldedArc(center: CGPoint(x: rect.minX + cr, y: rect.maxY - cr), startAngle: .pi / 2, endAngle: .pi)
-        appendUnfoldedArc(center: CGPoint(x: rect.minX + cr, y: rect.minY + cr), startAngle: .pi, endAngle: 1.5 * .pi)
-        guard outline.count >= 3 else { return nil }
-
-        let bodyRGBA = MetalColorPack.packRGBA8(baseColor, alphaMultiplier: 1.0)
-        let foldRGBA = MetalColorPack.packRGBA8(foldedColor, alphaMultiplier: 1.0)
 
         var solidTris: [MetalSolidVertex] = []
-        appendConvexFan(outline, rgba8: bodyRGBA, to: &solidTris)
+        appendConvexFan(body, rgba8: MetalColorPack.packRGBA8(baseColor), to: &solidTris)
 
-        // Single clean inward-folded bottom-right triangle (no duplicate shadow triangle)
-        let triPts = StickyNoteGeometry.foldTriangle(in: rect, size: fold)
-        if triPts.count == 3 {
-            for p in triPts {
-                solidTris.append(MetalSolidVertex(
-                    position: SIMD2<Float>(Float(p.x), Float(p.y)),
-                    rgba8: foldRGBA
-                ))
+        if collapsed {
+            // V50/V52: the heavier inset outline is painted first and the dark
+            // flap covers it naturally; never route the outline over the flap.
+            let inset = 1.5 * metricScale
+            let outlineRect = rect.insetBy(dx: inset, dy: inset)
+            if outlineRect.width > 0.5, outlineRect.height > 0.5 {
+                let outlineRadius = min(3 * metricScale,
+                                        outlineRect.width / 5, outlineRect.height / 5)
+                let outline = roundedRectPolygon(outlineRect, radius: outlineRadius)
+                let outlineWidth = max(1.0, 2.4 * metricScale)
+                // The outline is opaque, so overlapping round joins have the
+                // same colour and do not create a translucent double-blend.
+                // Close the loop explicitly; the fold is appended afterwards.
+                appendRoundStencilStroke(
+                    outline + [outline[0]], radius: outlineWidth * 0.5,
+                    rgba8: MetalColorPack.packRGBA8(outlineColor), to: &solidTris)
             }
         }
 
-        // Clip mask positions (triangle fan for Bit-7 GPU stencil clipping of note children)
+        let fold = StickyNoteGeometry.foldSize(
+            in: rect, collapsed: collapsed, frameWidth: refSize.width)
+        let triangle = StickyNoteGeometry.foldTriangle(in: rect, size: fold)
+        if triangle.count == 3 {
+            // The CPU renderer clips the flap shadow to the sheet.  Clip both
+            // shadow layers here too, then paint the sharp dark flap last.
+            let offset = SIMD2<Float>(Float(metricScale), Float(2 * metricScale))
+            let wide = expandedTriangle(triangle, by: 4 * metricScale).map {
+                CGPoint(x: $0.x + CGFloat(offset.x), y: $0.y + CGFloat(offset.y))
+            }
+            appendConvexFan(clipConvexPolygon(wide, to: body),
+                            rgba8: MetalColorPack.packRGBA8(r: 0, g: 0, b: 0, a: 0.10),
+                            to: &solidTris)
+            let shifted = triangle.map {
+                CGPoint(x: $0.x + CGFloat(offset.x), y: $0.y + CGFloat(offset.y))
+            }
+            appendConvexFan(clipConvexPolygon(shifted, to: body),
+                            rgba8: MetalColorPack.packRGBA8(r: 0, g: 0, b: 0, a: 0.18),
+                            to: &solidTris)
+            let foldRGBA = MetalColorPack.packRGBA8(foldedColor)
+            // Like the CPU/export paths, clip the visible flap itself to the
+            // rounded sheet; otherwise its right/bottom edges can leak through
+            // the rounded corner even though the shadow was clipped.
+            appendConvexFan(clipConvexPolygon(triangle, to: body),
+                            rgba8: foldRGBA, to: &solidTris)
+        }
+
+        // Bit-7 clipping uses the same continuous silhouette as the painted
+        // body.  Collapsed notes do not render children, but retaining the mask
+        // keeps selection/live override paths consistent if their state changes.
         var clipPositions: [SIMD2<Float>] = []
         let center = SIMD2<Float>(Float(rect.midX), Float(rect.midY))
-        clipPositions.reserveCapacity(outline.count * 3)
-        for i in outline.indices {
-            let a = outline[i]
-            let b = outline[(i + 1) % outline.count]
+        clipPositions.reserveCapacity(body.count * 3)
+        for index in body.indices {
+            let a = body[index]
+            let b = body[(index + 1) % body.count]
             clipPositions.append(center)
             clipPositions.append(SIMD2<Float>(Float(a.x), Float(a.y)))
             clipPositions.append(SIMD2<Float>(Float(b.x), Float(b.y)))
         }
 
+        let shadowBounds = 20 * metricScale + 4
         return MetalCompiledStroke(
             sourceID: stroke.id,
             layer: 1,
             noteParent: nil,
             isNote: true,
-            noteCollapsed: false,
-            bounds: rect.insetBy(dx: -4, dy: -4),
-            shadowTriangles: [],
+            noteCollapsed: collapsed,
+            bounds: rect.insetBy(dx: -shadowBounds, dy: -shadowBounds),
+            shadowTriangles: shadowTris,
             solidTriangles: solidTris,
-            capsules: [],
             noteClipPositions: clipPositions
         )
     }
@@ -1496,7 +1545,7 @@ enum MetalStrokeTessellator {
         // D. Closed precision-erased fragment (fill + outline)
         if stroke.isClosedFragment {
             let (fillFan, fillBounds, fillRGBA) = buildPolygonFillFan(
-                points: points, color: color, fillOpacity: appearance.fillOpacity
+                points: points, color: appearance.interiorColor(color), fillOpacity: appearance.fillOpacity
             )
             var capsules: [MetalCapsuleInstance] = []
             let shouldOutline = !(appearance.hideOutline && appearance.fillOpacity > 0.001)
@@ -2707,7 +2756,9 @@ enum MetalStrokeTessellator {
         let effectiveFillOpacity: Double = stroke.tool == .highlighter
             ? Double(min(0.78, max(0.58, CGFloat(stroke.appearance.markerOpacity) * 1.28)))
             : stroke.appearance.fillOpacity
-        return buildPolygonFillFan(points: points, color: color, fillOpacity: effectiveFillOpacity)
+        return buildPolygonFillFan(points: points,
+                                   color: stroke.appearance.interiorColor(color),
+                                   fillOpacity: effectiveFillOpacity)
     }
 
     /// Builds an O(n) triangle fan from `points[0]` for Evan-Wallace / Figma GPU Stencil-and-Cover

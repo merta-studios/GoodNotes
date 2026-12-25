@@ -591,7 +591,7 @@ enum VectorStrokeCache {
             outline.closeSubpath()
             let fillPath: CGPath? = (includeShapeDecorations && appearance.fillOpacity > 0) ? outline : nil
             let fillColor: CGColor? = (includeShapeDecorations && appearance.fillOpacity > 0)
-                ? color.withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor
+                ? appearance.interiorColor(color).withAlphaComponent(CGFloat(appearance.fillOpacity)).cgColor
                 : nil
             let pad = max(2, width * 0.65 + 1.5)
             let bounds = outline.boundingBoxOfPath.insetBy(dx: -pad, dy: -pad)
@@ -884,7 +884,8 @@ enum VectorStrokeCache {
         path.move(to: first)
         for pt in points.dropFirst() { path.addLine(to: pt) }
         path.closeSubpath()
-        return (path, color.withAlphaComponent(CGFloat(stroke.appearance.fillOpacity)).cgColor)
+        return (path, stroke.appearance.interiorColor(color)
+            .withAlphaComponent(CGFloat(stroke.appearance.fillOpacity)).cgColor)
     }
 
     // MARK: - High-Speed Thread-Safe Core Graphics Tile & Snapshot Rasterization
