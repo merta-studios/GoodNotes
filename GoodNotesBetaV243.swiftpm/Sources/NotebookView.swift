@@ -10467,9 +10467,17 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
         // (zero `selectedStrokes` allocations per 120 Hz frame!).
         dropTargetNoteID = nil
         dragSourceNoteID = nil
-        // V85 (#16): Allow attach & detach transfer highlights in ALL selection
-        // modes, including Edit Points when dragging a shape/point out of a Sticky Note!
-        if !transformRotation && transformSelectionAllCanAttach {
+        // V52: editing a note-owned shape's anchor is not a transfer gesture.
+        // The anchor may leave the sheet, but its parent and clipped rendering
+        // remain unchanged; only a whole-object drag may attach or detach.
+        let editingNoteShapeInPoints: Bool
+        if !selectionResize, let shapeID = selectionDirectShape,
+           let source = transformBefore.first(where: { $0.id == shapeID }) {
+            editingNoteShapeInPoints = source.noteParent != nil
+        } else {
+            editingNoteShapeInPoints = false
+        }
+        if !editingNoteShapeInPoints && !transformRotation && transformSelectionAllCanAttach {
             let source = transformSelectionAttachSourceOwner
             let target = noteIndices.reversed().first(where: { index in
                 page.strokes.indices.contains(index) && page.strokes[index].isNote &&
@@ -10790,7 +10798,14 @@ final class NotebookView: UIView, UIEditMenuInteractionDelegate, UIGestureRecogn
                 page.strokes[idx].setShape(shape)
             }
         }
-        if !cancelled && !transformRotation &&
+        let editingNoteShapeInPoints: Bool
+        if !selectionResize, let shapeID = selectionDirectShape,
+           let source = transformBefore.first(where: { $0.id == shapeID }) {
+            editingNoteShapeInPoints = source.noteParent != nil
+        } else {
+            editingNoteShapeInPoints = false
+        }
+        if !cancelled && !editingNoteShapeInPoints && !transformRotation &&
            !selectedStrokes.isEmpty && selectedStrokes.allSatisfy(StickyNoteGeometry.canAttach),
            (dropTargetNoteID != nil || dragSourceNoteID != nil) {
             if let targetID = dropTargetNoteID {
